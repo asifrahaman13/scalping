@@ -60,6 +60,12 @@ class AggressiveScalpingStrategy:
         self.execution_timeframe = strategy_config.get("execution_timeframe", "1m")  # For entry timing
         self.profile_timeframe = strategy_config.get("profile_timeframe", "5m")  # For volume profile computation
 
+        # Risk limits from config (for TP/SL validation)
+        risk_config = config.get("risk_management", {})
+        self.tp_min_percent = risk_config.get("tp_min_percent", 0.01)  # 1% minimum
+        self.tp_max_percent = risk_config.get("tp_max_percent", 0.05)  # 5% maximum
+        self.sl_max_percent = risk_config.get("sl_max_percent", 0.01)  # 1% maximum
+
         # Volume profile
         self.volume_profile = VolumeProfile(
             window=strategy_config.get("profile_window", 240),
@@ -231,9 +237,31 @@ class AggressiveScalpingStrategy:
                 stop_loss = min(swings["swing_lows"])
             else:
                 stop_loss = entry_price * 0.995  # 0.5% below
+            
+            # Ensure SL doesn't exceed maximum
+            max_sl_price = entry_price * (1 - self.sl_max_percent)
+            if stop_loss < max_sl_price:
+                stop_loss = max_sl_price
 
             # Take profit: Previous POC or value area high
-            take_profit = poc if poc > entry_price else val_high
+            # Ensure TP is always above entry price and meets minimum requirement
+            if poc > entry_price:
+                take_profit = poc
+            elif val_high > entry_price:
+                take_profit = val_high
+            else:
+                # Fallback: use minimum TP above entry
+                take_profit = entry_price * (1 + self.tp_min_percent)
+            
+            # Ensure TP meets minimum requirement (at least tp_min_percent above entry)
+            min_tp_price = entry_price * (1 + self.tp_min_percent)
+            if take_profit < min_tp_price:
+                take_profit = min_tp_price
+            
+            # Ensure TP doesn't exceed maximum
+            max_tp_price = entry_price * (1 + self.tp_max_percent)
+            if take_profit > max_tp_price:
+                take_profit = max_tp_price
 
         elif direction == "short":
             # For short: enter near LVN or value area high
@@ -252,9 +280,32 @@ class AggressiveScalpingStrategy:
                 stop_loss = max(swings["swing_highs"])
             else:
                 stop_loss = entry_price * 1.005  # 0.5% above
+            
+            # Ensure SL doesn't exceed maximum
+            min_sl_price = entry_price * (1 + self.sl_max_percent)
+            if stop_loss > min_sl_price:
+                stop_loss = min_sl_price
 
             # Take profit: Previous POC or value area low
-            take_profit = poc if poc < entry_price else val_low
+            # Ensure TP is always below entry price and meets minimum requirement
+            if poc < entry_price:
+                take_profit = poc
+            elif val_low < entry_price:
+                take_profit = val_low
+            else:
+                # Fallback: use minimum TP below entry
+                take_profit = entry_price * (1 - self.tp_min_percent)
+            
+            # Ensure TP meets minimum requirement (at least tp_min_percent below entry)
+            # For short: TP must be at least tp_min_percent BELOW entry
+            min_tp_price = entry_price * (1 - self.tp_min_percent)
+            if take_profit > min_tp_price:
+                take_profit = min_tp_price
+            
+            # Ensure TP doesn't exceed maximum (but can't be too far below)
+            max_tp_price = entry_price * (1 - self.tp_max_percent)
+            if take_profit < max_tp_price:
+                take_profit = max_tp_price
 
         return {
             "entry_price": entry_price,
@@ -414,35 +465,61 @@ class AggressiveScalpingStrategy:
         market_state = self.analyze_market_state(df_5m, df_1m, df_profile)
 
         if not market_state["is_imbalanced"]:
+            current_price = df_5m.iloc[-1]["close"]
+            profile = market_state.get("profile", {})
+            val_low = profile.get("value_area_low", current_price)
+            val_high = profile.get("value_area_high", current_price)
             self.logger.debug(
-                f"[{symbol}] Market is balanced, waiting for imbalance. Confidence: {market_state['confidence']:.2f}"
+                f"[{symbol}] ❌ Market is BALANCED (price {current_price:.4f} within VA [{val_low:.4f}, {val_high:.4f}]). "
+                f"Waiting for OUT OF BALANCE condition. Confidence: {market_state['confidence']:.2f}"
             )
             return None
 
         direction = market_state["direction"]
         if not direction:
-            self.logger.debug(f"[{symbol}] No clear direction")
+            self.logger.debug(f"[{symbol}] ❌ No clear direction detected")
             return None
 
         # Step 2: Find entry location
         location = self.find_entry_location(df_5m, direction, market_state["profile"], df_profile)
 
         if not location["entry_price"]:
-            self.logger.debug(f"[{symbol}] No valid entry location found")
+            self.logger.debug(f"[{symbol}] ❌ No valid entry location found (no LVNs or value area)")
             return None
 
         # Step 3: Detect breakout on 5min
         breakout = self.detect_breakout(df_5m, direction)
 
         if not breakout["has_breakout"]:
-            self.logger.debug(f"[{symbol}] No breakout detected on 5min")
+            # Add diagnostic info
+            latest = df_5m.iloc[-1]
+            recent = df_5m.tail(10)
+            avg_candle_size = abs(recent["close"] - recent["open"]).mean()
+            current_candle_size = abs(latest["close"] - latest["open"])
+            avg_volume = recent["volume"].mean()
+            volume_ratio = latest["volume"] / avg_volume if avg_volume > 0 else 0
+            
+            self.logger.debug(
+                f"[{symbol}] ❌ No breakout on 5min ({direction.upper()}): "
+                f"candle_size={current_candle_size:.4f} (need >{avg_candle_size*1.5:.4f}), "
+                f"volume_ratio={volume_ratio:.2f}x (need >1.5x), "
+                f"candle_direction={'✅' if (direction=='long' and latest['close']>latest['open']) or (direction=='short' and latest['close']<latest['open']) else '❌'}"
+            )
             return None
 
         # Step 4: Check aggression trigger on 1min
         trigger = self.check_aggression_trigger(df_1m, direction, session)
 
         if not trigger["has_trigger"]:
-            self.logger.debug(f"[{symbol}] No aggression trigger on 1min")
+            aggression = trigger.get("aggression", {})
+            buy_count = aggression.get("buy_count", 0)
+            sell_count = aggression.get("sell_count", 0)
+            self.logger.debug(
+                f"[{symbol}] ❌ No aggression trigger on 1min ({direction.upper()}): "
+                f"buy_aggression={aggression.get('buy_aggression', False)}, "
+                f"sell_aggression={aggression.get('sell_aggression', False)}, "
+                f"big_orders: buy={buy_count}, sell={sell_count}"
+            )
             return None
 
         # Calculate final confidence

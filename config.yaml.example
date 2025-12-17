@@ -6,6 +6,7 @@ trading:
   max_open_positions: 1  # Maximum concurrent positions
   cycle_interval: 60  # Seconds between trading cycles
   max_concurrent_symbols: 20  # Maximum symbols to process in parallel (to avoid API rate limits)
+  backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
 
 risk_management:
   stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
