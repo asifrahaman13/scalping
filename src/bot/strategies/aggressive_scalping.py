@@ -79,6 +79,11 @@ class AggressiveScalpingStrategy:
         self.breakout_volume_multiplier = strategy_config.get(
             "breakout_volume_multiplier", 1.2
         )  # Volume multiplier
+        
+        # Market state buffer (for out of balance detection)
+        self.out_of_balance_buffer = strategy_config.get(
+            "out_of_balance_buffer", 0.002
+        )  # 0.2% buffer by default
 
         # Volume profile
         self.volume_profile = VolumeProfile(
@@ -176,8 +181,8 @@ class AggressiveScalpingStrategy:
         # Use current price from profile timeframe for consistency
         current_price = profile_df.iloc[-1]["close"]
         is_out_of_balance = self.volume_profile.is_out_of_balance(
-            current_price, profile, buffer=0.002
-        )  # 0.2% buffer
+            current_price, profile, buffer=self.out_of_balance_buffer
+        )
 
         # Get direction bias
         direction = self.volume_profile.bias_direction(current_price, profile)
