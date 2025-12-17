@@ -1,0 +1,17 @@
+[project]
+name = "trade"
+version = "0.1.0"
+description = "CoinDCX Futures Scalping Bot"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.25.0",
+    "websockets>=12.0",
+    "pandas>=2.1.0",
+    "numpy>=1.24.0",
+    "python-dotenv>=1.0.0",
+    "pyyaml>=6.0",
+    "motor>=3.3.0",
+    "requests>=2.32.5",
+    "openpyxl>=3.1.5",
+]
