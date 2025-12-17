@@ -1,14 +1,14 @@
 """Order flow and aggression detection for scalping strategy."""
+
 import pandas as pd
-import numpy as np
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 import logging
 
 
 class OrderFlowAnalyzer:
     """
     Analyzes order flow to detect aggression (big orders) and market imbalance.
-    
+
     Based on Fabio Valentino's aggressive 5-minute scalping strategy:
     - Detects big orders (20-30 contracts for London, 30+ for New York)
     - Identifies market aggression and imbalance
@@ -39,17 +39,17 @@ class OrderFlowAnalyzer:
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Detect aggression (big orders) in recent candles.
-        
+
         Since we don't have actual order flow data, we approximate using:
         - Large volume spikes
         - Strong price movements with volume
         - Volume-price divergence analysis
-        
+
         Args:
             df: DataFrame with OHLCV data
             session: Trading session ('london' or 'new_york')
             lookback: Number of candles to analyze
-            
+
         Returns:
             Dict with aggression signals and detected big orders
         """
@@ -74,8 +74,8 @@ class OrderFlowAnalyzer:
         recent_df["price_change_pct"] = (
             recent_df["price_change"] / recent_df["open"] * 100
         )
-        recent_df["volume_price_ratio"] = (
-            recent_df["volume"] / (recent_df["price_change"] + 0.0001)
+        recent_df["volume_price_ratio"] = recent_df["volume"] / (
+            recent_df["price_change"] + 0.0001
         )
 
         # Detect big orders (aggression)
@@ -134,21 +134,19 @@ class OrderFlowAnalyzer:
             "sell_count": sell_aggression_count,
         }
 
-    def detect_imbalance(
-        self, df: pd.DataFrame, lookback: int = 50
-    ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
+    def detect_imbalance(self, df: pd.DataFrame, lookback: int = 50) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Detect market imbalance (out of balance condition).
-        
+
         Market is imbalanced when:
         - Price moves strongly in one direction
         - Volume supports the move
         - Price is outside value area
-        
+
         Args:
             df: DataFrame with OHLCV data
             lookback: Number of candles to analyze
-            
+
         Returns:
             Dict with imbalance detection results
         """
@@ -199,11 +197,11 @@ class OrderFlowAnalyzer:
     ) -> Dict[str, List[float]]:
         """
         Find swing highs and lows (potential entry locations).
-        
+
         Args:
             df: DataFrame with OHLCV data
             lookback: Number of candles to analyze
-            
+
         Returns:
             Dict with swing highs and lows
         """
@@ -233,4 +231,3 @@ class OrderFlowAnalyzer:
             "swing_highs": list(set(swing_highs)),
             "swing_lows": list(set(swing_lows)),
         }
-

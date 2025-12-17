@@ -16,9 +16,9 @@ Key Rules:
 5. Target: Previous balance area (POC)
 6. Session: New York preferred, London for mean reversion
 """
+
 import pandas as pd
-import numpy as np
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional
 from datetime import datetime, time
 import logging
 
@@ -29,7 +29,7 @@ from bot.indicators.order_flow import OrderFlowAnalyzer
 class AggressiveScalpingStrategy:
     """
     Aggressive 5-minute scalping strategy implementation.
-    
+
     Strategy Steps:
     1. Market State: Check if out of balance (imbalanced)
     2. Location: Use volume profile to find swing points and LVNs
@@ -42,7 +42,7 @@ class AggressiveScalpingStrategy:
     def __init__(self, config: dict, logger: Optional[logging.Logger] = None):
         """
         Initialize the aggressive scalping strategy.
-        
+
         Args:
             config: Bot configuration dict
             logger: Optional logger instance
@@ -56,15 +56,29 @@ class AggressiveScalpingStrategy:
         self.min_confidence = strategy_config.get("min_confidence", 0.7)
 
         # Timeframe config
-        self.analysis_timeframe = strategy_config.get("analysis_timeframe", "5m")  # For breakout detection
-        self.execution_timeframe = strategy_config.get("execution_timeframe", "1m")  # For entry timing
-        self.profile_timeframe = strategy_config.get("profile_timeframe", "5m")  # For volume profile computation
+        self.analysis_timeframe = strategy_config.get(
+            "analysis_timeframe", "5m"
+        )  # For breakout detection
+        self.execution_timeframe = strategy_config.get(
+            "execution_timeframe", "1m"
+        )  # For entry timing
+        self.profile_timeframe = strategy_config.get(
+            "profile_timeframe", "5m"
+        )  # For volume profile computation
 
         # Risk limits from config (for TP/SL validation)
         risk_config = config.get("risk_management", {})
         self.tp_min_percent = risk_config.get("tp_min_percent", 0.01)  # 1% minimum
         self.tp_max_percent = risk_config.get("tp_max_percent", 0.05)  # 5% maximum
         self.sl_max_percent = risk_config.get("sl_max_percent", 0.01)  # 1% maximum
+
+        # Breakout detection thresholds
+        self.breakout_size_multiplier = strategy_config.get(
+            "breakout_size_multiplier", 1.2
+        )  # Candle size multiplier
+        self.breakout_volume_multiplier = strategy_config.get(
+            "breakout_volume_multiplier", 1.2
+        )  # Volume multiplier
 
         # Volume profile
         self.volume_profile = VolumeProfile(
@@ -103,16 +117,19 @@ class AggressiveScalpingStrategy:
         return session in ["new_york", "london"]
 
     def analyze_market_state(
-        self, df_5m: pd.DataFrame, df_1m: pd.DataFrame, df_profile: Optional[pd.DataFrame] = None
+        self,
+        df_5m: pd.DataFrame,
+        df_1m: pd.DataFrame,
+        df_profile: Optional[pd.DataFrame] = None,
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Analyze market state: balanced vs imbalanced (out of balance).
-        
+
         Args:
             df_5m: 5-minute candles for analysis
             df_1m: 1-minute candles for execution
             df_profile: Optional profile timeframe candles (if None, uses df_5m)
-            
+
         Returns:
             Dict with market state analysis
         """
@@ -125,7 +142,7 @@ class AggressiveScalpingStrategy:
 
         # Use profile timeframe dataframe if provided, otherwise use df_5m
         profile_df = df_profile if df_profile is not None else df_5m
-        
+
         if len(profile_df) < 50:
             return {
                 "is_imbalanced": False,
@@ -186,13 +203,13 @@ class AggressiveScalpingStrategy:
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Find entry location using volume profile (LVNs, swing points).
-        
+
         Args:
             df_5m: 5-minute candles (for swing points)
             direction: 'long' or 'short'
             profile: Volume profile data
             df_profile: Optional profile timeframe candles (if None, uses df_5m)
-            
+
         Returns:
             Dict with entry location details
         """
@@ -237,7 +254,7 @@ class AggressiveScalpingStrategy:
                 stop_loss = min(swings["swing_lows"])
             else:
                 stop_loss = entry_price * 0.995  # 0.5% below
-            
+
             # Ensure SL doesn't exceed maximum
             max_sl_price = entry_price * (1 - self.sl_max_percent)
             if stop_loss < max_sl_price:
@@ -252,12 +269,12 @@ class AggressiveScalpingStrategy:
             else:
                 # Fallback: use minimum TP above entry
                 take_profit = entry_price * (1 + self.tp_min_percent)
-            
+
             # Ensure TP meets minimum requirement (at least tp_min_percent above entry)
             min_tp_price = entry_price * (1 + self.tp_min_percent)
             if take_profit < min_tp_price:
                 take_profit = min_tp_price
-            
+
             # Ensure TP doesn't exceed maximum
             max_tp_price = entry_price * (1 + self.tp_max_percent)
             if take_profit > max_tp_price:
@@ -280,7 +297,7 @@ class AggressiveScalpingStrategy:
                 stop_loss = max(swings["swing_highs"])
             else:
                 stop_loss = entry_price * 1.005  # 0.5% above
-            
+
             # Ensure SL doesn't exceed maximum
             min_sl_price = entry_price * (1 + self.sl_max_percent)
             if stop_loss > min_sl_price:
@@ -295,13 +312,13 @@ class AggressiveScalpingStrategy:
             else:
                 # Fallback: use minimum TP below entry
                 take_profit = entry_price * (1 - self.tp_min_percent)
-            
+
             # Ensure TP meets minimum requirement (at least tp_min_percent below entry)
             # For short: TP must be at least tp_min_percent BELOW entry
             min_tp_price = entry_price * (1 - self.tp_min_percent)
             if take_profit > min_tp_price:
                 take_profit = min_tp_price
-            
+
             # Ensure TP doesn't exceed maximum (but can't be too far below)
             max_tp_price = entry_price * (1 - self.tp_max_percent)
             if take_profit < max_tp_price:
@@ -316,16 +333,14 @@ class AggressiveScalpingStrategy:
             "value_area": (val_low, val_high),
         }
 
-    def detect_breakout(
-        self, df_5m: pd.DataFrame, direction: str
-    ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
+    def detect_breakout(self, df_5m: pd.DataFrame, direction: str) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Detect breakout candle on 5-minute timeframe.
-        
+
         Args:
             df_5m: 5-minute candles
             direction: Expected direction ('long' or 'short')
-            
+
         Returns:
             Dict with breakout detection results
         """
@@ -352,32 +367,44 @@ class AggressiveScalpingStrategy:
         if direction == "long":
             # Long breakout: strong bullish candle
             candle_size = latest["close"] - latest["open"]
+            volume_ratio = (
+                latest["volume"] / recent["volume"].mean()
+                if recent["volume"].mean() > 0
+                else 0
+            )
+            size_ratio = candle_size / avg_candle_size if avg_candle_size > 0 else 0
+
             if (
-                candle_size > avg_candle_size * 1.5
+                candle_size > avg_candle_size * self.breakout_size_multiplier
                 and latest["close"] > latest["open"]
-                and latest["volume"] > recent["volume"].mean() * 1.5
+                and volume_ratio > self.breakout_volume_multiplier
             ):
                 has_breakout = True
                 breakout_price = latest["close"]
                 confidence = min(
-                    (candle_size / avg_candle_size) * 0.3
-                    + (latest["volume"] / recent["volume"].mean()) * 0.2,
+                    size_ratio * 0.3 + volume_ratio * 0.2,
                     1.0,
                 )
 
         elif direction == "short":
             # Short breakout: strong bearish candle
             candle_size = latest["open"] - latest["close"]
+            volume_ratio = (
+                latest["volume"] / recent["volume"].mean()
+                if recent["volume"].mean() > 0
+                else 0
+            )
+            size_ratio = candle_size / avg_candle_size if avg_candle_size > 0 else 0
+
             if (
-                candle_size > avg_candle_size * 1.5
+                candle_size > avg_candle_size * self.breakout_size_multiplier
                 and latest["close"] < latest["open"]
-                and latest["volume"] > recent["volume"].mean() * 1.5
+                and volume_ratio > self.breakout_volume_multiplier
             ):
                 has_breakout = True
                 breakout_price = latest["close"]
                 confidence = min(
-                    (candle_size / avg_candle_size) * 0.3
-                    + (latest["volume"] / recent["volume"].mean()) * 0.2,
+                    size_ratio * 0.3 + volume_ratio * 0.2,
                     1.0,
                 )
 
@@ -392,12 +419,12 @@ class AggressiveScalpingStrategy:
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Check for aggression trigger on 1-minute timeframe (big orders).
-        
+
         Args:
             df_1m: 1-minute candles
             direction: Expected direction ('long' or 'short')
             session: Trading session ('london' or 'new_york')
-            
+
         Returns:
             Dict with aggression trigger results
         """
@@ -409,7 +436,9 @@ class AggressiveScalpingStrategy:
             }
 
         # Detect aggression
-        aggression = self.order_flow.detect_aggression(df_1m, session=session, lookback=10)
+        aggression = self.order_flow.detect_aggression(
+            df_1m, session=session, lookback=10
+        )
 
         has_trigger = False
         trigger_price = None
@@ -441,13 +470,13 @@ class AggressiveScalpingStrategy:
     ) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Generate trading signal based on aggressive scalping strategy.
-        
+
         Args:
             symbol: Trading symbol
             df_5m: 5-minute candles for analysis
             df_1m: 1-minute candles for execution
             df_profile: Optional profile timeframe candles (if None, uses df_5m)
-            
+
         Returns:
             Signal dict with entry details or None
         """
@@ -481,10 +510,14 @@ class AggressiveScalpingStrategy:
             return None
 
         # Step 2: Find entry location
-        location = self.find_entry_location(df_5m, direction, market_state["profile"], df_profile)
+        location = self.find_entry_location(
+            df_5m, direction, market_state["profile"], df_profile
+        )
 
         if not location["entry_price"]:
-            self.logger.debug(f"[{symbol}] ❌ No valid entry location found (no LVNs or value area)")
+            self.logger.debug(
+                f"[{symbol}] ❌ No valid entry location found (no LVNs or value area)"
+            )
             return None
 
         # Step 3: Detect breakout on 5min
@@ -498,12 +531,12 @@ class AggressiveScalpingStrategy:
             current_candle_size = abs(latest["close"] - latest["open"])
             avg_volume = recent["volume"].mean()
             volume_ratio = latest["volume"] / avg_volume if avg_volume > 0 else 0
-            
+
             self.logger.debug(
                 f"[{symbol}] ❌ No breakout on 5min ({direction.upper()}): "
-                f"candle_size={current_candle_size:.4f} (need >{avg_candle_size*1.5:.4f}), "
-                f"volume_ratio={volume_ratio:.2f}x (need >1.5x), "
-                f"candle_direction={'✅' if (direction=='long' and latest['close']>latest['open']) or (direction=='short' and latest['close']<latest['open']) else '❌'}"
+                f"candle_size={current_candle_size:.4f} (need >{avg_candle_size * self.breakout_size_multiplier:.4f}), "
+                f"volume_ratio={volume_ratio:.2f}x (need >{self.breakout_volume_multiplier:.2f}x), "
+                f"candle_direction={'✅' if (direction == 'long' and latest['close'] > latest['open']) or (direction == 'short' and latest['close'] < latest['open']) else '❌'}"
             )
             return None
 
@@ -552,6 +585,17 @@ class AggressiveScalpingStrategy:
                 if last_order["side"] == "buy":
                     stop_loss = max(stop_loss, last_order["price"] * 1.002)
 
+        # CRITICAL: Re-apply maximum stop loss cap AFTER aggression adjustment
+        # This ensures stop loss never exceeds the maximum allowed percentage
+        if direction == "long":
+            max_sl_price = entry_price * (1 - self.sl_max_percent)
+            if stop_loss < max_sl_price:
+                stop_loss = max_sl_price
+        else:  # short
+            min_sl_price = entry_price * (1 + self.sl_max_percent)
+            if stop_loss > min_sl_price:
+                stop_loss = min_sl_price
+
         self.logger.info(
             f"[{symbol}] ✅ Signal generated: {direction.upper()} @ {entry_price:.4f} "
             f"SL={stop_loss:.4f} TP={take_profit:.4f} Confidence={final_confidence:.2f}"
@@ -569,4 +613,3 @@ class AggressiveScalpingStrategy:
             "timeframe_execution": self.execution_timeframe,
             "session": session,
         }
-

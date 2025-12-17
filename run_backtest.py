@@ -2,6 +2,7 @@
 """
 Simple script to run backtests.
 """
+
 import sys
 import asyncio
 from pathlib import Path
@@ -13,4 +14,3 @@ from bot.backtesting.backtest_runner import main
 
 if __name__ == "__main__":
     asyncio.run(main())
-

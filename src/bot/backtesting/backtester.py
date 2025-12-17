@@ -3,10 +3,11 @@ Backtesting engine for aggressive scalping strategy.
 
 Simulates trading on historical data and generates performance metrics.
 """
+
 import pandas as pd
 import numpy as np
-from typing import Dict, List, Optional, Tuple, Any
-from datetime import datetime, timedelta
+from typing import Dict, List, Optional, Tuple
+from datetime import datetime
 import logging
 from dataclasses import dataclass, field
 from collections import defaultdict
@@ -18,6 +19,7 @@ from bot.core.risk_manager import RiskManager
 @dataclass
 class Trade:
     """Represents a single trade."""
+
     symbol: str
     side: str  # 'long' or 'short'
     entry_price: float
@@ -36,6 +38,7 @@ class Trade:
 @dataclass
 class BacktestResults:
     """Backtest performance results."""
+
     start_date: datetime
     end_date: datetime
     initial_balance: float
@@ -63,14 +66,14 @@ class BacktestResults:
 class Backtester:
     """
     Backtesting engine for aggressive scalping strategy.
-    
+
     Simulates trading on historical data and tracks performance metrics.
     """
 
     def __init__(self, config: dict, logger: Optional[logging.Logger] = None):
         """
         Initialize backtester.
-        
+
         Args:
             config: Bot configuration dict
             logger: Optional logger instance
@@ -86,7 +89,9 @@ class Backtester:
 
         # Trading config
         self.trading_config = config.get("trading", {})
-        self.initial_balance = self.trading_config.get("backtest_initial_balance", 10000.0)
+        self.initial_balance = self.trading_config.get(
+            "backtest_initial_balance", 10000.0
+        )
         self.max_positions = self.trading_config.get("max_open_positions", 1)
 
         # Results storage
@@ -114,7 +119,7 @@ class Backtester:
     ) -> Optional[str]:
         """
         Check if trade should be exited.
-        
+
         Returns:
             Exit reason ('stop_loss', 'take_profit', 'trailing_stop') or None
         """
@@ -181,7 +186,7 @@ class Backtester:
     ) -> BacktestResults:
         """
         Run backtest on historical data.
-        
+
         Args:
             symbol: Trading symbol
             df_5m: 5-minute candles
@@ -189,7 +194,7 @@ class Backtester:
             df_profile: Optional profile timeframe candles
             start_date: Start date for backtest (if None, uses data start)
             end_date: End date for backtest (if None, uses data end)
-            
+
         Returns:
             BacktestResults object with performance metrics
         """
@@ -312,7 +317,9 @@ class Backtester:
             self._close_trade(trade, final_price, final_time, "end_of_backtest")
 
         # Calculate results
-        return self._calculate_results(start_date or df_1m.index[0], end_date or df_1m.index[-1])
+        return self._calculate_results(
+            start_date or df_1m.index[0], end_date or df_1m.index[-1]
+        )
 
     def _create_empty_results(
         self, start_date: Optional[datetime], end_date: Optional[datetime]
@@ -443,26 +450,31 @@ class Backtester:
 
     def print_results(self, results: BacktestResults, symbol: str) -> None:
         """Print backtest results to console."""
-        print(f"\n{'='*60}")
+        print(f"\n{'=' * 60}")
         print(f"BACKTEST RESULTS: {symbol}")
-        print(f"{'='*60}")
-        print(f"Period: {results.start_date.strftime('%Y-%m-%d')} to {results.end_date.strftime('%Y-%m-%d')}")
-        print(f"\nBalance:")
+        print(f"{'=' * 60}")
+        print(
+            f"Period: {results.start_date.strftime('%Y-%m-%d')} to {results.end_date.strftime('%Y-%m-%d')}"
+        )
+        print("\nBalance:")
         print(f"  Initial: ${results.initial_balance:,.2f}")
         print(f"  Final:   ${results.final_balance:,.2f}")
-        print(f"  P&L:     ${results.total_pnl:,.2f} ({results.total_pnl_percent:+.2f}%)")
-        print(f"\nTrades:")
+        print(
+            f"  P&L:     ${results.total_pnl:,.2f} ({results.total_pnl_percent:+.2f}%)"
+        )
+        print("\nTrades:")
         print(f"  Total:   {results.total_trades}")
-        print(f"  Wins:    {results.winning_trades} ({results.win_rate*100:.1f}%)")
+        print(f"  Wins:    {results.winning_trades} ({results.win_rate * 100:.1f}%)")
         print(f"  Losses:  {results.losing_trades}")
-        print(f"\nPerformance:")
+        print("\nPerformance:")
         print(f"  Profit Factor:  {results.profit_factor:.2f}")
         print(f"  Sharpe Ratio:   {results.sharpe_ratio:.2f}")
-        print(f"  Max Drawdown:   ${results.max_drawdown:,.2f} ({results.max_drawdown_percent:.2f}%)")
-        print(f"\nWin/Loss Stats:")
+        print(
+            f"  Max Drawdown:   ${results.max_drawdown:,.2f} ({results.max_drawdown_percent:.2f}%)"
+        )
+        print("\nWin/Loss Stats:")
         print(f"  Avg Win:  ${results.average_win:,.2f}")
         print(f"  Avg Loss: ${results.average_loss:,.2f}")
         print(f"  Largest Win:  ${results.largest_win:,.2f}")
         print(f"  Largest Loss: ${results.largest_loss:,.2f}")
-        print(f"{'='*60}\n")
-
+        print(f"{'=' * 60}\n")

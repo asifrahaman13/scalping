@@ -7,15 +7,17 @@ trading:
   cycle_interval: 1  # Seconds between trading cycles
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
+  max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (0.20 = 20%)
+  fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
 
 risk_management:
   stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
   take_profit_percent: 0.017  # 1.7% take profit
-  risk_reward_ratio: 2.0  # Minimum risk-reward ratio
+  risk_reward_ratio: 1.5  # Minimum risk-reward ratio
   sl_min_percent: 0.002  # Minimum stop loss (0.2%)
   sl_max_percent: 0.01  # Maximum stop loss (1%)
-  tp_min_percent: 0.01  # Minimum take profit (1%)
-  tp_max_percent: 0.05  # Maximum take profit (5%)
+  tp_min_percent: 0.003  # Minimum take profit (1%)
+  tp_max_percent: 0.01  # Maximum take profit (5%)
   
   trailing_stop:
     enabled: true
@@ -24,7 +26,7 @@ risk_management:
 
 market:
   timeframe: "1m"  # Base timeframe (1 minute for scalping)
-  leverage: 3  # Leverage for futures trading
+  leverage: 1  # Leverage for futures trading
   symbols:
     - "ARBUSDT"
     - "TONUSDT"
@@ -39,95 +41,98 @@ market:
     - "SOLUSDT"
     - "DOTUSDT"
     - "BNBUSDT"
-    # - "ADAUSDT"
-    # - "AVAXUSDT"
-    # - "LINKUSDT"
-    # - "LTCUSDT"
-    # - "TRXUSDT"
-    # - "ATOMUSDT"
-    # - "NEARUSDT"
-    # - "OPUSDT"
-    # - "ARUSDT"
-    # - "INJUSDT"
-    # - "UNIUSDT"
-    # - "ETCUSDT"
-    # - "ICPUSDT"
-    # - "FILUSDT"
-    # - "GALAUSDT"
-    # - "AAVEUSDT"
-    # - "ALGOUSDT"
-    # - "APTUSDT"
-    # - "ASTRUSDT"
-    # - "AXSUSDT"
-    # - "BLURUSDT"
-    # - "CELOUSDT"
-    # - "CHZUSDT"
-    # - "COMPUSDT"
-    # - "CRVUSDT"
-    # - "CTSIUSDT"
-    # - "DASHUSDT"
-    # - "DYDXUSDT"
-    # - "EGLDUSDT"
-    # - "ENJUSDT"
-    # - "FLOWUSDT"
-    # - "FLUXUSDT"
-    # - "GMXUSDT"
-    # - "GRTUSDT"
-    # - "ICXUSDT"
-    # - "ILVUSDT"
-    # - "IOTAUSDT"
-    # - "JASMYUSDT"
-    # - "JOEUSDT"
-    # - "KAVAUSDT"
-    # - "KSMUSDT"
-    # - "LDOUSDT"
-    # - "LRCUSDT"
-    # - "MAGICUSDT"
-    # - "MASKUSDT"
-    # - "MINAUSDT"
-    # - "MOVRUSDT"
-    # - "MTLUSDT"
-    # - "NEOUSDT"
-    # - "NKNUSDT"
-    # - "ONEUSDT"
-    # - "ONTUSDT"
-    # - "PEOPLEUSDT"
-    # - "POLYXUSDT"
-    # - "QTUMUSDT"
-    # - "RLCUSDT"
-    # - "ROSEUSDT"
-    # - "RSRUSDT"
-    # - "RVNUSDT"
-    # - "SANDUSDT"
-    # - "SKLUSDT"
-    # - "SNXUSDT"
-    # - "STGUSDT"
-    # - "STORJUSDT"
-    # - "SUPERUSDT"
-    # - "THETAUSDT"
-    # - "TLMUSDT"
-    # - "TWTUSDT"
-    # - "UMAUSDT"
-    # - "VETUSDT"
-    # - "WOOUSDT"
-    # - "XLMUSDT"
-    # - "XTZUSDT"
-    # - "YFIUSDT"
-    # - "ZILUSDT"
-    # - "ZENUSDT"
+    - "ADAUSDT"
+    - "AVAXUSDT"
+    - "LINKUSDT"
+    - "LTCUSDT"
+    - "TRXUSDT"
+    - "ATOMUSDT"
+    - "NEARUSDT"
+    - "OPUSDT"
+    - "ARUSDT"
+    - "INJUSDT"
+    - "UNIUSDT"
+    - "ETCUSDT"
+    - "ICPUSDT"
+    - "FILUSDT"
+    - "GALAUSDT"
+    - "AAVEUSDT"
+    - "ALGOUSDT"
+    - "APTUSDT"
+    - "ASTRUSDT"
+    - "AXSUSDT"
+    - "BLURUSDT"
+    - "CELOUSDT"
+    - "CHZUSDT"
+    - "COMPUSDT"
+    - "CRVUSDT"
+    - "CTSIUSDT"
+    - "DASHUSDT"
+    - "DYDXUSDT"
+    - "EGLDUSDT"
+    - "ENJUSDT"
+    - "FLOWUSDT"
+    - "FLUXUSDT"
+    - "GMXUSDT"
+    - "GRTUSDT"
+    - "ICXUSDT"
+    - "ILVUSDT"
+    - "IOTAUSDT"
+    - "JASMYUSDT"
+    - "JOEUSDT"
+    - "KAVAUSDT"
+    - "KSMUSDT"
+    - "LDOUSDT"
+    - "LRCUSDT"
+    - "MAGICUSDT"
+    - "MASKUSDT"
+    - "MINAUSDT"
+    - "MOVRUSDT"
+    - "MTLUSDT"
+    - "NEOUSDT"
+    - "NKNUSDT"
+    - "ONEUSDT"
+    - "ONTUSDT"
+    - "PEOPLEUSDT"
+    - "POLYXUSDT"
+    - "QTUMUSDT"
+    - "RLCUSDT"
+    - "ROSEUSDT"
+    - "RSRUSDT"
+    - "RVNUSDT"
+    - "SANDUSDT"
+    - "SKLUSDT"
+    - "SNXUSDT"
+    - "STGUSDT"
+    - "STORJUSDT"
+    - "SUPERUSDT"
+    - "THETAUSDT"
+    - "TLMUSDT"
+    - "TWTUSDT"
+    - "UMAUSDT"
+    - "VETUSDT"
+    - "WOOUSDT"
+    - "XLMUSDT"
+    - "XTZUSDT"
+    - "YFIUSDT"
+    - "ZILUSDT"
+    - "ZENUSDT"
+    
   min_trade_size: 10  # Minimum trade size in USDT
 
 strategy:
   aggressive_scalping:
     enabled: true
-    min_confidence: 0.7  # Minimum confidence threshold (0-1)
+    min_confidence: 0.65  # Minimum confidence threshold (0-1)
     analysis_timeframe: "5m"  # Timeframe for breakout detection
     execution_timeframe: "1m"  # Timeframe for entry timing
-    profile_timeframe: "5m"  # Timeframe for volume profile computation (configurable)
-    profile_window: 240  # Volume profile window (candles)
-    profile_bins: 24  # Number of price bins for volume profile
+    profile_timeframe: "15m"  # Timeframe for volume profile computation (configurable)
+    profile_window: 96  # Volume profile window (candles)
+    profile_bins: 20  # Number of price bins for volume profile
     london_filter: 20  # Minimum contract size for London session
     new_york_filter: 30  # Minimum contract size for New York session
+    breakout_size_multiplier: 1.2  # Candle size multiplier for breakout detection (default: 1.2 = 20% larger than average)
+    breakout_volume_multiplier: 1.2  # Volume multiplier for breakout detection (default: 1.2 = 20% more volume than average)
 
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)

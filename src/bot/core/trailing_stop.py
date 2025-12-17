@@ -1,6 +1,6 @@
 """Trailing stop loss and take profit management."""
+
 from typing import Dict, Optional, Tuple
-from datetime import datetime
 import logging
 
 
@@ -10,7 +10,7 @@ class TrailingStopManager:
     def __init__(self, config: dict, logger: Optional[logging.Logger] = None):
         """
         Initialize trailing stop manager.
-        
+
         Args:
             config: Bot configuration
             logger: Optional logger instance
@@ -21,8 +21,12 @@ class TrailingStopManager:
         # Trailing stop config
         trailing_config = config.get("risk_management", {}).get("trailing_stop", {})
         self.enabled = trailing_config.get("enabled", True)
-        self.trailing_activation_pct = trailing_config.get("activation_percent", 0.005)  # 0.5%
-        self.trailing_distance_pct = trailing_config.get("distance_percent", 0.003)  # 0.3%
+        self.trailing_activation_pct = trailing_config.get(
+            "activation_percent", 0.005
+        )  # 0.5%
+        self.trailing_distance_pct = trailing_config.get(
+            "distance_percent", 0.003
+        )  # 0.3%
 
     def update_stop_loss_and_take_profit(
         self,
@@ -32,12 +36,12 @@ class TrailingStopManager:
     ) -> Tuple[Optional[float], Optional[float]]:
         """
         Update trailing stop loss and take profit for a position.
-        
+
         Args:
             position: Position dict with entry_price, stop_loss, take_profit, side
             current_price: Current market price
             atr_value: Optional ATR value for dynamic trailing
-            
+
         Returns:
             Tuple of (new_stop_loss, new_take_profit) or (None, None) if no update
         """
@@ -106,4 +110,3 @@ class TrailingStopManager:
                         new_tp = None
 
         return new_sl, new_tp
-

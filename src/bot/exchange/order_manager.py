@@ -350,21 +350,62 @@ class OrderManager:
             symbol=symbol,
         )
 
-        # Check if position size is zero or invalid (risk_manager returns 0.0 when trade cannot fit)
-        if position_data["size"] <= 0:
-            self.logger.warning(
-                f"⚠️  Skipping {symbol}: Position size is {position_data['size']:.4f}. "
-                f"This trade cannot fit within available balance constraints."
+        # CRITICAL: Check if account balance is zero
+        if account_balance <= 0:
+            self.logger.error(
+                f"❌ CRITICAL: Cannot execute trade for {symbol} - Account balance is {account_balance:.2f} {currency}. "
+                f"Please deposit funds to your account or switch to paper trading mode."
             )
             return None
+
+        # Log position size calculation details for debugging
+        self.logger.debug(
+            f"[{symbol}] Position size calculation: "
+            f"balance={account_balance:.2f} {currency}, "
+            f"entry={entry_price:.4f}, SL={stop_loss:.4f}, "
+            f"risk_amount={position_data.get('risk_amount', 0):.6f} USDT, "
+            f"calculated_size={position_data['size']:.6f}"
+        )
+
+        # Check if position size is zero or invalid (risk_manager returns 0.0 when trade cannot fit)
+        # Also check if position size is too small to be meaningful (less than 0.0001)
+        if position_data["size"] <= 0:
+            # Check if it's because price_diff is 0 (entry == stop_loss)
+            price_diff = (
+                abs(entry_price - stop_loss)
+                if side.lower() == "long"
+                else abs(stop_loss - entry_price)
+            )
+            if price_diff == 0:
+                self.logger.error(
+                    f"❌ Skipping {symbol}: Entry price equals stop loss! "
+                    f"Entry={entry_price:.4f}, SL={stop_loss:.4f}"
+                )
+            else:
+                self.logger.warning(
+                    f"⚠️  Skipping {symbol}: Position size is {position_data['size']:.6f}. "
+                    f"This trade cannot fit within available balance constraints. "
+                    f"(Balance: {account_balance:.2f} {currency}, Risk: {position_data.get('risk_amount', 0):.6f} USDT, "
+                    f"Price diff: {price_diff:.6f}, Entry: {entry_price:.4f}, SL: {stop_loss:.4f})"
+                )
+            return None
+
+        # Check if position size is extremely small (might round to zero)
+        if position_data["size"] < 0.0001:
+            self.logger.debug(
+                f"[{symbol}] Position size is very small ({position_data['size']:.6f}), "
+                f"may round to zero. Will attempt to use minimum step size if affordable."
+            )
 
         # Round quantity to meet exchange step size requirements
         # Different pairs have different step size requirements
         step_size = self._get_quantity_step_size(symbol, entry_price)
 
+        # Store original size BEFORE rounding for fallback logic
+        original_size = position_data["size"]
+
         # Round DOWN to nearest step size to ensure we don't exceed balance
         # Use integer division to avoid floating point precision issues
-        original_size = position_data["size"]
         if step_size == 0.01:
             # Round to 2 decimal places (0.01)
             position_data["size"] = int(position_data["size"] * 100) / 100.0
@@ -380,48 +421,198 @@ class OrderManager:
 
         # CRITICAL: If rounding made size zero, check if we can use minimum step size
         # This happens for high-priced assets where calculated size is very small
+        # IMPORTANT: Check if original_size is positive (even if very small like 0.0001)
         if position_data["size"] == 0 and original_size > 0:
-            # Calculate if minimum step size fits in balance
-            min_notional = entry_price * step_size
-            leverage = self.config.get("market", {}).get("leverage", 1)
-            if leverage == 1:
-                min_margin_usdt = min_notional
+            # Try multiple step sizes (0.01, 0.1, 1.0) to find one that fits
+            # Many exchanges allow 0.01 precision even if default is 0.1
+            step_sizes_to_try = []
+            if step_size == 0.1:
+                # Try 0.01 first if calculated size is small
+                if original_size < 0.1:
+                    step_sizes_to_try = [0.01, 0.1]
+                else:
+                    step_sizes_to_try = [0.1]
+            elif step_size == 1.0:
+                # Try 0.1 and 0.01 if calculated size is small
+                if original_size < 1.0:
+                    step_sizes_to_try = [0.01, 0.1, 1.0]
+                else:
+                    step_sizes_to_try = [1.0]
             else:
-                min_margin_usdt = min_notional / leverage
+                step_sizes_to_try = [step_size]
 
-            min_margin_account = min_margin_usdt * (
-                usdt_rate if currency == "INR" and usdt_rate else 1
-            )
-
-            # Check if minimum size fits within available balance
+            leverage = self.config.get("market", {}).get("leverage", 1)
             max_balance_per_trade = self.config.get("trading", {}).get(
                 "max_balance_per_trade", 0.20
             )
             fee_buffer = self.config.get("trading", {}).get("fee_buffer", 0.02)
+
+            # Calculate what we can actually use
+            calculated_risk_usdt = position_data.get("risk_amount", 0)
+            calculated_risk_account = calculated_risk_usdt * (
+                usdt_rate if currency == "INR" and usdt_rate else 1
+            )
+
             if leverage == 1:
-                max_usable_balance = (
+                max_usable_balance_normal = (
                     account_balance * max_balance_per_trade * (1 - fee_buffer)
                 )
             else:
-                max_usable_balance = (
+                max_usable_balance_normal = (
                     account_balance * max_balance_per_trade * (1 - fee_buffer - 0.05)
                 )
 
-            if min_margin_account <= max_usable_balance:
-                # Use minimum step size - it fits the balance
+            max_usable_balance_risk_based = calculated_risk_account * 10
+            max_usable_balance = max(
+                max_usable_balance_normal, max_usable_balance_risk_based
+            )
+
+            # Try each step size to find one that fits
+            best_step_size = None
+            best_size = None
+            best_margin_account = None
+            for test_step_size in step_sizes_to_try:
+                # Round the original size to this step size
+                if test_step_size == 0.01:
+                    test_size = int(original_size * 100) / 100.0
+                elif test_step_size == 0.1:
+                    test_size = int(original_size * 10) / 10.0
+                elif test_step_size == 1.0:
+                    test_size = int(original_size)
+                else:
+                    test_size = int(original_size / test_step_size) * test_step_size
+
+                if test_size <= 0:
+                    continue
+
+                # Check if this size fits in balance
+                test_notional = entry_price * test_size
+                if leverage == 1:
+                    test_margin_usdt = test_notional
+                else:
+                    test_margin_usdt = test_notional / leverage
+
+                test_margin_account = test_margin_usdt * (
+                    usdt_rate if currency == "INR" and usdt_rate else 1
+                )
+
+                if test_margin_account <= max_usable_balance:
+                    # This step size works!
+                    best_step_size = test_step_size
+                    best_size = test_size
+                    best_margin_account = test_margin_account
+                    break
+
+            if (
+                best_step_size is not None
+                and best_size is not None
+                and best_margin_account is not None
+            ):
+                # Found a step size that fits
                 self.logger.info(
-                    f"📊 Position size rounded to 0, using minimum step size {step_size} for {symbol} "
-                    f"(original size: {original_size:.6f}, min margin: {min_margin_account:.2f} {currency})"
+                    f"📊 Position size rounded to 0 with step {step_size}, using step {best_step_size} "
+                    f"with size {best_size:.6f} for {symbol} "
+                    f"(original size: {original_size:.6f}, margin: {best_margin_account:.2f} {currency})"
                 )
-                position_data["size"] = step_size
+                position_data["size"] = best_size
+                step_size = best_step_size  # Update step_size for later checks
             else:
-                # Minimum size doesn't fit - skip this trade
-                self.logger.warning(
-                    f"⚠️  Skipping {symbol}: Calculated size {original_size:.6f} rounded to 0, "
-                    f"and minimum step size {step_size} requires margin {min_margin_account:.2f} {currency}, "
-                    f"but only {max_usable_balance:.2f} {currency} available."
+                # None of the step sizes fit - calculate affordable size
+                min_notional = (
+                    entry_price * step_sizes_to_try[0]
+                )  # Use first (smallest) step size
+                if leverage == 1:
+                    min_margin_usdt = min_notional
+                else:
+                    min_margin_usdt = min_notional / leverage
+
+                min_margin_account = min_margin_usdt * (
+                    usdt_rate if currency == "INR" and usdt_rate else 1
                 )
-                return None
+
+                # Check if minimum size fits within available balance
+                if min_margin_account <= max_usable_balance:
+                    # Use minimum step size - it fits the balance
+                    self.logger.info(
+                        f"📊 Position size rounded to 0, using minimum step size {step_sizes_to_try[0]} for {symbol} "
+                        f"(original size: {original_size:.6f}, min margin: {min_margin_account:.2f} {currency})"
+                    )
+                    position_data["size"] = step_sizes_to_try[0]
+                else:
+                    # Minimum size doesn't fit - try to calculate what we CAN afford
+                    # Calculate what position size we CAN afford based on available balance
+                    affordable_margin_usdt = max_usable_balance / (
+                        usdt_rate if currency == "INR" and usdt_rate else 1
+                    )
+
+                    # For futures with leverage, we can control more notional value
+                    if leverage > 1:
+                        affordable_notional = affordable_margin_usdt * leverage
+                    else:
+                        affordable_notional = affordable_margin_usdt
+
+                    affordable_size = affordable_notional / entry_price
+
+                    # Try to round to the smallest step size that works
+                    # Try 0.01 first, then 0.1, then 1.0
+                    for test_step in [0.01, 0.1, 1.0]:
+                        if test_step == 0.01:
+                            test_affordable = int(affordable_size * 100) / 100.0
+                        elif test_step == 0.1:
+                            test_affordable = int(affordable_size * 10) / 10.0
+                        else:
+                            test_affordable = int(affordable_size)
+
+                        if test_affordable > 0:
+                            affordable_size = test_affordable
+                            break
+
+                    # Check if affordable size meets minimum trade size
+                    min_trade_size = self.config.get("market", {}).get(
+                        "min_trade_size", 10
+                    )
+                    affordable_notional_check = entry_price * affordable_size
+                    affordable_margin_check = (
+                        affordable_notional_check / leverage
+                        if leverage > 1
+                        else affordable_notional_check
+                    )
+
+                    if (
+                        affordable_size > 0
+                        and affordable_notional_check >= min_trade_size
+                    ):
+                        # We can afford a position that meets minimum trade size
+                        # Recalculate risk amount for this new size to maintain risk management
+                        actual_price_diff = (
+                            abs(entry_price - stop_loss)
+                            if side.lower() == "long"
+                            else abs(stop_loss - entry_price)
+                        )
+                        actual_risk_usdt = affordable_size * actual_price_diff
+                        actual_risk_account = actual_risk_usdt * (
+                            usdt_rate if currency == "INR" and usdt_rate else 1
+                        )
+
+                        self.logger.info(
+                            f"📊 Using affordable position size {affordable_size:.6f} for {symbol} "
+                            f"(original calculated: {original_size:.6f}, notional: {affordable_notional_check:.2f} USDT, "
+                            f"margin: {affordable_margin_check:.2f} USDT, actual risk: {actual_risk_account:.2f} {currency})"
+                        )
+                        position_data["size"] = affordable_size
+                        # Update risk amount to reflect actual risk
+                        position_data["risk_amount"] = actual_risk_usdt
+                    else:
+                        # Can't afford even minimum trade size - skip this trade
+                        self.logger.warning(
+                            f"⚠️  Skipping {symbol}: Calculated size {original_size:.6f} rounded to 0, "
+                            f"and cannot afford minimum trade size. "
+                            f"Required margin for min step ({step_sizes_to_try[0]}): {min_margin_account:.2f} {currency}, "
+                            f"Available: {max_usable_balance:.2f} {currency} ({max_usable_balance / account_balance * 100:.1f}% of balance), "
+                            f"Account balance: {account_balance:.2f} {currency}. "
+                            f"Consider: 1) Increasing risk_per_trade, 2) Using leverage, 3) Reducing max_balance_per_trade limit"
+                        )
+                        return None
 
         # Ensure minimum quantity (at least the step size)
         # BUT: Only if the rounded size is still valid (not zero)
@@ -674,6 +865,80 @@ class OrderManager:
                 "take_profit": take_profit,
                 "quantity": position_data.get("size"),
                 "error": error_msg,
+            }
+
+        # Final validation: Ensure quantity is properly rounded to step size
+        # This prevents "Quantity should be divisible by X" errors from exchange
+        final_step_size = self._get_quantity_step_size(symbol, entry_price)
+        final_quantity = position_data["size"]
+
+        # Re-round to ensure it matches step size exactly
+        if final_step_size == 0.01:
+            final_quantity = int(final_quantity * 100) / 100.0
+        elif final_step_size == 0.1:
+            final_quantity = int(final_quantity * 10) / 10.0
+        elif final_step_size == 1.0:
+            final_quantity = int(final_quantity)
+        else:
+            final_quantity = int(final_quantity / final_step_size) * final_step_size
+
+        # Validate divisibility
+        if final_step_size == 1.0:
+            if final_quantity != int(final_quantity):
+                self.logger.error(
+                    f"❌ Quantity {final_quantity} is not divisible by step_size {final_step_size} for {symbol}. "
+                    f"Rounded to {int(final_quantity)}"
+                )
+                final_quantity = int(final_quantity)
+        elif abs(final_quantity % final_step_size) > 0.0001:
+            # Round to nearest step size
+            final_quantity = round(final_quantity / final_step_size) * final_step_size
+            self.logger.warning(
+                f"⚠️  Quantity {position_data['size']} adjusted to {final_quantity} to match step_size {final_step_size} for {symbol}"
+            )
+
+        if final_quantity <= 0:
+            self.logger.error(
+                f"❌ Final quantity {final_quantity} is invalid for {symbol} (step_size: {final_step_size})"
+            )
+            return {
+                "status": "INVALID_QUANTITY",
+                "symbol": symbol,
+                "error": f"Final quantity {final_quantity} is invalid",
+            }
+
+        position_data["size"] = final_quantity
+
+        # Additional margin check before placing order
+        # Recalculate margin requirement with final quantity
+        leverage = self.config.get("market", {}).get("leverage", 1)
+        final_notional = entry_price * final_quantity
+        final_margin_usdt = (
+            final_notional / leverage if leverage > 1 else final_notional
+        )
+
+        # Use existing currency and usdt_rate from earlier in the function
+        if currency == "INR" and usdt_rate:
+            final_margin_account = final_margin_usdt * usdt_rate
+        else:
+            final_margin_account = final_margin_usdt
+
+        # Check if we have enough balance (with 5% buffer for fees and slippage)
+        max_balance_per_trade = self.config.get("trading", {}).get(
+            "max_balance_per_trade", 0.20
+        )
+        available_balance = account_balance * max_balance_per_trade * 0.95  # 5% buffer
+
+        if final_margin_account > available_balance:
+            self.logger.error(
+                f"❌ Insufficient funds for {symbol}: "
+                f"Required margin: {final_margin_account:.2f} {currency}, "
+                f"Available: {available_balance:.2f} {currency} ({max_balance_per_trade * 100:.1f}% of {account_balance:.2f} {currency})"
+            )
+            return {
+                "status": "INSUFFICIENT_FUNDS",
+                "symbol": symbol,
+                "error": f"Insufficient funds: need {final_margin_account:.2f} {currency}, have {available_balance:.2f} {currency}",
             }
 
         # Determine order side for exchange

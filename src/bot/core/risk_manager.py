@@ -1,4 +1,5 @@
 """Risk management for position sizing and risk validation."""
+
 from typing import Optional, Tuple
 
 
@@ -78,7 +79,9 @@ class RiskManager:
 
         # Calculate notional value and margin
         notional_value_usdt = entry_price * position_size
-        margin_usdt = notional_value_usdt / leverage if leverage > 1 else notional_value_usdt
+        margin_usdt = (
+            notional_value_usdt / leverage if leverage > 1 else notional_value_usdt
+        )
 
         return {
             "size": position_size,
@@ -113,15 +116,27 @@ class RiskManager:
 
         # Validate stop loss
         if sl_pct < self.sl_min:
-            return False, f"Stop loss {sl_pct*100:.2f}% is below minimum {self.sl_min*100:.2f}%"
+            return (
+                False,
+                f"Stop loss {sl_pct * 100:.2f}% is below minimum {self.sl_min * 100:.2f}%",
+            )
         if sl_pct > self.sl_max:
-            return False, f"Stop loss {sl_pct*100:.2f}% exceeds maximum {self.sl_max*100:.2f}%"
+            return (
+                False,
+                f"Stop loss {sl_pct * 100:.2f}% exceeds maximum {self.sl_max * 100:.2f}%",
+            )
 
         # Validate take profit
         if tp_pct < self.tp_min:
-            return False, f"Take profit {tp_pct*100:.2f}% is below minimum {self.tp_min*100:.2f}%"
+            return (
+                False,
+                f"Take profit {tp_pct * 100:.2f}% is below minimum {self.tp_min * 100:.2f}%",
+            )
         if tp_pct > self.tp_max:
-            return False, f"Take profit {tp_pct*100:.2f}% exceeds maximum {self.tp_max*100:.2f}%"
+            return (
+                False,
+                f"Take profit {tp_pct * 100:.2f}% exceeds maximum {self.tp_max * 100:.2f}%",
+            )
 
         # Validate risk-reward ratio
         rr_ratio = tp_pct / sl_pct if sl_pct > 0 else 0
@@ -144,4 +159,3 @@ class RiskManager:
                 return False, "Take profit must be below entry price for short"
 
         return True, None
-

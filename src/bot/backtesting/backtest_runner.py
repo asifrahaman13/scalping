@@ -5,6 +5,7 @@ Usage:
     python -m bot.backtesting.backtest_runner --symbol BTCUSDT --days 30
     python -m bot.backtesting.backtest_runner --symbols BTCUSDT ETHUSDT --start-date 2024-01-01 --end-date 2024-01-31
 """
+
 import asyncio
 import sys
 import argparse
@@ -47,7 +48,9 @@ class BacktestRunner:
         api_key = os.getenv("COINDCX_API_KEY", "")
         api_secret = os.getenv("COINDCX_API_SECRET", "")
 
-        base_url = self.config.get("exchange", {}).get("base_url", "https://api.coindcx.com")
+        base_url = self.config.get("exchange", {}).get(
+            "base_url", "https://api.coindcx.com"
+        )
         self.api = CoinDCXAPI(
             api_key=api_key,
             api_secret=api_secret,
@@ -106,7 +109,7 @@ class BacktestRunner:
     ) -> None:
         """
         Run backtest for given symbols.
-        
+
         Args:
             symbols: List of symbols to backtest
             start_date: Start date (if None, uses days)
@@ -120,15 +123,17 @@ class BacktestRunner:
         if not start_date or not end_date:
             raise ValueError("Must provide either (start_date, end_date) or days")
 
-        self.logger.info(f"Starting backtest from {start_date.date()} to {end_date.date()}")
+        self.logger.info(
+            f"Starting backtest from {start_date.date()} to {end_date.date()}"
+        )
         self.logger.info(f"Symbols: {', '.join(symbols)}")
 
         all_results = []
 
         for symbol in symbols:
-            self.logger.info(f"\n{'='*60}")
+            self.logger.info(f"\n{'=' * 60}")
             self.logger.info(f"Backtesting {symbol}...")
-            self.logger.info(f"{'='*60}")
+            self.logger.info(f"{'=' * 60}")
 
             try:
                 # Get historical data
@@ -185,9 +190,9 @@ class BacktestRunner:
 
     def _print_summary(self, results: List[tuple]) -> None:
         """Print summary of all backtest results."""
-        print(f"\n{'='*60}")
+        print(f"\n{'=' * 60}")
         print("BACKTEST SUMMARY")
-        print(f"{'='*60}")
+        print(f"{'=' * 60}")
 
         total_trades = sum(r.total_trades for _, r in results)
         total_wins = sum(r.winning_trades for _, r in results)
@@ -195,29 +200,35 @@ class BacktestRunner:
         total_initial = sum(r.initial_balance for _, r in results)
         total_final = sum(r.final_balance for _, r in results)
 
-        print(f"\nOverall Performance:")
+        print("\nOverall Performance:")
         print(f"  Symbols Tested: {len(results)}")
         print(f"  Total Trades:   {total_trades}")
         print(f"  Total Wins:     {total_wins}")
-        print(f"  Overall Win Rate: {(total_wins/total_trades*100) if total_trades > 0 else 0:.1f}%")
+        print(
+            f"  Overall Win Rate: {(total_wins / total_trades * 100) if total_trades > 0 else 0:.1f}%"
+        )
         print(f"  Total P&L:      ${total_pnl:,.2f}")
-        print(f"  Total Return:   {((total_final - total_initial) / total_initial * 100):+.2f}%")
+        print(
+            f"  Total Return:   {((total_final - total_initial) / total_initial * 100):+.2f}%"
+        )
 
-        print(f"\nPer-Symbol Breakdown:")
+        print("\nPer-Symbol Breakdown:")
         for symbol, result in results:
             print(
                 f"  {symbol:12} | Trades: {result.total_trades:3} | "
-                f"Win Rate: {result.win_rate*100:5.1f}% | "
+                f"Win Rate: {result.win_rate * 100:5.1f}% | "
                 f"P&L: ${result.total_pnl:8,.2f} | "
                 f"PF: {result.profit_factor:4.2f}"
             )
 
-        print(f"{'='*60}\n")
+        print(f"{'=' * 60}\n")
 
 
 async def main():
     """Main entry point."""
-    parser = argparse.ArgumentParser(description="Backtest aggressive scalping strategy")
+    parser = argparse.ArgumentParser(
+        description="Backtest aggressive scalping strategy"
+    )
     parser.add_argument(
         "--symbol",
         type=str,
@@ -286,4 +297,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

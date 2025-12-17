@@ -506,9 +506,9 @@ class CoinDCXAPI:
             if not pair.startswith(("KC-", "B-", "I-")):
                 converted_pair = await self._convert_symbol_to_pair(pair)
                 if converted_pair:
-                    self.logger.debug(
-                        f"Converted symbol '{original_pair}' to pair format '{converted_pair}'"
-                    )
+                    # self.logger.debug(
+                    #     f"Converted symbol '{original_pair}' to pair format '{converted_pair}'"
+                    # )
                     pair = converted_pair
                 else:
                     self.logger.warning(
@@ -565,9 +565,9 @@ class CoinDCXAPI:
 
             # Make request to public endpoint (no auth needed) - use separate public client
             public_client = await self._get_public_client()
-            self.logger.debug(
-                f"Requesting candlesticks: {url} with params {query_params}"
-            )
+            # self.logger.debug(
+            #     f"Requesting candlesticks: {url} with params {query_params}"
+            # )
             response = await public_client.get(url, params=query_params, timeout=30.0)
 
             # Log response status for debugging
@@ -690,31 +690,31 @@ class CoinDCXAPI:
                 "GET", url, content=json_body, headers=headers
             )
             response.raise_for_status()
-            return response.json()
+            result = response.json()
+
+            # Log response for debugging
+            self.logger.debug(
+                f"🔍 Futures wallet API response status: {response.status_code}"
+            )
+            self.logger.debug(f"🔍 Futures wallet API response body: {result}")
+
+            return result
         except Exception as e:
-            # Fallback to spot balance if futures endpoint fails
+            # FUTURES TRADING ONLY - Do not fallback to spot balance
             # Log full exception details including type and message
             error_msg = str(e) if str(e) else f"{type(e).__name__}"
-            self.logger.warning(
-                f"Futures wallet endpoint failed ({error_msg}), falling back to spot balance"
+            self.logger.error(
+                f"❌ Futures wallet endpoint failed ({error_msg}). "
+                f"This bot trades FUTURES only - spot balance is not used."
             )
             import traceback
 
             self.logger.debug(
                 f"Futures wallet error traceback: {traceback.format_exc()}"
             )
-            try:
-                return await self.get_account_balance()
-            except Exception as fallback_error:
-                fallback_msg = (
-                    str(fallback_error)
-                    if str(fallback_error)
-                    else f"{type(fallback_error).__name__}"
-                )
-                self.logger.error(
-                    f"Error fetching wallet (both endpoints failed): {fallback_msg}"
-                )
-                return {}
+            # Return empty dict - let caller handle the error
+            # Do NOT fallback to spot balance for futures trading
+            return {}
 
     async def get_usdt_inr_rate(self) -> Optional[float]:
         """
