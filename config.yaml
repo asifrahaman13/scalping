@@ -3,7 +3,7 @@
 trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
-  max_open_positions: 1  # Maximum concurrent positions
+  max_open_positions: 10000  # Maximum concurrent positions
   cycle_interval: 1  # Seconds between trading cycles
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
@@ -13,11 +13,14 @@ trading:
 risk_management:
   stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
   take_profit_percent: 0.017  # 1.7% take profit
-  risk_reward_ratio: 1.5  # Minimum risk-reward ratio
-  sl_min_percent: 0.002  # Minimum stop loss (0.2%)
-  sl_max_percent: 0.01  # Maximum stop loss (1%)
-  tp_min_percent: 0.003  # Minimum take profit (1%)
-  tp_max_percent: 0.01  # Maximum take profit (5%)
+  risk_reward_ratio: 0.75  # Minimum risk-reward ratio
+  sl_min_percent: 0.0015  # Minimum stop loss (0.2%)
+  sl_max_percent: 0.015  # Maximum stop loss (1%)
+  tp_min_percent: 0.002  # Minimum take profit (1%)
+  tp_max_percent: 0.015  # Maximum take profit (5%)
+  # Hard requirements: SL and TP must be exactly these percentages from entry price
+  sl_required_percent: 0.0025  # 0.25% - SL must be exactly this distance from entry (HARD REQUIREMENT)
+  tp_required_percent: 0.0035  # 0.35% - TP must be exactly this distance from entry (HARD REQUIREMENT)
   
   trailing_stop:
     enabled: true

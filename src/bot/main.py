@@ -548,12 +548,30 @@ class TradingBot:
 
                 if signal:
                     # Check if we can open position
-                    if self.order_manager.can_open_position(symbol):
-                        await self._execute_signal(signal)
+                    can_open = self.order_manager.can_open_position(symbol)
+                    if not can_open:
+                        # Log detailed reason why position cannot be opened
+                        if symbol in self.order_manager.open_positions:
+                            self.logger.debug(
+                                f"[{symbol}] Cannot open position: Already have an active position in this symbol"
+                            )
+                        elif (
+                            len(self.order_manager.open_positions)
+                            >= self.order_manager.max_positions
+                        ):
+                            open_symbols = list(
+                                self.order_manager.open_positions.keys()
+                            )
+                            self.logger.debug(
+                                f"[{symbol}] Cannot open position: Max positions ({self.order_manager.max_positions}) reached. "
+                                f"Currently have {len(self.order_manager.open_positions)} open position(s): {', '.join(open_symbols)}"
+                            )
+                        else:
+                            self.logger.debug(
+                                f"[{symbol}] Cannot open position: Unknown reason (positions: {len(self.order_manager.open_positions)}/{self.order_manager.max_positions})"
+                            )
                     else:
-                        self.logger.debug(
-                            f"[{symbol}] Cannot open position (max positions or already open)"
-                        )
+                        await self._execute_signal(signal)
             except Exception as e:
                 self.logger.error(f"Error in cycle for {symbol}: {e}")
 

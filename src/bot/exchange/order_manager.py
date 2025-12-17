@@ -844,16 +844,82 @@ class OrderManager:
                 f"⚠️  Error fetching current market price for {symbol}: {e}, proceeding with original TP/SL"
             )
 
-        # Validate risk parameters AFTER price adjustments
-        # This ensures we validate the final TP/SL values that will be sent to exchange
-        # Note: After adjustments, values might slightly exceed limits due to exchange requirements
-        # The validation has a tolerance (0.1%) to account for this
+        # CLAMP SL/TP to required percentages from config BEFORE validation
+        # This ensures values are clamped to the strategy's required percentages (0.25% SL, 0.35% TP)
+        risk_config = self.config.get("risk_management", {})
+        sl_required_percent = risk_config.get("sl_required_percent", 0.0025)  # 0.25%
+        tp_required_percent = risk_config.get("tp_required_percent", 0.0035)  # 0.35%
+
+        # Calculate current percentages
+        if side.lower() == "long":
+            sl_pct = abs((entry_price - stop_loss) / entry_price)
+            tp_pct = abs((take_profit - entry_price) / entry_price)
+        else:  # short
+            sl_pct = abs((stop_loss - entry_price) / entry_price)
+            tp_pct = abs((entry_price - take_profit) / entry_price)
+
+        # Clamp SL to required percentage if it exceeds it
+        # Use a small tolerance (0.0001%) to account for floating point precision
+        tolerance = 0.000001  # 0.0001% tolerance
+        if sl_pct > sl_required_percent + tolerance:
+            # Clamp to required percentage
+            if side.lower() == "long":
+                stop_loss = entry_price * (1 - sl_required_percent)
+            else:  # short
+                stop_loss = entry_price * (1 + sl_required_percent)
+            # Recalculate to verify it's within bounds
+            if side.lower() == "long":
+                sl_pct_after = abs((entry_price - stop_loss) / entry_price)
+            else:
+                sl_pct_after = abs((stop_loss - entry_price) / entry_price)
+            # If still over due to floating point, adjust slightly
+            if sl_pct_after > sl_required_percent + tolerance:
+                if side.lower() == "long":
+                    stop_loss = entry_price * (
+                        1 - sl_required_percent * 0.9999
+                    )  # 0.01% buffer
+                else:
+                    stop_loss = entry_price * (1 + sl_required_percent * 0.9999)
+            self.logger.info(
+                f"🔧 Clamping SL for {symbol} ({side.upper()}): {sl_pct * 100:.4f}% → {sl_required_percent * 100:.2f}% "
+                f"(price: {stop_loss:.4f})"
+            )
+
+        # Clamp TP to required percentage if it exceeds it
+        if tp_pct > tp_required_percent + tolerance:
+            # Clamp to required percentage
+            if side.lower() == "long":
+                take_profit = entry_price * (1 + tp_required_percent)
+            else:  # short
+                take_profit = entry_price * (1 - tp_required_percent)
+            # Recalculate to verify it's within bounds
+            if side.lower() == "long":
+                tp_pct_after = abs((take_profit - entry_price) / entry_price)
+            else:
+                tp_pct_after = abs((entry_price - take_profit) / entry_price)
+            # If still over due to floating point, adjust slightly
+            if tp_pct_after > tp_required_percent + tolerance:
+                if side.lower() == "long":
+                    take_profit = entry_price * (
+                        1 + tp_required_percent * 0.9999
+                    )  # 0.01% buffer
+                else:
+                    take_profit = entry_price * (1 - tp_required_percent * 0.9999)
+            self.logger.info(
+                f"🔧 Clamping TP for {symbol} ({side.upper()}): {tp_pct * 100:.4f}% → {tp_required_percent * 100:.2f}% "
+                f"(price: {take_profit:.4f})"
+            )
+
+        # Validate risk parameters AFTER clamping
+        # This ensures the final TP/SL values are within acceptable ranges
         is_valid, error_msg = self.risk_manager.validate_risk_parameters(
             entry_price, stop_loss, take_profit, side
         )
 
         if not is_valid:
-            self.logger.warning(f"Risk validation failed for {symbol}: {error_msg}")
+            self.logger.warning(
+                f"Risk validation failed for {symbol} after clamping: {error_msg}"
+            )
             # Always return a stub so upstream logging persists even when risk blocks execution
             return {
                 "status": "RISK_VALIDATION_FAILED",
@@ -866,6 +932,134 @@ class OrderManager:
                 "quantity": position_data.get("size"),
                 "error": error_msg,
             }
+
+        # CLAMP SL/TP to required percentages from entry price
+        # If SL/TP are MORE than required (too far), clamp them to required values
+        # If SL/TP are LESS than required (too close), skip the trade
+        risk_config = self.config.get("risk_management", {})
+        sl_required_percent = risk_config.get(
+            "sl_required_percent", 0.0025
+        )  # Default 0.25%
+        tp_required_percent = risk_config.get(
+            "tp_required_percent", 0.0035
+        )  # Default 0.35%
+
+        # Calculate required SL and TP based on entry price
+        if side.lower() == "long":
+            # For LONG: SL below entry, TP above entry
+            required_sl = entry_price * (1 - sl_required_percent)
+            required_tp = entry_price * (1 + tp_required_percent)
+
+            # Check if SL is too close (less than required distance) - skip if so
+            if stop_loss > required_sl:
+                sl_actual_pct = abs((stop_loss - entry_price) / entry_price) * 100
+                sl_required_pct = sl_required_percent * 100
+                self.logger.warning(
+                    f"⏭️  Skipping {symbol} (LONG): SL is too close to entry. "
+                    f"SL={stop_loss:.4f} ({sl_actual_pct:.4f}% from entry), "
+                    f"required={required_sl:.4f} ({sl_required_pct:.2f}% from entry)"
+                )
+                return {
+                    "status": "SL_TOO_CLOSE",
+                    "symbol": symbol,
+                    "side": side,
+                    "error": f"SL too close: {sl_actual_pct:.4f}% < {sl_required_pct:.2f}% required",
+                }
+
+            # Check if TP is too close (less than required distance) - skip if so
+            if take_profit < required_tp:
+                tp_actual_pct = abs((take_profit - entry_price) / entry_price) * 100
+                tp_required_pct = tp_required_percent * 100
+                self.logger.warning(
+                    f"⏭️  Skipping {symbol} (LONG): TP is too close to entry. "
+                    f"TP={take_profit:.4f} ({tp_actual_pct:.4f}% from entry), "
+                    f"required={required_tp:.4f} ({tp_required_pct:.2f}% from entry)"
+                )
+                return {
+                    "status": "TP_TOO_CLOSE",
+                    "symbol": symbol,
+                    "side": side,
+                    "error": f"TP too close: {tp_actual_pct:.4f}% < {tp_required_pct:.2f}% required",
+                }
+
+            # Clamp SL if it's too far (more than required distance)
+            if stop_loss < required_sl:
+                sl_actual_pct = abs((stop_loss - entry_price) / entry_price) * 100
+                self.logger.info(
+                    f"🔧 Clamping SL for {symbol} (LONG): {stop_loss:.4f} ({sl_actual_pct:.4f}% from entry) "
+                    f"→ {required_sl:.4f} ({sl_required_percent * 100:.2f}% from entry)"
+                )
+                stop_loss = required_sl
+
+            # Clamp TP if it's too far (more than required distance)
+            if take_profit > required_tp:
+                tp_actual_pct = abs((take_profit - entry_price) / entry_price) * 100
+                self.logger.info(
+                    f"🔧 Clamping TP for {symbol} (LONG): {take_profit:.4f} ({tp_actual_pct:.4f}% from entry) "
+                    f"→ {required_tp:.4f} ({tp_required_percent * 100:.2f}% from entry)"
+                )
+                take_profit = required_tp
+
+        else:  # short
+            # For SHORT: SL above entry, TP below entry
+            required_sl = entry_price * (1 + sl_required_percent)
+            required_tp = entry_price * (1 - tp_required_percent)
+
+            # Check if SL is too close (less than required distance) - skip if so
+            if stop_loss < required_sl:
+                sl_actual_pct = abs((stop_loss - entry_price) / entry_price) * 100
+                sl_required_pct = sl_required_percent * 100
+                self.logger.warning(
+                    f"⏭️  Skipping {symbol} (SHORT): SL is too close to entry. "
+                    f"SL={stop_loss:.4f} ({sl_actual_pct:.4f}% from entry), "
+                    f"required={required_sl:.4f} ({sl_required_pct:.2f}% from entry)"
+                )
+                return {
+                    "status": "SL_TOO_CLOSE",
+                    "symbol": symbol,
+                    "side": side,
+                    "error": f"SL too close: {sl_actual_pct:.4f}% < {sl_required_pct:.2f}% required",
+                }
+
+            # Check if TP is too close (less than required distance) - skip if so
+            if take_profit > required_tp:
+                tp_actual_pct = abs((take_profit - entry_price) / entry_price) * 100
+                tp_required_pct = tp_required_percent * 100
+                self.logger.warning(
+                    f"⏭️  Skipping {symbol} (SHORT): TP is too close to entry. "
+                    f"TP={take_profit:.4f} ({tp_actual_pct:.4f}% from entry), "
+                    f"required={required_tp:.4f} ({tp_required_pct:.2f}% from entry)"
+                )
+                return {
+                    "status": "TP_TOO_CLOSE",
+                    "symbol": symbol,
+                    "side": side,
+                    "error": f"TP too close: {tp_actual_pct:.4f}% < {tp_required_pct:.2f}% required",
+                }
+
+            # Clamp SL if it's too far (more than required distance)
+            if stop_loss > required_sl:
+                sl_actual_pct = abs((stop_loss - entry_price) / entry_price) * 100
+                self.logger.info(
+                    f"🔧 Clamping SL for {symbol} (SHORT): {stop_loss:.4f} ({sl_actual_pct:.4f}% from entry) "
+                    f"→ {required_sl:.4f} ({sl_required_percent * 100:.2f}% from entry)"
+                )
+                stop_loss = required_sl
+
+            # Clamp TP if it's too far (more than required distance)
+            if take_profit < required_tp:
+                tp_actual_pct = abs((take_profit - entry_price) / entry_price) * 100
+                self.logger.info(
+                    f"🔧 Clamping TP for {symbol} (SHORT): {take_profit:.4f} ({tp_actual_pct:.4f}% from entry) "
+                    f"→ {required_tp:.4f} ({tp_required_percent * 100:.2f}% from entry)"
+                )
+                take_profit = required_tp
+
+        self.logger.debug(
+            f"✅ SL/TP validated/clamped for {symbol} ({side.upper()}): "
+            f"SL={stop_loss:.4f} ({sl_required_percent * 100:.2f}% from entry), "
+            f"TP={take_profit:.4f} ({tp_required_percent * 100:.2f}% from entry)"
+        )
 
         # Final validation: Ensure quantity is properly rounded to step size
         # This prevents "Quantity should be divisible by X" errors from exchange

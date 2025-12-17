@@ -170,7 +170,6 @@ class OrderFlowAnalyzer:
             * recent_df["volume"]
             / recent_df["volume"].sum()
         )
-        cumulative_move = recent_df["weighted_move"].sum()
 
         # Determine imbalance
         is_imbalanced = abs(price_change_pct) > 0.5  # More than 0.5% move

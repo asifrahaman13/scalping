@@ -115,24 +115,26 @@ class RiskManager:
             tp_pct = abs((entry_price - take_profit) / entry_price)
 
         # Validate stop loss
-        if sl_pct < self.sl_min:
+        # Use small tolerance (0.0001%) to account for floating point precision errors
+        tolerance = 0.000001  # 0.0001% tolerance
+        if sl_pct < self.sl_min - tolerance:
             return (
                 False,
                 f"Stop loss {sl_pct * 100:.2f}% is below minimum {self.sl_min * 100:.2f}%",
             )
-        if sl_pct > self.sl_max:
+        if sl_pct > self.sl_max + tolerance:
             return (
                 False,
                 f"Stop loss {sl_pct * 100:.2f}% exceeds maximum {self.sl_max * 100:.2f}%",
             )
 
         # Validate take profit
-        if tp_pct < self.tp_min:
+        if tp_pct < self.tp_min - tolerance:
             return (
                 False,
                 f"Take profit {tp_pct * 100:.2f}% is below minimum {self.tp_min * 100:.2f}%",
             )
-        if tp_pct > self.tp_max:
+        if tp_pct > self.tp_max + tolerance:
             return (
                 False,
                 f"Take profit {tp_pct * 100:.2f}% exceeds maximum {self.tp_max * 100:.2f}%",
