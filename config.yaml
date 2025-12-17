@@ -13,7 +13,7 @@ trading:
 risk_management:
   stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
   take_profit_percent: 0.017  # 1.7% take profit
-  risk_reward_ratio: 0.75  # Minimum risk-reward ratio
+  risk_reward_ratio: 1.3  # Minimum risk-reward ratio
   sl_min_percent: 0.0015  # Minimum stop loss (0.2%)
   sl_max_percent: 0.015  # Maximum stop loss (1%)
   tp_min_percent: 0.002  # Minimum take profit (1%)
@@ -129,7 +129,7 @@ strategy:
     min_confidence: 0.65  # Minimum confidence threshold (0-1)
     analysis_timeframe: "5m"  # Timeframe for breakout detection
     execution_timeframe: "1m"  # Timeframe for entry timing
-    profile_timeframe: "15m"  # Timeframe for volume profile computation (configurable)
+    profile_timeframe: "5m"  # Timeframe for volume profile computation (configurable)
     profile_window: 96  # Volume profile window (candles)
     profile_bins: 20  # Number of price bins for volume profile
     london_filter: 20  # Minimum contract size for London session

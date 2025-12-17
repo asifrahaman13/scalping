@@ -100,9 +100,17 @@ class AggressiveScalpingStrategy:
         self.london_open = time(8, 0)  # 8:00 AM GMT = 8:00 AM UTC
         self.london_close = time(16, 30)  # 4:30 PM GMT = 4:30 PM UTC
 
-    def _get_current_session(self) -> str:
-        """Determine current trading session."""
-        now = datetime.utcnow().time()
+    def _get_current_session(self, timestamp: Optional[datetime] = None) -> str:
+        """Determine current trading session.
+        
+        Args:
+            timestamp: Optional datetime to check session for (for backtesting).
+                       If None, uses current UTC time.
+        """
+        if timestamp is not None:
+            now = timestamp.time()
+        else:
+            now = datetime.utcnow().time()
 
         if self.new_york_open <= now <= self.new_york_close:
             return "new_york"
@@ -111,9 +119,14 @@ class AggressiveScalpingStrategy:
         else:
             return "off_hours"
 
-    def _is_valid_session(self) -> bool:
-        """Check if current time is within valid trading session."""
-        session = self._get_current_session()
+    def _is_valid_session(self, timestamp: Optional[datetime] = None) -> bool:
+        """Check if current time is within valid trading session.
+        
+        Args:
+            timestamp: Optional datetime to check session for (for backtesting).
+                       If None, uses current UTC time.
+        """
+        session = self._get_current_session(timestamp)
         return session in ["new_york", "london"]
 
     def analyze_market_state(
@@ -467,6 +480,7 @@ class AggressiveScalpingStrategy:
         df_5m: pd.DataFrame,
         df_1m: pd.DataFrame,
         df_profile: Optional[pd.DataFrame] = None,
+        timestamp: Optional[datetime] = None,
     ) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Generate trading signal based on aggressive scalping strategy.
@@ -476,6 +490,8 @@ class AggressiveScalpingStrategy:
             df_5m: 5-minute candles for analysis
             df_1m: 1-minute candles for execution
             df_profile: Optional profile timeframe candles (if None, uses df_5m)
+            timestamp: Optional datetime to check session for (for backtesting).
+                       If None, uses current UTC time.
 
         Returns:
             Signal dict with entry details or None
@@ -484,11 +500,11 @@ class AggressiveScalpingStrategy:
             return None
 
         # Check session
-        if not self._is_valid_session():
+        if not self._is_valid_session(timestamp):
             self.logger.debug(f"[{symbol}] Outside trading session")
             return None
 
-        session = self._get_current_session()
+        session = self._get_current_session(timestamp)
 
         # Step 1: Analyze market state
         market_state = self.analyze_market_state(df_5m, df_1m, df_profile)

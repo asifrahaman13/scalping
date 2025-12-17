@@ -33,6 +33,7 @@ class Trade:
     pnl: float = 0.0
     pnl_percent: float = 0.0
     confidence: float = 0.0
+    session: Optional[str] = None  # 'london', 'new_york', or None
 
 
 @dataclass
@@ -99,6 +100,9 @@ class Backtester:
         self.open_trades: Dict[str, Trade] = {}
         self.closed_trades: List[Trade] = []
         self.equity_curve: List[Tuple[datetime, float]] = []
+        
+        # Session tracking
+        self.signals_skipped_session = 0
 
     def _calculate_position_size(
         self, entry_price: float, stop_loss: float, side: str
@@ -220,6 +224,13 @@ class Backtester:
         self.open_trades = {}
         self.closed_trades = []
         self.equity_curve = [(df_1m.index[0], self.initial_balance)]
+        self.signals_skipped_session = 0
+
+        # Log session filter info
+        self.logger.info(
+            f"[{symbol}] Starting backtest with session filter: "
+            f"London (08:00-16:30 UTC), New York (13:30-20:00 UTC)"
+        )
 
         # Get unique timestamps from 1-minute data (more granular)
         timestamps = df_1m.index.unique()
@@ -250,9 +261,9 @@ class Backtester:
                 if df_profile is not None:
                     df_profile_current = df_profile[df_profile.index <= timestamp]
 
-                # Generate signal
+                # Generate signal (pass timestamp for session checking during backtesting)
                 signal = self.strategy.generate_signal(
-                    symbol, df_5m_current, df_1m_current, df_profile_current
+                    symbol, df_5m_current, df_1m_current, df_profile_current, timestamp=timestamp
                 )
 
                 if signal:
@@ -301,6 +312,7 @@ class Backtester:
                         take_profit=signal["take_profit"],
                         quantity=quantity,
                         confidence=signal["confidence"],
+                        session=signal.get("session"),  # Store session info
                     )
 
                     self.open_trades[symbol] = trade
@@ -466,6 +478,21 @@ class Backtester:
         print(f"  Total:   {results.total_trades}")
         print(f"  Wins:    {results.winning_trades} ({results.win_rate * 100:.1f}%)")
         print(f"  Losses:  {results.losing_trades}")
+        
+        # Session breakdown
+        if results.trades:
+            london_trades = [t for t in results.trades if t.session == "london"]
+            ny_trades = [t for t in results.trades if t.session == "new_york"]
+            london_pnl = sum(t.pnl for t in london_trades)
+            ny_pnl = sum(t.pnl for t in ny_trades)
+            
+            print("\nSession Breakdown:")
+            print(f"  London Session:  {len(london_trades)} trades, P&L: ${london_pnl:,.2f}")
+            print(f"  New York Session: {len(ny_trades)} trades, P&L: ${ny_pnl:,.2f}")
+            if results.total_trades > len(london_trades) + len(ny_trades):
+                other = results.total_trades - len(london_trades) - len(ny_trades)
+                print(f"  Other/Unknown:   {other} trades")
+        
         print("\nPerformance:")
         print(f"  Profit Factor:  {results.profit_factor:.2f}")
         print(f"  Sharpe Ratio:   {results.sharpe_ratio:.2f}")
