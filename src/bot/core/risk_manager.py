@@ -38,6 +38,7 @@ class RiskManager:
         currency: str = "INR",
         usdt_rate: Optional[float] = None,
         symbol: Optional[str] = None,
+        max_risk_amount: Optional[float] = None,
     ) -> dict:
         """
         Calculate position size based on risk management rules.
@@ -50,12 +51,18 @@ class RiskManager:
             currency: Account currency (INR or USDT)
             usdt_rate: USDT to INR conversion rate
             symbol: Trading symbol (for logging)
+            max_risk_amount: Maximum risk amount to use (takes precedence over risk_per_trade if provided)
 
         Returns:
             Dict with position size, risk amount, and margin info
         """
-        # Calculate risk amount
-        risk_amount = account_balance * self.risk_per_trade
+        # Calculate risk amount (max_risk_amount takes precedence if provided)
+        if max_risk_amount is not None:
+            # Use the balance limit instead of risk limit for better capital utilization
+            risk_amount = max_risk_amount
+        else:
+            # Fallback to traditional risk-based calculation
+            risk_amount = account_balance * self.risk_per_trade
 
         # Convert to USDT if needed
         if currency == "INR" and usdt_rate:

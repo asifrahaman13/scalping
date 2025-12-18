@@ -7,7 +7,7 @@ trading:
   cycle_interval: 1  # Seconds between trading cycles
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
-  max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (0.05 = 5%)
+  max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
   fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
 
 risk_management:
@@ -708,9 +708,9 @@ strategy:
 
       # Strong candle criteria
       require_strong_candles: true  # Enable strong candle checking
-      strong_candle_multiplier: 1.5  # Candle body must be X times average to be considered strong
-      strong_volume_multiplier: 1.5  # Volume must be X times average to be considered strong
-      min_strong_candles_count: 1  # Minimum number of strong candles required (1 = at least one strong candle)
+      strong_candle_multiplier: 3  # Candle body must be X times average to be considered strong
+      strong_volume_multiplier: 2.5  # Volume must be X times average to be considered strong
+      min_strong_candles_count: 2  # Minimum number of strong candles required (1 = at least one strong candle)
 
       # Reversal monitoring window
       enable_reversal_monitoring: true  # Enable background monitoring for reversal confirmation

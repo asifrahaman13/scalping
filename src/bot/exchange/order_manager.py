@@ -462,10 +462,8 @@ class OrderManager:
                     account_balance * max_balance_per_trade * (1 - fee_buffer - 0.05)
                 )
 
-            max_usable_balance_risk_based = calculated_risk_account * 10
-            max_usable_balance = max(
-                max_usable_balance_normal, max_usable_balance_risk_based
-            )
+            # Use max_balance_per_trade limit (no risk-based override)
+            max_usable_balance = max_usable_balance_normal
 
             # Try each step size to find one that fits
             best_step_size = None
@@ -1088,6 +1086,57 @@ class OrderManager:
             f"TP={take_profit:.4f} ({tp_required_percent * 100:.2f}% from entry)"
         )
 
+        # CRITICAL: Recalculate position size after SL/TP clamping using available balance
+        # Calculate position size directly based on available balance and clamped SL/TP
+        fee_buffer = self.config.get("trading", {}).get("fee_buffer", 0.02)
+        max_balance_per_trade = self.config.get("trading", {}).get(
+            "max_balance_per_trade", 1.0  # Default to 100% now
+        )
+        leverage = self.config.get("market", {}).get("leverage", 1)
+
+        # Calculate available balance for this trade
+        if leverage == 1:
+            available_balance = account_balance * max_balance_per_trade * (1 - fee_buffer)
+        else:
+            available_balance = account_balance * max_balance_per_trade * (1 - fee_buffer - 0.05)
+
+        # Convert to USDT for position size calculation
+        if currency == "INR" and usdt_rate:
+            available_balance_usdt = available_balance / usdt_rate
+        else:
+            available_balance_usdt = available_balance
+
+        # Calculate position size directly: available_balance / entry_price
+        # This gives us the maximum position we can afford
+        max_position_size = available_balance_usdt / entry_price
+
+        # But we still need to consider the SL/TP for realistic sizing
+        # Calculate what position size gives us proper risk management
+        if side.lower() == "long":
+            price_risk = abs(entry_price - stop_loss)
+        else:
+            price_risk = abs(stop_loss - entry_price)
+
+        if price_risk > 0:
+            # Position size based on available balance but constrained by SL distance
+            # This ensures we don't get positions that are too large relative to risk
+            risk_constrained_size = max_position_size * min(1.0, (price_risk / entry_price) * 100)  # Scale down if SL is tight
+            final_size = min(max_position_size, risk_constrained_size)
+        else:
+            final_size = max_position_size
+
+        self.logger.info(
+            f"🔄 Recalculating position size for {symbol} after SL/TP clamping: "
+            f"{position_data['size']:.6f} → {final_size:.6f} "
+            f"(using {available_balance:.0f} INR available balance)"
+        )
+
+        # Update position data with the new size
+        position_data["size"] = final_size
+        position_data["risk_amount"] = available_balance_usdt
+        position_data["notional_value_usdt"] = final_size * entry_price
+        position_data["margin_usdt"] = position_data["notional_value_usdt"] if leverage == 1 else position_data["notional_value_usdt"] / leverage
+
         # Final validation: Ensure quantity is properly rounded to step size
         # This prevents "Quantity should be divisible by X" errors from exchange
         final_step_size = self._get_quantity_step_size(symbol, entry_price)
@@ -1144,11 +1193,12 @@ class OrderManager:
         else:
             final_margin_account = final_margin_usdt
 
-        # Check if we have enough balance (with 5% buffer for fees and slippage)
+        # Check if we have enough balance (consistent with position sizing logic)
+        fee_buffer = self.config.get("trading", {}).get("fee_buffer", 0.02)
         max_balance_per_trade = self.config.get("trading", {}).get(
             "max_balance_per_trade", 0.20
         )
-        available_balance = account_balance * max_balance_per_trade * 0.95  # 5% buffer
+        available_balance = account_balance * max_balance_per_trade * (1 - fee_buffer)
 
         if final_margin_account > available_balance:
             self.logger.error(
