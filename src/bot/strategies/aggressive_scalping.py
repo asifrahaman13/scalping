@@ -54,6 +54,9 @@ class AggressiveScalpingStrategy:
         strategy_config = config.get("strategy", {}).get("aggressive_scalping", {})
         self.enabled = strategy_config.get("enabled", True)
         self.min_confidence = strategy_config.get("min_confidence", 0.7)
+        self.vwap_min_distance_percent = strategy_config.get(
+            "vwap_min_distance_percent", 0.001
+        )
 
         # Timeframe config
         self.analysis_timeframe = strategy_config.get(
@@ -193,15 +196,25 @@ class AggressiveScalpingStrategy:
         direction = None
         is_imbalanced = is_out_of_balance  # Use the actual imbalance check
 
-        # SIMPLE VWAP-BASED DIRECTION: Check VWAP vs current price
+        # SIMPLE VWAP-BASED DIRECTION: Check VWAP vs current price with minimum distance requirement
 
         if "vwap" in df_1m.columns and not df_1m.empty:
             current_vwap = df_1m.iloc[-1]["vwap"]
-            if current_vwap > current_price:
-                direction = "long"  # VWAP above price = bullish (buy)
-            elif current_vwap < current_price:
-                direction = "short"  # VWAP below price = bearish (sell)
-        # If VWAP equals price, no direction (neutral)
+            vwap_distance_pct = abs(current_vwap - current_price) / current_price
+
+            # Check if VWAP distance meets minimum requirement
+            if vwap_distance_pct >= self.vwap_min_distance_percent:
+                if current_vwap > current_price:
+                    direction = "long"  # VWAP significantly above price = bullish (buy)
+                elif current_vwap < current_price:
+                    direction = (
+                        "short"  # VWAP significantly below price = bearish (sell)
+                    )
+            else:
+                self.logger.debug(
+                    f"[{self.__class__.__name__}] VWAP distance {vwap_distance_pct:.4f} below minimum {self.vwap_min_distance_percent:.4f}"
+                )
+        # If VWAP distance doesn't meet requirement or VWAP not available, no direction (neutral)
 
         # Calculate confidence - simplified for VWAP strategy
         confidence = 0.8 if direction else 0.0
@@ -601,8 +614,6 @@ class AggressiveScalpingStrategy:
                 f"candle_size={current_candle_size:.4f} (need >{avg_candle_size * 0.5:.4f})"
             )
             return None
-
-        breakout = {"has_breakout": True, "confidence": 0.5}  # Simplified breakout info
 
         # Step 4: Simplified aggression check for VWAP strategy
         # For simple VWAP strategy, we use the current price as entry trigger
