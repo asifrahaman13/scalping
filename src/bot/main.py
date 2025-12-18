@@ -140,7 +140,7 @@ class TradingBot:
             df_1m = await self.api.get_klines(
                 pair=pair,
                 interval="1m",
-                limit=50  # Get enough data for analysis
+                limit=50,  # Get enough data for analysis
             )
             return df_1m
         except Exception as e:
@@ -495,7 +495,9 @@ class TradingBot:
         stop_loss = signal["stop_loss"]
         take_profit = signal["take_profit"]
 
-        self.logger.info(f"🔥 EXECUTING SIGNAL: {symbol} {side.upper()} @ {entry_price:.4f} SL={stop_loss:.4f} TP={take_profit:.4f}")
+        self.logger.info(
+            f"🔥 EXECUTING SIGNAL: {symbol} {side.upper()} @ {entry_price:.4f} SL={stop_loss:.4f} TP={take_profit:.4f}"
+        )
 
         # Get account balance
         balance = await self._get_account_balance()
@@ -592,7 +594,9 @@ class TradingBot:
         # Check for confirmed signals from async reversal monitoring
         confirmed_signals = await self.strategy.check_monitored_symbols_async()
         if confirmed_signals:
-            self.logger.info(f"🎯 MAIN LOOP: Processing {len(confirmed_signals)} confirmed signals from async monitoring")
+            self.logger.info(
+                f"🎯 MAIN LOOP: Processing {len(confirmed_signals)} confirmed signals from async monitoring"
+            )
 
         for signal in confirmed_signals:
             try:
@@ -631,9 +635,13 @@ class TradingBot:
                 if result:
                     self.logger.info(f"✅ ASYNC trade executed successfully: {result}")
                 else:
-                    self.logger.warning("⚠️ ASYNC trade execution returned None/empty result")
+                    self.logger.warning(
+                        "⚠️ ASYNC trade execution returned None/empty result"
+                    )
             except Exception as e:
-                self.logger.error(f"❌ Error executing confirmed signal for {signal['symbol']}: {e}")
+                self.logger.error(
+                    f"❌ Error executing confirmed signal for {signal['symbol']}: {e}"
+                )
 
         # Process all symbols in parallel
         async def process_and_execute(symbol: str) -> None:
@@ -657,12 +665,16 @@ class TradingBot:
                             # Get current market price for closing
                             pair = await self.api._convert_symbol_to_pair(symbol)
                             if not pair:
-                                self.logger.error(f"❌ [{symbol}] Cannot convert symbol to pair for position reversal")
+                                self.logger.error(
+                                    f"❌ [{symbol}] Cannot convert symbol to pair for position reversal"
+                                )
                                 return
 
                             ticker_data = await self.api.get_ticker(pair)
                             if not ticker_data or "price" not in ticker_data:
-                                self.logger.error(f"❌ [{symbol}] Cannot get current price for position reversal")
+                                self.logger.error(
+                                    f"❌ [{symbol}] Cannot get current price for position reversal"
+                                )
                                 return
 
                             current_price = float(ticker_data["price"])
@@ -672,11 +684,15 @@ class TradingBot:
                                 symbol, "position_reversal", current_price
                             )
                             if close_result:
-                                self.logger.info(f"✅ [{symbol}] Closed existing {existing_side.upper()} position for reversal")
+                                self.logger.info(
+                                    f"✅ [{symbol}] Closed existing {existing_side.upper()} position for reversal"
+                                )
                                 # Now execute the new signal
                                 await self._execute_signal(signal)
                             else:
-                                self.logger.error(f"❌ [{symbol}] Failed to close existing position for reversal")
+                                self.logger.error(
+                                    f"❌ [{symbol}] Failed to close existing position for reversal"
+                                )
                         else:
                             self.logger.debug(
                                 f"[{symbol}] Skipping signal: Already have {existing_side.upper()} position, signal is also {signal_side.upper()}"
@@ -684,12 +700,19 @@ class TradingBot:
                     else:
                         # No existing position, check if we can open new position
                         can_open = self.order_manager.can_open_position(symbol)
-                        self.logger.debug(f"[{symbol}] Position check: can_open={can_open}, current_positions={len(self.order_manager.open_positions)}/{self.order_manager.max_positions}")
+                        self.logger.debug(
+                            f"[{symbol}] Position check: can_open={can_open}, current_positions={len(self.order_manager.open_positions)}/{self.order_manager.max_positions}"
+                        )
                         if can_open:
                             await self._execute_signal(signal)
                         else:
-                            if len(self.order_manager.open_positions) >= self.order_manager.max_positions:
-                                open_symbols = list(self.order_manager.open_positions.keys())
+                            if (
+                                len(self.order_manager.open_positions)
+                                >= self.order_manager.max_positions
+                            ):
+                                open_symbols = list(
+                                    self.order_manager.open_positions.keys()
+                                )
                                 self.logger.debug(
                                     f"[{symbol}] Cannot open position: Max positions ({self.order_manager.max_positions}) reached. "
                                     f"Currently have {len(self.order_manager.open_positions)} open position(s): {', '.join(open_symbols)}"
@@ -766,9 +789,15 @@ class TradingBot:
                 self.logger.warning("📝 Continuing in paper mode with default balance")
 
         # Start reversal monitoring task
-        reversal_config = self.config.get("strategy", {}).get("aggressive_scalping", {}).get("reversal_confirmation", {})
+        reversal_config = (
+            self.config.get("strategy", {})
+            .get("aggressive_scalping", {})
+            .get("reversal_confirmation", {})
+        )
         if reversal_config.get("enable_reversal_monitoring", True):
-            self.reversal_monitoring_task = asyncio.create_task(self.strategy.run_async_monitoring())
+            self.reversal_monitoring_task = asyncio.create_task(
+                self.strategy.run_async_monitoring()
+            )
             self.logger.info("🔄 Started background reversal monitoring task")
 
         try:
@@ -785,7 +814,10 @@ class TradingBot:
             self.logger.error(traceback.format_exc())
         finally:
             # Cancel reversal monitoring task
-            if self.reversal_monitoring_task and not self.reversal_monitoring_task.done():
+            if (
+                self.reversal_monitoring_task
+                and not self.reversal_monitoring_task.done()
+            ):
                 self.reversal_monitoring_task.cancel()
                 try:
                     await self.reversal_monitoring_task

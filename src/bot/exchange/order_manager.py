@@ -887,7 +887,9 @@ class OrderManager:
             # If still not at required percentage due to floating point, adjust slightly
             if abs(sl_pct_after - sl_required_percent) > tolerance:
                 if side.lower() == "long":
-                    stop_loss = entry_price * (1 - sl_required_percent * 0.9999)  # 0.01% buffer
+                    stop_loss = entry_price * (
+                        1 - sl_required_percent * 0.9999
+                    )  # 0.01% buffer
                 else:
                     stop_loss = entry_price * (1 + sl_required_percent * 0.9999)
 
@@ -1090,15 +1092,20 @@ class OrderManager:
         # Calculate position size directly based on available balance and clamped SL/TP
         fee_buffer = self.config.get("trading", {}).get("fee_buffer", 0.02)
         max_balance_per_trade = self.config.get("trading", {}).get(
-            "max_balance_per_trade", 1.0  # Default to 100% now
+            "max_balance_per_trade",
+            1.0,  # Default to 100% now
         )
         leverage = self.config.get("market", {}).get("leverage", 1)
 
         # Calculate available balance for this trade
         if leverage == 1:
-            available_balance = account_balance * max_balance_per_trade * (1 - fee_buffer)
+            available_balance = (
+                account_balance * max_balance_per_trade * (1 - fee_buffer)
+            )
         else:
-            available_balance = account_balance * max_balance_per_trade * (1 - fee_buffer - 0.05)
+            available_balance = (
+                account_balance * max_balance_per_trade * (1 - fee_buffer - 0.05)
+            )
 
         # Convert to USDT for position size calculation
         if currency == "INR" and usdt_rate:
@@ -1120,7 +1127,9 @@ class OrderManager:
         if price_risk > 0:
             # Position size based on available balance but constrained by SL distance
             # This ensures we don't get positions that are too large relative to risk
-            risk_constrained_size = max_position_size * min(1.0, (price_risk / entry_price) * 100)  # Scale down if SL is tight
+            risk_constrained_size = max_position_size * min(
+                1.0, (price_risk / entry_price) * 100
+            )  # Scale down if SL is tight
             final_size = min(max_position_size, risk_constrained_size)
         else:
             final_size = max_position_size
@@ -1135,7 +1144,11 @@ class OrderManager:
         position_data["size"] = final_size
         position_data["risk_amount"] = available_balance_usdt
         position_data["notional_value_usdt"] = final_size * entry_price
-        position_data["margin_usdt"] = position_data["notional_value_usdt"] if leverage == 1 else position_data["notional_value_usdt"] / leverage
+        position_data["margin_usdt"] = (
+            position_data["notional_value_usdt"]
+            if leverage == 1
+            else position_data["notional_value_usdt"] / leverage
+        )
 
         # Final validation: Ensure quantity is properly rounded to step size
         # This prevents "Quantity should be divisible by X" errors from exchange

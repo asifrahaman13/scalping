@@ -13,14 +13,14 @@ trading:
 risk_management:
   stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
   take_profit_percent: 0.017  # 1.7% take profit
-  risk_reward_ratio: 1.1  # Minimum risk-reward ratio
-  sl_min_percent: 0.007  # Minimum stop loss (0.7%) - ALIGNED with sl_required_percent for consistency
+  risk_reward_ratio: 1.0  # Minimum risk-reward ratio
+  sl_min_percent: 0.005  # Minimum stop loss (0.5%) - ALIGNED with sl_required_percent for consistency
   sl_max_percent: 0.015  # Maximum stop loss (1.5%)
-  tp_min_percent: 0.013  # Minimum take profit (1.3%) - ALIGNED with tp_required_percent
+  tp_min_percent: 0.005  # Minimum take profit (0.5%) - ALIGNED with tp_required_percent
   tp_max_percent: 0.03  # Maximum take profit (3%)
   # Hard requirements: SL and TP must be exactly these percentages from entry price
-  sl_required_percent: 0.007  # 0.7% - SL must be exactly this distance from entry (HARD REQUIREMENT)
-  tp_required_percent: 0.013  # 1.3% - TP must be exactly this distance from entry (HARD REQUIREMENT)
+  sl_required_percent: 0.005  # 0.5% - SL must be exactly this distance from entry (HARD REQUIREMENT)
+  tp_required_percent: 0.0065  # 0.55% - TP must be exactly this distance from entry (HARD REQUIREMENT)
 
 
 
@@ -49,99 +49,6 @@ market:
   timeframe: "1m"  # Base timeframe (1 minute for scalping)
   leverage: 1  # Leverage for futures trading
   symbols:
-    # - "ARBUSDT"
-    # - "TONUSDT"
-    # - "XRPUSDT"
-    # - "DOGEUSDT"
-    # - "SUIUSDT"
-    # - "HBARUSDT"
-    # - "APEUSDT"
-    # - "BCHUSDT"
-    # - "BANDUSDT"
-    # - "ZECUSDT"
-    # - "SOLUSDT"
-    # - "DOTUSDT"
-    # - "BNBUSDT"
-    # - "ADAUSDT"
-    # - "AVAXUSDT"
-    # - "LINKUSDT"
-    # - "LTCUSDT"
-    # - "TRXUSDT"
-    # - "ATOMUSDT"
-    # - "NEARUSDT"
-    # - "OPUSDT"
-    # - "ARUSDT"
-    # - "INJUSDT"
-    # - "UNIUSDT"
-    # - "ETCUSDT"
-    # - "ICPUSDT"
-    # - "FILUSDT"
-    # - "GALAUSDT"
-    # - "AAVEUSDT"
-    # - "ALGOUSDT"
-    # - "APTUSDT"
-    # - "ASTRUSDT"
-    # - "AXSUSDT"
-    # - "BLURUSDT"
-    # - "CELOUSDT"
-    # - "CHZUSDT"
-    # - "COMPUSDT"
-    # - "CRVUSDT"
-    # - "CTSIUSDT"
-    # - "DASHUSDT"
-    # - "DYDXUSDT"
-    # - "EGLDUSDT"
-    # - "ENJUSDT"
-    # - "FLOWUSDT"
-    # - "FLUXUSDT"
-    # - "GMXUSDT"
-    # - "GRTUSDT"
-    # - "ICXUSDT"
-    # - "ILVUSDT"
-    # - "IOTAUSDT"
-    # - "JASMYUSDT"
-    # - "JOEUSDT"
-    # - "KAVAUSDT"
-    # - "KSMUSDT"
-    # - "LDOUSDT"
-    # - "LRCUSDT"
-    # - "MAGICUSDT"
-    # - "MASKUSDT"
-    # - "MINAUSDT"
-    # - "MOVRUSDT"
-    # - "MTLUSDT"
-    # - "NEOUSDT"
-    # - "NKNUSDT"
-    # - "ONEUSDT"
-    # - "ONTUSDT"
-    # - "PEOPLEUSDT"
-    # - "POLYXUSDT"
-    # - "QTUMUSDT"
-    # - "RLCUSDT"
-    # - "ROSEUSDT"
-    # - "RSRUSDT"
-    # - "RVNUSDT"
-    # - "SANDUSDT"
-    # - "SKLUSDT"
-    # - "SNXUSDT"
-    # - "STGUSDT"
-    # - "STORJUSDT"
-    # - "SUPERUSDT"
-    # - "THETAUSDT"
-    # - "TLMUSDT"
-    # - "TWTUSDT"
-    # - "UMAUSDT"
-    # - "VETUSDT"
-    # - "WOOUSDT"
-    # - "XLMUSDT"
-    # - "XTZUSDT"
-    # - "YFIUSDT"
-    # - "ZILUSDT"
-    # - "ZENUSDT"
-
-    
-
-    # all
     - PYTHUSDT
     - AVAILUSDT
     - AIOZUSDT
@@ -709,12 +616,12 @@ strategy:
       # Strong candle criteria
       require_strong_candles: true  # Enable strong candle checking
       strong_candle_multiplier: 3  # Candle body must be X times average to be considered strong
-      strong_volume_multiplier: 2.5  # Volume must be X times average to be considered strong
+      strong_volume_multiplier: 3  # Volume must be X times average to be considered strong
       min_strong_candles_count: 2  # Minimum number of strong candles required (1 = at least one strong candle)
 
       # Reversal monitoring window
       enable_reversal_monitoring: true  # Enable background monitoring for reversal confirmation
-      reversal_monitoring_minutes: 5  # Minutes to monitor for reversal confirmation after initial signal
+      reversal_monitoring_minutes: 7  # Minutes to monitor for reversal confirmation after initial signal
       reversal_check_interval_seconds: 5  # How often to check for reversal confirmation (seconds)
 
 execution:

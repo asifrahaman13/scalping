@@ -65,18 +65,34 @@ class AggressiveScalpingStrategy:
         self.reversal_lookback_candles = reversal_config.get("lookback_candles", 3)
         self.reversal_min_ratio = reversal_config.get("min_reversal_ratio", 0.6)
         self.reversal_price_trend_bonus = reversal_config.get("price_trend_bonus", 0.2)
-        self.reversal_price_trend_penalty = reversal_config.get("price_trend_penalty", 0.3)
+        self.reversal_price_trend_penalty = reversal_config.get(
+            "price_trend_penalty", 0.3
+        )
 
         # Strong candle criteria
-        self.require_strong_candles = reversal_config.get("require_strong_candles", True)
-        self.strong_candle_multiplier = reversal_config.get("strong_candle_multiplier", 1.2)
-        self.strong_volume_multiplier = reversal_config.get("strong_volume_multiplier", 1.1)
-        self.min_strong_candles_count = reversal_config.get("min_strong_candles_count", 1)
+        self.require_strong_candles = reversal_config.get(
+            "require_strong_candles", True
+        )
+        self.strong_candle_multiplier = reversal_config.get(
+            "strong_candle_multiplier", 1.2
+        )
+        self.strong_volume_multiplier = reversal_config.get(
+            "strong_volume_multiplier", 1.1
+        )
+        self.min_strong_candles_count = reversal_config.get(
+            "min_strong_candles_count", 1
+        )
 
         # Reversal monitoring
-        self.enable_reversal_monitoring = reversal_config.get("enable_reversal_monitoring", True)
-        self.reversal_monitoring_minutes = reversal_config.get("reversal_monitoring_minutes", 5)
-        self.reversal_check_interval_seconds = reversal_config.get("reversal_check_interval_seconds", 5)
+        self.enable_reversal_monitoring = reversal_config.get(
+            "enable_reversal_monitoring", True
+        )
+        self.reversal_monitoring_minutes = reversal_config.get(
+            "reversal_monitoring_minutes", 5
+        )
+        self.reversal_check_interval_seconds = reversal_config.get(
+            "reversal_check_interval_seconds", 5
+        )
 
         # Timeframe config
         self.analysis_timeframe = strategy_config.get(
@@ -432,9 +448,7 @@ class AggressiveScalpingStrategy:
             "value_area": (val_low, val_high),
         }
 
-    def detect_breakout(
-        self, df_5m: pd.DataFrame, direction: str
-    ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
+    def detect_breakout(self, df_5m: pd.DataFrame, direction: str) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Detect breakout candle on 5-minute timeframe.
 
@@ -515,7 +529,9 @@ class AggressiveScalpingStrategy:
             "confidence": confidence,
         }
 
-    def _is_strong_candle(self, candle: pd.Series, avg_candle_size: float, avg_volume: float) -> bool:
+    def _is_strong_candle(
+        self, candle: pd.Series, avg_candle_size: float, avg_volume: float
+    ) -> bool:
         """
         Determine if a candle is strong enough for reversal confirmation.
 
@@ -535,12 +551,18 @@ class AggressiveScalpingStrategy:
         # Check volume if available
         volume_strong = True
         if "volume" in candle.index and avg_volume > 0:
-            volume_strong = candle["volume"] >= (avg_volume * self.strong_volume_multiplier)
+            volume_strong = candle["volume"] >= (
+                avg_volume * self.strong_volume_multiplier
+            )
 
         return body_strong and volume_strong
 
     def detect_reversal_confirmation(
-        self, df_1m: pd.DataFrame, direction: str, lookback_candles: int = 3, symbol: str = ""
+        self,
+        df_1m: pd.DataFrame,
+        direction: str,
+        lookback_candles: int = 3,
+        symbol: str = "",
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Detect if reversal is confirmed by checking recent candles.
@@ -580,7 +602,8 @@ class AggressiveScalpingStrategy:
         if self.require_strong_candles:
             analysis_candles = analysis_candles.copy()
             analysis_candles["is_strong"] = analysis_candles.apply(
-                lambda row: self._is_strong_candle(row, avg_candle_size, avg_volume), axis=1  # pyright: ignore[reportArgumentType]
+                lambda row: self._is_strong_candle(row, avg_candle_size, avg_volume),
+                axis=1,  # pyright: ignore[reportArgumentType]
             )
 
         is_confirmed = False
@@ -601,7 +624,9 @@ class AggressiveScalpingStrategy:
                 red_strong_candles = 0
 
                 if self.require_strong_candles:
-                    red_strong_candles = recent_candles[recent_candles["is_red"] & recent_candles["is_strong"]].shape[0]
+                    red_strong_candles = recent_candles[
+                        recent_candles["is_red"] & recent_candles["is_strong"]
+                    ].shape[0]
 
                     # Condition 1: At least minimum number of strong candles
                     if red_strong_candles >= self.min_strong_candles_count:
@@ -616,7 +641,9 @@ class AggressiveScalpingStrategy:
 
                     if strong_candle_condition:
                         # Strong candle confirmation - higher confidence
-                        confidence = min(red_ratio * 1.2, 1.0)  # Boost confidence for strong candles
+                        confidence = min(
+                            red_ratio * 1.2, 1.0
+                        )  # Boost confidence for strong candles
                         reason = f"strong_bearish_reversal_{red_strong_candles}/{recent_red_candles}_strong_red_candles"
                     else:
                         # Basic reversal confirmation
@@ -629,9 +656,15 @@ class AggressiveScalpingStrategy:
                     if len(recent_prices) >= 2:
                         price_trend = recent_prices[-1] - recent_prices[0]
                         if price_trend < 0:  # Price is declining
-                            confidence = min(confidence + self.reversal_price_trend_bonus, 1.0)
-                        elif price_trend > avg_candle_size * 0.5:  # Price still rising significantly
-                            confidence *= (1 - self.reversal_price_trend_penalty)  # Reduce confidence
+                            confidence = min(
+                                confidence + self.reversal_price_trend_bonus, 1.0
+                            )
+                        elif (
+                            price_trend > avg_candle_size * 0.5
+                        ):  # Price still rising significantly
+                            confidence *= (
+                                1 - self.reversal_price_trend_penalty
+                            )  # Reduce confidence
             else:
                 reason = f"insufficient_bearish_candles_{recent_red_candles}/{lookback_candles}_red"
 
@@ -649,14 +682,18 @@ class AggressiveScalpingStrategy:
                 green_strong_candles = 0
 
                 if self.require_strong_candles:
-                    green_strong_candles = recent_candles[recent_candles["is_green"] & recent_candles["is_strong"]].shape[0]
+                    green_strong_candles = recent_candles[
+                        recent_candles["is_green"] & recent_candles["is_strong"]
+                    ].shape[0]
 
                     # Condition 1: At least minimum number of strong candles
                     if green_strong_candles >= self.min_strong_candles_count:
                         strong_candle_condition = True
 
                 # Condition 2: Basic reversal pattern (always available when ratio is met)
-                basic_reversal_condition = True  # We already passed the green_ratio check
+                basic_reversal_condition = (
+                    True  # We already passed the green_ratio check
+                )
 
                 # Confirm if either condition is met (OR logic)
                 if strong_candle_condition or basic_reversal_condition:
@@ -664,7 +701,9 @@ class AggressiveScalpingStrategy:
 
                     if strong_candle_condition:
                         # Strong candle confirmation - higher confidence
-                        confidence = min(green_ratio * 1.2, 1.0)  # Boost confidence for strong candles
+                        confidence = min(
+                            green_ratio * 1.2, 1.0
+                        )  # Boost confidence for strong candles
                         reason = (
                             f"strong_bullish_reversal_{green_strong_candles}/"
                             f"{recent_green_candles}_strong_green_candles"
@@ -680,9 +719,15 @@ class AggressiveScalpingStrategy:
                     if len(recent_prices) >= 2:
                         price_trend = recent_prices[-1] - recent_prices[0]
                         if price_trend > 0:  # Price is rising
-                            confidence = min(confidence + self.reversal_price_trend_bonus, 1.0)
-                        elif price_trend < -avg_candle_size * 0.5:  # Price still falling significantly
-                            confidence *= (1 - self.reversal_price_trend_penalty)  # Reduce confidence
+                            confidence = min(
+                                confidence + self.reversal_price_trend_bonus, 1.0
+                            )
+                        elif (
+                            price_trend < -avg_candle_size * 0.5
+                        ):  # Price still falling significantly
+                            confidence *= (
+                                1 - self.reversal_price_trend_penalty
+                            )  # Reduce confidence
             else:
                 reason = f"insufficient_bullish_candles_{recent_green_candles}/{lookback_candles}_green"
 
@@ -698,7 +743,9 @@ class AggressiveScalpingStrategy:
             "reason": reason,
         }
 
-    def set_data_fetcher(self, callback: Callable[[str], Awaitable[Optional[pd.DataFrame]]]):
+    def set_data_fetcher(
+        self, callback: Callable[[str], Awaitable[Optional[pd.DataFrame]]]
+    ):
         """
         Set the callback function for fetching fresh 1-minute candle data.
 
@@ -730,12 +777,16 @@ class AggressiveScalpingStrategy:
             self.logger.error("❌ No data fetcher callback set for async monitoring")
             return
 
-        self.logger.info(f"🔄 Starting async reversal monitoring (check every {self.reversal_check_interval_seconds}s)")
+        self.logger.info(
+            f"🔄 Starting async reversal monitoring (check every {self.reversal_check_interval_seconds}s)"
+        )
 
         while True:
             try:
                 # Log that async task is running
-                self.logger.debug(f"🔄 Async monitoring task running - checking {len(self.monitored_symbols)} monitored symbols")
+                self.logger.debug(
+                    f"🔄 Async monitoring task running - checking {len(self.monitored_symbols)} monitored symbols"
+                )
 
                 # Just monitor - don't process signals (main loop will handle execution)
                 await asyncio.sleep(self.reversal_check_interval_seconds)
@@ -755,14 +806,16 @@ class AggressiveScalpingStrategy:
         """
         from datetime import datetime
 
-        monitoring_end_time = datetime.now() + timedelta(minutes=self.reversal_monitoring_minutes)
+        monitoring_end_time = datetime.now() + timedelta(
+            minutes=self.reversal_monitoring_minutes
+        )
 
         self.monitored_symbols[symbol] = {
-            'start_time': datetime.now(),
-            'end_time': monitoring_end_time,
-            'direction': direction,
-            'signal_data': signal_data,
-            'monitoring_minutes': self.reversal_monitoring_minutes
+            "start_time": datetime.now(),
+            "end_time": monitoring_end_time,
+            "direction": direction,
+            "signal_data": signal_data,
+            "monitoring_minutes": self.reversal_monitoring_minutes,
         }
 
         self.logger.info(
@@ -781,6 +834,7 @@ class AggressiveScalpingStrategy:
             List of confirmed signals ready for execution
         """
         from datetime import datetime
+
         confirmed_signals = []
         expired_symbols = []
 
@@ -788,7 +842,7 @@ class AggressiveScalpingStrategy:
 
         for symbol, monitoring_data in list(self.monitored_symbols.items()):
             # Check if monitoring window has expired
-            if current_time > monitoring_data['end_time']:
+            if current_time > monitoring_data["end_time"]:
                 self.logger.debug(
                     f"⏰ Monitoring window expired for {symbol} {monitoring_data['direction'].upper()} "
                     f"(no reversal confirmation within {monitoring_data['monitoring_minutes']}min)"
@@ -803,25 +857,27 @@ class AggressiveScalpingStrategy:
             try:
                 # Check for reversal confirmation using stored 1m data
                 # Note: In production, you'd want fresh 1m data for each symbol
-                stored_df_1m = monitoring_data['signal_data'].get('df_1m')
+                stored_df_1m = monitoring_data["signal_data"].get("df_1m")
                 if stored_df_1m is None or stored_df_1m.empty:
-                    self.logger.debug(f"No 1m data available for monitored symbol {symbol}")
+                    self.logger.debug(
+                        f"No 1m data available for monitored symbol {symbol}"
+                    )
                     continue
 
                 reversal_check = self.detect_reversal_confirmation(
                     stored_df_1m,
-                    monitoring_data['direction'],
+                    monitoring_data["direction"],
                     self.reversal_lookback_candles,
-                    symbol
+                    symbol,
                 )
 
                 if reversal_check["is_confirmed"]:
                     # Reversal confirmed! Create the final signal
-                    signal_data = monitoring_data['signal_data'].copy()
-                    signal_data['reversal_confidence'] = reversal_check['confidence']
-                    signal_data['reversal_reason'] = reversal_check['reason']
-                    signal_data['monitoring_duration_minutes'] = (
-                        current_time - monitoring_data['start_time']
+                    signal_data = monitoring_data["signal_data"].copy()
+                    signal_data["reversal_confidence"] = reversal_check["confidence"]
+                    signal_data["reversal_reason"] = reversal_check["reason"]
+                    signal_data["monitoring_duration_minutes"] = (
+                        current_time - monitoring_data["start_time"]
                     ).total_seconds() / 60
 
                     confirmed_signals.append(signal_data)
@@ -835,16 +891,22 @@ class AggressiveScalpingStrategy:
                     expired_symbols.append(symbol)
                 else:
                     # Still monitoring - log occasionally (every 30 seconds)
-                    time_elapsed = (current_time - monitoring_data['start_time']).total_seconds()
+                    time_elapsed = (
+                        current_time - monitoring_data["start_time"]
+                    ).total_seconds()
                     if int(time_elapsed) % 30 == 0 and time_elapsed > 30:
-                        remaining_minutes = (monitoring_data['end_time'] - current_time).total_seconds() / 60
+                        remaining_minutes = (
+                            monitoring_data["end_time"] - current_time
+                        ).total_seconds() / 60
                         self.logger.debug(
                             f"👀 Still monitoring {symbol} {monitoring_data['direction'].upper()} "
-                            f"({remaining_minutes:.1f}min remaining, {time_elapsed/60:.1f}min elapsed)"
+                            f"({remaining_minutes:.1f}min remaining, {time_elapsed / 60:.1f}min elapsed)"
                         )
 
             except Exception as e:
-                self.logger.error(f"❌ Error checking reversal for monitored symbol {symbol}: {e}")
+                self.logger.error(
+                    f"❌ Error checking reversal for monitored symbol {symbol}: {e}"
+                )
                 expired_symbols.append(symbol)
 
         # Clean up expired symbols
@@ -866,8 +928,10 @@ class AggressiveScalpingStrategy:
 
         for symbol, monitoring_data in list(self.monitored_symbols.items()):
             # Check if monitoring window has expired
-            if current_time > monitoring_data['end_time']:
-                time_elapsed = (current_time - monitoring_data['start_time']).total_seconds() / 60
+            if current_time > monitoring_data["end_time"]:
+                time_elapsed = (
+                    current_time - monitoring_data["start_time"]
+                ).total_seconds() / 60
                 self.logger.info(
                     f"⏰ [{symbol}] ASYNC MONITORING WINDOW EXPIRED for {monitoring_data['direction'].upper()} "
                     f"(monitored for {time_elapsed:.1f}min, no reversal confirmation detected). "
@@ -881,20 +945,26 @@ class AggressiveScalpingStrategy:
                 fresh_df_1m = await self.data_fetcher_callback(symbol)
 
                 if fresh_df_1m is None or fresh_df_1m.empty:
-                    self.logger.debug(f"No fresh 1m data available for monitored symbol {symbol}")
+                    self.logger.debug(
+                        f"No fresh 1m data available for monitored symbol {symbol}"
+                    )
                     continue
 
                 # Check for reversal confirmation with fresh data
                 reversal_check = self.detect_reversal_confirmation(
                     fresh_df_1m,
-                    monitoring_data['direction'],
+                    monitoring_data["direction"],
                     self.reversal_lookback_candles,
-                    symbol
+                    symbol,
                 )
 
                 # Log monitoring status at each check interval (async version)
-                time_elapsed = (current_time - monitoring_data['start_time']).total_seconds() / 60
-                remaining_minutes = (monitoring_data['end_time'] - current_time).total_seconds() / 60
+                time_elapsed = (
+                    current_time - monitoring_data["start_time"]
+                ).total_seconds() / 60
+                remaining_minutes = (
+                    monitoring_data["end_time"] - current_time
+                ).total_seconds() / 60
 
                 self.logger.info(
                     f"🔄 [ASYNC] [{symbol}] Check #{int(time_elapsed * 60 / self.reversal_check_interval_seconds) + 1} "
@@ -911,17 +981,23 @@ class AggressiveScalpingStrategy:
                     )
 
                     # Complete signal generation using the monitoring data
-                    location = monitoring_data['signal_data'].get('location')
+                    location = monitoring_data["signal_data"].get("location")
                     if not location:
                         # We need 5m data for location finding - this might be a limitation
                         # For now, we'll use a basic location
-                        self.logger.warning(f"No location data available for {symbol}, using basic entry")
+                        self.logger.warning(
+                            f"No location data available for {symbol}, using basic entry"
+                        )
                         continue
 
                     # Create the final signal using the stored monitoring data
                     signal = self._create_signal_from_monitoring(
-                        symbol, monitoring_data['direction'], monitoring_data['signal_data'],
-                        location, fresh_df_1m, reversal_check
+                        symbol,
+                        monitoring_data["direction"],
+                        monitoring_data["signal_data"],
+                        location,
+                        fresh_df_1m,
+                        reversal_check,
                     )
 
                     if signal:
@@ -938,16 +1014,27 @@ class AggressiveScalpingStrategy:
 
         return confirmed_signals
 
-    def _create_signal_from_monitoring(self, symbol: str, direction: str, signal_data: dict,
-                                      location: dict, df_1m: pd.DataFrame, reversal_check: dict) -> dict | None:
+    def _create_signal_from_monitoring(
+        self,
+        symbol: str,
+        direction: str,
+        signal_data: dict,
+        location: dict,
+        df_1m: pd.DataFrame,
+        reversal_check: dict,
+    ) -> dict | None:
         """
         Create a complete signal from monitoring data.
         """
         try:
             # Use location data from monitoring setup
-            entry_price = location.get('entry_price', df_1m.iloc[-1]['close'])
-            stop_loss = location.get('stop_loss', entry_price * (0.995 if direction == 'long' else 1.005))
-            take_profit = location.get('take_profit', entry_price * (1.005 if direction == 'long' else 0.995))
+            entry_price = location.get("entry_price", df_1m.iloc[-1]["close"])
+            stop_loss = location.get(
+                "stop_loss", entry_price * (0.995 if direction == "long" else 1.005)
+            )
+            take_profit = location.get(
+                "take_profit", entry_price * (1.005 if direction == "long" else 0.995)
+            )
 
             # Adjust for risk-reward ratio
             sl_distance = abs(stop_loss - entry_price)
@@ -974,28 +1061,38 @@ class AggressiveScalpingStrategy:
                 "entry_price": entry_price,
                 "stop_loss": stop_loss,
                 "take_profit": take_profit,
-                "confidence": reversal_check['confidence'],
+                "confidence": reversal_check["confidence"],
                 "strategy": "aggressive_scalping",
                 "timeframe_analysis": self.analysis_timeframe,
                 "timeframe_execution": self.execution_timeframe,
-                "session": signal_data.get('session', 'unknown'),
+                "session": signal_data.get("session", "unknown"),
                 "reversal_confirmed": True,
-                "reversal_reason": reversal_check['reason'],
+                "reversal_reason": reversal_check["reason"],
                 "monitoring_duration_minutes": (
-                    datetime.now() - signal_data.get('monitoring_start', datetime.now())
-                ).total_seconds() / 60
+                    datetime.now() - signal_data.get("monitoring_start", datetime.now())
+                ).total_seconds()
+                / 60,
             }
 
             return signal
 
         except Exception as e:
-            self.logger.error(f"Error creating signal from monitoring for {symbol}: {e}")
+            self.logger.error(
+                f"Error creating signal from monitoring for {symbol}: {e}"
+            )
             return None
 
     def _complete_signal_generation(
-        self, symbol: str, direction: str, market_state: dict, location: dict,
-        df_5m: pd.DataFrame, df_1m: pd.DataFrame, reversal_check: dict, session: str
-    ) -> dict | None :
+        self,
+        symbol: str,
+        direction: str,
+        market_state: dict,
+        location: dict,
+        df_5m: pd.DataFrame,
+        df_1m: pd.DataFrame,
+        reversal_check: dict,
+        session: str,
+    ) -> dict | None:
         """
         Complete the signal generation process after reversal confirmation.
 
@@ -1031,13 +1128,15 @@ class AggressiveScalpingStrategy:
         # Step 4: Simplified aggression check for VWAP strategy
         trigger = {
             "has_trigger": True,
-            "trigger_price": market_state["current_price"],  # Use current price as entry
+            "trigger_price": market_state[
+                "current_price"
+            ],  # Use current price as entry
             "confidence": 0.6,
             "aggression": {"big_orders": []},  # Empty list so the check doesn't fail
         }
 
         # Calculate final confidence
-        final_confidence = reversal_check['confidence']  # Use reversal confidence
+        final_confidence = reversal_check["confidence"]  # Use reversal confidence
         if final_confidence < self.min_confidence:
             return None
 
@@ -1110,7 +1209,7 @@ class AggressiveScalpingStrategy:
             "timeframe_execution": self.execution_timeframe,
             "session": session,
             "reversal_confirmed": True,
-            "reversal_reason": reversal_check['reason']
+            "reversal_reason": reversal_check["reason"],
         }
 
         # Clean up monitoring
@@ -1218,8 +1317,10 @@ class AggressiveScalpingStrategy:
             monitoring_data = self.monitored_symbols[symbol]
 
             # Check if monitoring window has expired
-            if datetime.now() > monitoring_data['end_time']:
-                time_elapsed = (datetime.now() - monitoring_data['start_time']).total_seconds() / 60
+            if datetime.now() > monitoring_data["end_time"]:
+                time_elapsed = (
+                    datetime.now() - monitoring_data["start_time"]
+                ).total_seconds() / 60
                 self.logger.info(
                     f"⏰ [{symbol}] MONITORING WINDOW EXPIRED for {monitoring_data['direction'].upper()} "
                     f"(monitored for {time_elapsed:.1f}min, no reversal confirmation detected). "
@@ -1229,12 +1330,19 @@ class AggressiveScalpingStrategy:
             else:
                 # Check for reversal confirmation with current data
                 reversal_check = self.detect_reversal_confirmation(
-                    df_1m, monitoring_data['direction'], self.reversal_lookback_candles, symbol
+                    df_1m,
+                    monitoring_data["direction"],
+                    self.reversal_lookback_candles,
+                    symbol,
                 )
 
                 # Log monitoring status at each check interval
-                time_elapsed = (datetime.now() - monitoring_data['start_time']).total_seconds() / 60
-                remaining_minutes = (monitoring_data['end_time'] - datetime.now()).total_seconds() / 60
+                time_elapsed = (
+                    datetime.now() - monitoring_data["start_time"]
+                ).total_seconds() / 60
+                remaining_minutes = (
+                    monitoring_data["end_time"] - datetime.now()
+                ).total_seconds() / 60
 
                 self.logger.info(
                     f"🔍 [SYNC] [{symbol}] Monitoring check #{int(time_elapsed * 60 / self.reversal_check_interval_seconds) + 1} "
@@ -1252,43 +1360,66 @@ class AggressiveScalpingStrategy:
                     )
 
                     # Get the stored signal data and complete it
-                    signal_data = monitoring_data['signal_data']
-                    direction = monitoring_data['direction']
+                    signal_data = monitoring_data["signal_data"]
+                    direction = monitoring_data["direction"]
 
                     # Find entry location (if not already done)
-                    if not signal_data.get('location'):
+                    if not signal_data.get("location"):
                         location = self.find_entry_location(
-                            df_5m, direction, signal_data['market_state']['profile'], df_profile
+                            df_5m,
+                            direction,
+                            signal_data["market_state"]["profile"],
+                            df_profile,
                         )
-                        signal_data['location'] = location
+                        signal_data["location"] = location
 
-                    if not signal_data['location'] or not signal_data['location']['entry_price']:
-                        self.logger.debug(f"[{symbol}] No valid entry location found during monitoring")
+                    if (
+                        not signal_data["location"]
+                        or not signal_data["location"]["entry_price"]
+                    ):
+                        self.logger.debug(
+                            f"[{symbol}] No valid entry location found during monitoring"
+                        )
                         self.monitored_symbols.pop(symbol, None)
                         return None
 
                     # Complete the signal generation process
-                    location = signal_data['location']
-                    if not location or not location.get('entry_price'):
+                    location = signal_data["location"]
+                    if not location or not location.get("entry_price"):
                         # Find entry location if not already done
                         location = self.find_entry_location(
-                            df_5m, direction, signal_data['market_state']["profile"], df_profile
+                            df_5m,
+                            direction,
+                            signal_data["market_state"]["profile"],
+                            df_profile,
                         )
 
-                    if not location or not location.get('entry_price'):
-                        self.logger.debug(f"[{symbol}] No valid entry location found during monitoring")
+                    if not location or not location.get("entry_price"):
+                        self.logger.debug(
+                            f"[{symbol}] No valid entry location found during monitoring"
+                        )
                         self.monitored_symbols.pop(symbol, None)
                         return None
 
                     # Complete signal generation
                     return self._complete_signal_generation(
-                        symbol, direction, signal_data['market_state'], location,
-                        df_5m, df_1m, reversal_check, session
+                        symbol,
+                        direction,
+                        signal_data["market_state"],
+                        location,
+                        df_5m,
+                        df_1m,
+                        reversal_check,
+                        session,
                     )
                 else:
                     # Still monitoring - don't generate new signal
-                    time_elapsed = (datetime.now() - monitoring_data['start_time']).total_seconds() / 60
-                    remaining_minutes = (monitoring_data['end_time'] - datetime.now()).total_seconds() / 60
+                    time_elapsed = (
+                        datetime.now() - monitoring_data["start_time"]
+                    ).total_seconds() / 60
+                    remaining_minutes = (
+                        monitoring_data["end_time"] - datetime.now()
+                    ).total_seconds() / 60
 
                     if int(time_elapsed * 60) % 30 == 0:  # Log every 30 seconds
                         self.logger.debug(
@@ -1305,8 +1436,16 @@ class AggressiveScalpingStrategy:
         if not market_state["is_imbalanced"]:
             current_price = df_5m.iloc[-1]["close"]
             profile = market_state.get("profile")
-            val_low = profile.get("value_area_low", current_price) if profile else current_price
-            val_high = profile.get("value_area_high", current_price) if profile else current_price
+            val_low = (
+                profile.get("value_area_low", current_price)
+                if profile
+                else current_price
+            )
+            val_high = (
+                profile.get("value_area_high", current_price)
+                if profile
+                else current_price
+            )
             self.logger.debug(
                 f"[{symbol}] ❌ Market is BALANCED (price {current_price:.4f} within VA [{val_low:.4f}, {val_high:.4f}]). "
                 f"Waiting for OUT OF BALANCE condition. Confidence: {market_state['confidence']:.2f}"
@@ -1333,15 +1472,15 @@ class AggressiveScalpingStrategy:
 
                 # Prepare signal data for monitoring
                 signal_data = {
-                    'symbol': symbol,
-                    'direction': direction,
-                    'market_state': market_state,
-                    'location': location,
-                    'df_5m': df_5m,
-                    'df_1m': df_1m,
-                    'df_profile': df_profile,
-                    'session': session,
-                    'monitoring_start': datetime.now()
+                    "symbol": symbol,
+                    "direction": direction,
+                    "market_state": market_state,
+                    "location": location,
+                    "df_5m": df_5m,
+                    "df_1m": df_1m,
+                    "df_profile": df_profile,
+                    "session": session,
+                    "monitoring_start": datetime.now(),
                 }
 
                 # Start monitoring
@@ -1379,7 +1518,14 @@ class AggressiveScalpingStrategy:
 
                 # Complete signal generation
                 return self._complete_signal_generation(
-                    symbol, direction, market_state, location, df_5m, df_1m, reversal_check, session
+                    symbol,
+                    direction,
+                    market_state,
+                    location,
+                    df_5m,
+                    df_1m,
+                    reversal_check,
+                    session,
                 )
         else:
             # Reversal confirmation disabled - proceed with basic signal generation
@@ -1387,7 +1533,7 @@ class AggressiveScalpingStrategy:
             reversal_check = {
                 "is_confirmed": True,
                 "confidence": market_state["confidence"],
-                "reason": "reversal_confirmation_disabled"
+                "reason": "reversal_confirmation_disabled",
             }
 
             # Find entry location
@@ -1403,5 +1549,12 @@ class AggressiveScalpingStrategy:
 
             # Complete signal generation
             return self._complete_signal_generation(
-                symbol, direction, market_state, location, df_5m, df_1m, reversal_check, session
+                symbol,
+                direction,
+                market_state,
+                location,
+                df_5m,
+                df_1m,
+                reversal_check,
+                session,
             )
