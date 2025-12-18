@@ -71,7 +71,9 @@ class AggressiveScalpingStrategy:
         self.tp_min_percent = risk_config.get("tp_min_percent", 0.01)  # 1% minimum
         self.tp_max_percent = risk_config.get("tp_max_percent", 0.05)  # 5% maximum
         self.sl_max_percent = risk_config.get("sl_max_percent", 0.01)  # 1% maximum
-        self.risk_reward_ratio = risk_config.get("risk_reward_ratio", 2.0)  # Minimum RR ratio
+        self.risk_reward_ratio = risk_config.get(
+            "risk_reward_ratio", 2.0
+        )  # Minimum RR ratio
 
         # Breakout detection thresholds
         self.breakout_size_multiplier = strategy_config.get(
@@ -80,7 +82,7 @@ class AggressiveScalpingStrategy:
         self.breakout_volume_multiplier = strategy_config.get(
             "breakout_volume_multiplier", 1.2
         )  # Volume multiplier
-        
+
         # Market state buffer (for out of balance detection)
         self.out_of_balance_buffer = strategy_config.get(
             "out_of_balance_buffer", 0.002
@@ -108,7 +110,7 @@ class AggressiveScalpingStrategy:
 
     def _get_current_session(self, timestamp: Optional[datetime] = None) -> str:
         """Determine current trading session.
-        
+
         Args:
             timestamp: Optional datetime to check session for (for backtesting).
                        If None, uses current UTC time.
@@ -127,7 +129,7 @@ class AggressiveScalpingStrategy:
 
     def _is_valid_session(self, timestamp: Optional[datetime] = None) -> bool:
         """Check if current time is within valid trading session.
-        
+
         Args:
             timestamp: Optional datetime to check session for (for backtesting).
                        If None, uses current UTC time.
@@ -246,7 +248,6 @@ class AggressiveScalpingStrategy:
         poc = profile.get("poc", current_price)
         val_low = profile.get("value_area_low", current_price)
         val_high = profile.get("value_area_high", current_price)
-
 
         # Find swing points
         swings = self.order_flow.find_swing_points(df_5m, lookback=20)
@@ -571,7 +572,6 @@ class AggressiveScalpingStrategy:
             self.logger.debug(f"[{symbol}] ❌ No clear direction detected")
             return None
 
-
         # Step 2: Find entry location
         location = self.find_entry_location(
             df_5m, direction, market_state["profile"], df_profile
@@ -583,7 +583,6 @@ class AggressiveScalpingStrategy:
             )
             return None
 
-
         # Step 3: Simplified breakout check for VWAP strategy
         # For simple VWAP strategy, we just need some price movement, not strict breakout
         latest = df_5m.iloc[-1]
@@ -592,7 +591,9 @@ class AggressiveScalpingStrategy:
         current_candle_size = abs(latest["close"] - latest["open"])
 
         # Simplified: just require some minimum candle size (relaxed from breakout requirements)
-        has_breakout = current_candle_size > avg_candle_size * 0.5  # Just 50% of average
+        has_breakout = (
+            current_candle_size > avg_candle_size * 0.5
+        )  # Just 50% of average
 
         if not has_breakout:
             self.logger.debug(
@@ -608,9 +609,11 @@ class AggressiveScalpingStrategy:
         # This simplifies the strategy to just VWAP direction + basic movement
         trigger = {
             "has_trigger": True,
-            "trigger_price": market_state["current_price"],  # Use current price as entry
+            "trigger_price": market_state[
+                "current_price"
+            ],  # Use current price as entry
             "confidence": 0.6,
-            "aggression": {"big_orders": []}  # Empty list so the check doesn't fail
+            "aggression": {"big_orders": []},  # Empty list so the check doesn't fail
         }
 
         # Calculate final confidence - simplified for VWAP strategy

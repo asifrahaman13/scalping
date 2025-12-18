@@ -197,13 +197,17 @@ class BacktestRunner:
         total_trades = sum(r.total_trades for _, r in results)
         total_wins = sum(r.winning_trades for _, r in results)
         total_pnl = sum(r.total_pnl for _, r in results)
-        
+
         # Use single shared initial balance (as if all symbols share one account)
         # Get initial balance from first result (all should be the same)
         shared_initial_balance = results[0][1].initial_balance if results else 10000.0
         shared_final_balance = shared_initial_balance + total_pnl
-        total_return = (total_pnl / shared_initial_balance * 100) if shared_initial_balance > 0 else 0.0
-        
+        total_return = (
+            (total_pnl / shared_initial_balance * 100)
+            if shared_initial_balance > 0
+            else 0.0
+        )
+
         # Separate symbols with trades from those without
         symbols_with_trades = [(s, r) for s, r in results if r.total_trades > 0]
         symbols_without_trades = [(s, r) for s, r in results if r.total_trades == 0]
@@ -216,7 +220,7 @@ class BacktestRunner:
         print(
             f"  Overall Win Rate:    {(total_wins / total_trades * 100) if total_trades > 0 else 0:.1f}%"
         )
-        print(f"\n💰 Account Performance (Shared Balance):")
+        print("\n💰 Account Performance (Shared Balance):")
         print(f"  Initial Balance:    ${shared_initial_balance:,.2f}")
         print(f"  Total P&L:          ${total_pnl:,.2f}")
         print(f"  Final Balance:      ${shared_final_balance:,.2f}")
@@ -232,16 +236,18 @@ class BacktestRunner:
                     f"Return: {result.total_pnl_percent:+6.2f}% | "
                     f"PF: {result.profit_factor:4.2f}"
                 )
-        
+
         if len(symbols_without_trades) > 0 and len(symbols_without_trades) <= 20:
             print(f"\nSymbols with No Trades ({len(symbols_without_trades)}):")
             symbols_only = [s for s, _ in symbols_without_trades]
             # Print in columns
             for i in range(0, len(symbols_only), 4):
-                row = symbols_only[i:i+4]
+                row = symbols_only[i : i + 4]
                 print(f"  {' | '.join(f'{s:12}' for s in row)}")
         elif len(symbols_without_trades) > 20:
-            print(f"\nSymbols with No Trades: {len(symbols_without_trades)} (too many to list)")
+            print(
+                f"\nSymbols with No Trades: {len(symbols_without_trades)} (too many to list)"
+            )
 
         print(f"{'=' * 60}\n")
 

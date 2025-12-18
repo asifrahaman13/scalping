@@ -100,7 +100,7 @@ class Backtester:
         self.open_trades: Dict[str, Trade] = {}
         self.closed_trades: List[Trade] = []
         self.equity_curve: List[Tuple[datetime, float]] = []
-        
+
         # Session tracking
         self.signals_skipped_session = 0
 
@@ -266,7 +266,11 @@ class Backtester:
 
                 # Generate signal (pass timestamp for session checking during backtesting)
                 signal = self.strategy.generate_signal(
-                    symbol, df_5m_current, df_1m_current, df_profile_current, timestamp=timestamp
+                    symbol,
+                    df_5m_current,
+                    df_1m_current,
+                    df_profile_current,
+                    timestamp=timestamp,
                 )
 
                 if signal:
@@ -497,21 +501,23 @@ class Backtester:
         print(f"  Total:   {results.total_trades}")
         print(f"  Wins:    {results.winning_trades} ({results.win_rate * 100:.1f}%)")
         print(f"  Losses:  {results.losing_trades}")
-        
+
         # Session breakdown
         if results.trades:
             london_trades = [t for t in results.trades if t.session == "london"]
             ny_trades = [t for t in results.trades if t.session == "new_york"]
             london_pnl = sum(t.pnl for t in london_trades)
             ny_pnl = sum(t.pnl for t in ny_trades)
-            
+
             print("\nSession Breakdown:")
-            print(f"  London Session:  {len(london_trades)} trades, P&L: ${london_pnl:,.2f}")
+            print(
+                f"  London Session:  {len(london_trades)} trades, P&L: ${london_pnl:,.2f}"
+            )
             print(f"  New York Session: {len(ny_trades)} trades, P&L: ${ny_pnl:,.2f}")
             if results.total_trades > len(london_trades) + len(ny_trades):
                 other = results.total_trades - len(london_trades) - len(ny_trades)
                 print(f"  Other/Unknown:   {other} trades")
-        
+
         print("\nPerformance:")
         print(f"  Profit Factor:  {results.profit_factor:.2f}")
         print(f"  Sharpe Ratio:   {results.sharpe_ratio:.2f}")

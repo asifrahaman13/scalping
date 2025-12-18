@@ -182,7 +182,7 @@ class OrderFlowAnalyzer:
                 direction = "short"  # Price went up strongly - sell the strength
                 strength = min(abs(price_change_pct) / 2.0, 1.0)  # Normalize to 0-1
             else:
-                direction = "long"   # Price went down strongly - buy the weakness
+                direction = "long"  # Price went down strongly - buy the weakness
                 strength = min(abs(price_change_pct) / 2.0, 1.0)
 
         return {
