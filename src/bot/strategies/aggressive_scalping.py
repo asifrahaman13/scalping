@@ -71,6 +71,7 @@ class AggressiveScalpingStrategy:
         self.tp_min_percent = risk_config.get("tp_min_percent", 0.01)  # 1% minimum
         self.tp_max_percent = risk_config.get("tp_max_percent", 0.05)  # 5% maximum
         self.sl_max_percent = risk_config.get("sl_max_percent", 0.01)  # 1% maximum
+        self.risk_reward_ratio = risk_config.get("risk_reward_ratio", 2.0)  # Minimum RR ratio
 
         # Breakout detection thresholds
         self.breakout_size_multiplier = strategy_config.get(
@@ -102,7 +103,7 @@ class AggressiveScalpingStrategy:
         # Session times (UTC)
         self.new_york_open = time(13, 30)  # 9:30 AM EST = 1:30 PM UTC
         self.new_york_close = time(20, 0)  # 4:00 PM EST = 8:00 PM UTC
-        self.london_open = time(8, 0)  # 8:00 AM GMT = 8:00 AM UTC
+        self.london_open = time(7, 30)  # 8:00 AM GMT = 8:00 AM UTC
         self.london_close = time(16, 30)  # 4:30 PM GMT = 4:30 PM UTC
 
     def _get_current_session(self, timestamp: Optional[datetime] = None) -> str:
@@ -141,11 +142,11 @@ class AggressiveScalpingStrategy:
         df_profile: Optional[pd.DataFrame] = None,
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
-        Analyze market state: balanced vs imbalanced (out of balance).
+        Analyze market state using simple VWAP-based direction.
 
         Args:
             df_5m: 5-minute candles for analysis
-            df_1m: 1-minute candles for execution
+            df_1m: 1-minute candles for execution (with VWAP)
             df_profile: Optional profile timeframe candles (if None, uses df_5m)
 
         Returns:
@@ -156,6 +157,7 @@ class AggressiveScalpingStrategy:
                 "is_imbalanced": False,
                 "direction": None,
                 "confidence": 0.0,
+                "profile": None,
             }
 
         # Use profile timeframe dataframe if provided, otherwise use df_5m
@@ -166,6 +168,7 @@ class AggressiveScalpingStrategy:
                 "is_imbalanced": False,
                 "direction": None,
                 "confidence": 0.0,
+                "profile": None,
             }
 
         # Compute volume profile using configured timeframe
@@ -175,39 +178,36 @@ class AggressiveScalpingStrategy:
                 "is_imbalanced": False,
                 "direction": None,
                 "confidence": 0.0,
+                "profile": profile,
             }
 
         # Check if price is out of balance (outside value area)
-        # Use current price from profile timeframe for consistency
         current_price = profile_df.iloc[-1]["close"]
         is_out_of_balance = self.volume_profile.is_out_of_balance(
             current_price, profile, buffer=self.out_of_balance_buffer
         )
 
-        # Get direction bias
-        direction = self.volume_profile.bias_direction(current_price, profile)
+        # Initialize variables
+        direction = None
+        is_imbalanced = is_out_of_balance  # Use the actual imbalance check
 
-        # Check order flow imbalance (use profile timeframe for consistency)
-        imbalance = self.order_flow.detect_imbalance(profile_df, lookback=50)
+        # SIMPLE VWAP-BASED DIRECTION: Check VWAP vs current price
 
-        # Combine signals
-        is_imbalanced = is_out_of_balance or imbalance["is_imbalanced"]
-        if not direction and imbalance["direction"]:
-            direction = imbalance["direction"]
+        if "vwap" in df_1m.columns and not df_1m.empty:
+            current_vwap = df_1m.iloc[-1]["vwap"]
+            if current_vwap > current_price:
+                direction = "long"  # VWAP above price = bullish (buy)
+            elif current_vwap < current_price:
+                direction = "short"  # VWAP below price = bearish (sell)
+        # If VWAP equals price, no direction (neutral)
 
-        # Calculate confidence
-        confidence = 0.0
-        if is_imbalanced:
-            confidence = 0.5  # Base confidence
-            if is_out_of_balance:
-                confidence += 0.2
-            if imbalance["is_imbalanced"]:
-                confidence += imbalance["strength"] * 0.3
+        # Calculate confidence - simplified for VWAP strategy
+        confidence = 0.8 if direction else 0.0
 
         return {
             "is_imbalanced": is_imbalanced,
             "direction": direction,
-            "confidence": min(confidence, 1.0),
+            "confidence": confidence,
             "profile": profile,
             "current_price": current_price,
         }
@@ -246,6 +246,7 @@ class AggressiveScalpingStrategy:
         poc = profile.get("poc", current_price)
         val_low = profile.get("value_area_low", current_price)
         val_high = profile.get("value_area_high", current_price)
+
 
         # Find swing points
         swings = self.order_flow.find_swing_points(df_5m, lookback=20)
@@ -288,6 +289,11 @@ class AggressiveScalpingStrategy:
                 # Fallback: use minimum TP above entry
                 take_profit = entry_price * (1 + self.tp_min_percent)
 
+            # CRITICAL FIX: For long trades, TP must be ABOVE entry price
+            # If volume profile gives TP below entry, override with minimum required
+            if take_profit <= entry_price:
+                take_profit = entry_price * (1 + self.tp_min_percent)
+
             # Ensure TP meets minimum requirement (at least tp_min_percent above entry)
             min_tp_price = entry_price * (1 + self.tp_min_percent)
             if take_profit < min_tp_price:
@@ -297,6 +303,21 @@ class AggressiveScalpingStrategy:
             max_tp_price = entry_price * (1 + self.tp_max_percent)
             if take_profit > max_tp_price:
                 take_profit = max_tp_price
+
+            # CRITICAL: Ensure minimum risk-reward ratio is met
+            sl_distance = entry_price - stop_loss  # positive for long
+            required_tp_distance = sl_distance * self.risk_reward_ratio
+            min_tp_price_for_rr = entry_price + required_tp_distance
+
+            if take_profit < min_tp_price_for_rr:
+                self.logger.debug(
+                    f"[{direction.upper()}] Adjusting TP from {take_profit:.6f} to {min_tp_price_for_rr:.6f} "
+                    f"to meet RR ratio {self.risk_reward_ratio:.1f} (SL distance: {sl_distance:.6f})"
+                )
+                take_profit = min_tp_price_for_rr
+                # Ensure we don't exceed maximum TP even after RR adjustment
+                if take_profit > max_tp_price:
+                    take_profit = max_tp_price
 
         elif direction == "short":
             # For short: enter near LVN or value area high
@@ -331,6 +352,11 @@ class AggressiveScalpingStrategy:
                 # Fallback: use minimum TP below entry
                 take_profit = entry_price * (1 - self.tp_min_percent)
 
+            # CRITICAL FIX: For short trades, TP must be BELOW entry price
+            # If volume profile gives TP above entry, override with minimum required
+            if take_profit >= entry_price:
+                take_profit = entry_price * (1 - self.tp_min_percent)
+
             # Ensure TP meets minimum requirement (at least tp_min_percent below entry)
             # For short: TP must be at least tp_min_percent BELOW entry
             min_tp_price = entry_price * (1 - self.tp_min_percent)
@@ -341,6 +367,21 @@ class AggressiveScalpingStrategy:
             max_tp_price = entry_price * (1 - self.tp_max_percent)
             if take_profit < max_tp_price:
                 take_profit = max_tp_price
+
+            # CRITICAL: Ensure minimum risk-reward ratio is met
+            sl_distance = stop_loss - entry_price  # positive for short
+            required_tp_distance = sl_distance * self.risk_reward_ratio
+            max_tp_price_for_rr = entry_price - required_tp_distance
+
+            if take_profit > max_tp_price_for_rr:
+                self.logger.debug(
+                    f"[{direction.upper()}] Adjusting TP from {take_profit:.6f} to {max_tp_price_for_rr:.6f} "
+                    f"to meet RR ratio {self.risk_reward_ratio:.1f} (SL distance: {sl_distance:.6f})"
+                )
+                take_profit = max_tp_price_for_rr
+                # Ensure we don't go below maximum TP distance even after RR adjustment
+                if take_profit < max_tp_price:
+                    take_profit = max_tp_price
 
         return {
             "entry_price": entry_price,
@@ -530,6 +571,7 @@ class AggressiveScalpingStrategy:
             self.logger.debug(f"[{symbol}] ❌ No clear direction detected")
             return None
 
+
         # Step 2: Find entry location
         location = self.find_entry_location(
             df_5m, direction, market_state["profile"], df_profile
@@ -541,58 +583,52 @@ class AggressiveScalpingStrategy:
             )
             return None
 
-        # Step 3: Detect breakout on 5min
-        breakout = self.detect_breakout(df_5m, direction)
 
-        if not breakout["has_breakout"]:
-            # Add diagnostic info
-            latest = df_5m.iloc[-1]
-            recent = df_5m.tail(10)
-            avg_candle_size = abs(recent["close"] - recent["open"]).mean()
-            current_candle_size = abs(latest["close"] - latest["open"])
-            avg_volume = recent["volume"].mean()
-            volume_ratio = latest["volume"] / avg_volume if avg_volume > 0 else 0
+        # Step 3: Simplified breakout check for VWAP strategy
+        # For simple VWAP strategy, we just need some price movement, not strict breakout
+        latest = df_5m.iloc[-1]
+        recent = df_5m.tail(10)
+        avg_candle_size = abs(recent["close"] - recent["open"]).mean()
+        current_candle_size = abs(latest["close"] - latest["open"])
 
+        # Simplified: just require some minimum candle size (relaxed from breakout requirements)
+        has_breakout = current_candle_size > avg_candle_size * 0.5  # Just 50% of average
+
+        if not has_breakout:
             self.logger.debug(
-                f"[{symbol}] ❌ No breakout on 5min ({direction.upper()}): "
-                f"candle_size={current_candle_size:.4f} (need >{avg_candle_size * self.breakout_size_multiplier:.4f}), "
-                f"volume_ratio={volume_ratio:.2f}x (need >{self.breakout_volume_multiplier:.2f}x), "
-                f"candle_direction={'✅' if (direction == 'long' and latest['close'] > latest['open']) or (direction == 'short' and latest['close'] < latest['open']) else '❌'}"
+                f"[{symbol}] ❌ Insufficient price movement ({direction.upper()}): "
+                f"candle_size={current_candle_size:.4f} (need >{avg_candle_size * 0.5:.4f})"
             )
             return None
 
-        # Step 4: Check aggression trigger on 1min
-        trigger = self.check_aggression_trigger(df_1m, direction, session)
+        breakout = {"has_breakout": True, "confidence": 0.5}  # Simplified breakout info
 
-        if not trigger["has_trigger"]:
-            aggression = trigger.get("aggression", {})
-            buy_count = aggression.get("buy_count", 0)
-            sell_count = aggression.get("sell_count", 0)
-            self.logger.debug(
-                f"[{symbol}] ❌ No aggression trigger on 1min ({direction.upper()}): "
-                f"buy_aggression={aggression.get('buy_aggression', False)}, "
-                f"sell_aggression={aggression.get('sell_aggression', False)}, "
-                f"big_orders: buy={buy_count}, sell={sell_count}"
-            )
-            return None
+        # Step 4: Simplified aggression check for VWAP strategy
+        # For simple VWAP strategy, we use the current price as entry trigger
+        # This simplifies the strategy to just VWAP direction + basic movement
+        trigger = {
+            "has_trigger": True,
+            "trigger_price": market_state["current_price"],  # Use current price as entry
+            "confidence": 0.6,
+            "aggression": {"big_orders": []}  # Empty list so the check doesn't fail
+        }
 
-        # Calculate final confidence
-        final_confidence = (
-            market_state["confidence"] * 0.3
-            + breakout["confidence"] * 0.3
-            + trigger["confidence"] * 0.4
-        )
-
+        # Calculate final confidence - simplified for VWAP strategy
+        # Since we simplified the conditions, use higher confidence
+        final_confidence = market_state["confidence"]  # Just use the VWAP confidence
         if final_confidence < self.min_confidence:
-            self.logger.debug(
-                f"[{symbol}] Confidence {final_confidence:.2f} below minimum {self.min_confidence}"
-            )
             return None
-
         # Use trigger price as entry (more accurate for 1min execution)
-        entry_price = trigger["trigger_price"] or location["entry_price"]
+        original_entry = location["entry_price"]
+        trigger_price = trigger["trigger_price"]
+        entry_price = trigger_price or original_entry
         stop_loss = location["stop_loss"]
         take_profit = location["take_profit"]
+
+        # If entry price changed, adjust TP proportionally
+        if trigger_price and trigger_price != original_entry:
+            tp_offset = take_profit - original_entry
+            take_profit = entry_price + tp_offset
 
         # Adjust stop loss based on aggression level
         if trigger["aggression"]["big_orders"]:
@@ -617,12 +653,33 @@ class AggressiveScalpingStrategy:
             if stop_loss > min_sl_price:
                 stop_loss = min_sl_price
 
+        # CRITICAL: Adjust take profit based on final stop loss to ensure risk-reward ratio
+        sl_distance = abs(stop_loss - entry_price)
+        if direction == "long":
+            required_tp_distance = sl_distance * self.risk_reward_ratio
+            min_tp_price_for_rr = entry_price + required_tp_distance
+            if take_profit < min_tp_price_for_rr:
+                take_profit = min_tp_price_for_rr
+                # Ensure we don't exceed maximum TP
+                max_tp_price = entry_price * (1 + self.tp_max_percent)
+                if take_profit > max_tp_price:
+                    take_profit = max_tp_price
+        else:  # short
+            required_tp_distance = sl_distance * self.risk_reward_ratio
+            max_tp_price_for_rr = entry_price - required_tp_distance
+            if take_profit > max_tp_price_for_rr:
+                take_profit = max_tp_price_for_rr
+                # Ensure we don't go below maximum TP distance
+                max_tp_price = entry_price * (1 - self.tp_max_percent)
+                if take_profit < max_tp_price:
+                    take_profit = max_tp_price
+
         self.logger.info(
             f"[{symbol}] ✅ Signal generated: {direction.upper()} @ {entry_price:.4f} "
             f"SL={stop_loss:.4f} TP={take_profit:.4f} Confidence={final_confidence:.2f}"
         )
 
-        return {
+        signal = {
             "symbol": symbol,
             "side": direction,
             "entry_price": entry_price,
@@ -634,3 +691,4 @@ class AggressiveScalpingStrategy:
             "timeframe_execution": self.execution_timeframe,
             "session": session,
         }
+        return signal

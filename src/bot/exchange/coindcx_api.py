@@ -571,21 +571,21 @@ class CoinDCXAPI:
             response = await public_client.get(url, params=query_params, timeout=30.0)
 
             # Log response status for debugging
-            if response.status_code != 200:
-                self.logger.warning(
-                    f"API returned status {response.status_code} for {url} with params {query_params}"
-                )
-                self.logger.warning(f"Response text: {response.text[:500]}")
+            # if response.status_code != 200:
+            #     self.logger.warning(
+            #         f"API returned status {response.status_code} for {url} with params {query_params}"
+            #     )
+            #     self.logger.warning(f"Response text: {response.text[:500]}")
 
             response.raise_for_status()
             response_json = response.json()
 
             # Handle new response format: {"s": "ok", "data": [...]}
             if not response_json or response_json.get("s") != "ok":
-                self.logger.warning(
-                    f"API returned error or unexpected format for pair={pair}, interval={interval}, "
-                    f"from={start_time_sec}, to={end_time_sec}. Response: {response_json}"
-                )
+                # self.logger.warning(
+                #     f"API returned error or unexpected format for pair={pair}, interval={interval}, "
+                #     f"from={start_time_sec}, to={end_time_sec}. Response: {response_json}"
+                # )
                 return pd.DataFrame()
 
             response_data = response_json.get("data", [])
@@ -742,10 +742,11 @@ class CoinDCXAPI:
 
             # Log response for debugging
             if response.status_code != 200:
-                self.logger.debug(
-                    f"API returned status {response.status_code} for conversions endpoint. "
-                    f"Response: {response.text[:200]}"
-                )
+                # self.logger.debug(
+                #     f"API returned status {response.status_code} for conversions endpoint. "
+                #     f"Response: {response.text[:200]}"
+                # )
+                pass
 
             response.raise_for_status()
             data = response.json()

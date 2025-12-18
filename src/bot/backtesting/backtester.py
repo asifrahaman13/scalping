@@ -219,6 +219,9 @@ class Backtester:
             self.logger.warning(f"[{symbol}] Insufficient data for backtest")
             return self._create_empty_results(start_date, end_date)
 
+        # Calculate VWAP for 1-minute data (rolling VWAP)
+        df_1m = self._add_vwap(df_1m)
+
         # Reset state
         self.balance = self.initial_balance
         self.open_trades = {}
@@ -332,6 +335,22 @@ class Backtester:
         return self._calculate_results(
             start_date or df_1m.index[0], end_date or df_1m.index[-1]
         )
+
+    def _add_vwap(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Add VWAP (Volume Weighted Average Price) to the dataframe."""
+        if df.empty or "volume" not in df.columns:
+            return df
+
+        # VWAP = cumulative(typical_price * volume) / cumulative(volume)
+        # Typical price = (high + low + close) / 3
+        df = df.copy()
+        df["typical_price"] = (df["high"] + df["low"] + df["close"]) / 3
+        df["price_volume"] = df["typical_price"] * df["volume"]
+        df["cum_price_volume"] = df["price_volume"].cumsum()
+        df["cum_volume"] = df["volume"].cumsum()
+        df["vwap"] = df["cum_price_volume"] / df["cum_volume"]
+
+        return df
 
     def _create_empty_results(
         self, start_date: Optional[datetime], end_date: Optional[datetime]

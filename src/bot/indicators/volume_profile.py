@@ -167,8 +167,9 @@ class VolumeProfile:
         """Return 'long', 'short', or None based on where price sits relative to value area."""
         if not profile:
             return None
-        if price > profile["value_area_high"] + buffer:
-            return "long"
+        # For scalping: Buy low (below value area), Sell high (above value area)
         if price < profile["value_area_low"] - buffer:
-            return "short"
+            return "long"  # Buy when price is below value area (support)
+        if price > profile["value_area_high"] + buffer:
+            return "short"  # Sell when price is above value area (resistance)
         return None

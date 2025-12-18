@@ -413,6 +413,9 @@ class TradingBot:
                 self.logger.debug(f"[{symbol}] Not enough historical data")
                 return None
 
+            # Calculate VWAP for 1-minute data
+            df_1m = self._add_vwap(df_1m)
+
             # Get profile timeframe from strategy config
             profile_timeframe = self.strategy.profile_timeframe
             df_profile = None
@@ -439,6 +442,22 @@ class TradingBot:
 
             self.logger.debug(traceback.format_exc())
             return None
+
+    def _add_vwap(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Add VWAP (Volume Weighted Average Price) to the dataframe."""
+        if df.empty or "volume" not in df.columns:
+            return df
+
+        # VWAP = cumulative(typical_price * volume) / cumulative(volume)
+        # Typical price = (high + low + close) / 3
+        df = df.copy()
+        df["typical_price"] = (df["high"] + df["low"] + df["close"]) / 3
+        df["price_volume"] = df["typical_price"] * df["volume"]
+        df["cum_price_volume"] = df["price_volume"].cumsum()
+        df["cum_volume"] = df["volume"].cumsum()
+        df["vwap"] = df["cum_price_volume"] / df["cum_volume"]
+
+        return df
 
     async def _execute_signal(self, signal: Dict) -> None:
         """Execute a trading signal."""

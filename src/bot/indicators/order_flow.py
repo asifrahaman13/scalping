@@ -177,11 +177,12 @@ class OrderFlowAnalyzer:
         strength = 0.0
 
         if is_imbalanced:
+            # For scalping: Counter-trend signals
             if price_change_pct > 0:
-                direction = "long"
+                direction = "short"  # Price went up strongly - sell the strength
                 strength = min(abs(price_change_pct) / 2.0, 1.0)  # Normalize to 0-1
             else:
-                direction = "short"
+                direction = "long"   # Price went down strongly - buy the weakness
                 strength = min(abs(price_change_pct) / 2.0, 1.0)
 
         return {
