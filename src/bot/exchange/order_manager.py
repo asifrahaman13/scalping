@@ -858,47 +858,74 @@ class OrderManager:
             sl_pct = abs((stop_loss - entry_price) / entry_price)
             tp_pct = abs((entry_price - take_profit) / entry_price)
 
-        # Clamp SL to required percentage if it exceeds it
+        # Clamp SL to required percentage if it's too far or too close
         # Use a small tolerance (0.0001%) to account for floating point precision
         tolerance = 0.000001  # 0.0001% tolerance
-        if sl_pct > sl_required_percent + tolerance:
+        sl_needs_clamping = False
+        clamp_reason = ""  # Initialize to avoid unbound variable
+
+        if sl_pct < sl_required_percent - tolerance:
+            # SL is too close to entry (too risky) - clamp it further away
+            sl_needs_clamping = True
+            clamp_reason = "too close"
+        elif sl_pct > sl_required_percent + tolerance:
+            # SL is too far from entry (too conservative) - clamp it closer
+            sl_needs_clamping = True
+            clamp_reason = "too far"
+
+        if sl_needs_clamping:
             # Clamp to required percentage
             if side.lower() == "long":
                 stop_loss = entry_price * (1 - sl_required_percent)
             else:  # short
                 stop_loss = entry_price * (1 + sl_required_percent)
+
             # Recalculate to verify it's within bounds
             if side.lower() == "long":
                 sl_pct_after = abs((entry_price - stop_loss) / entry_price)
             else:
                 sl_pct_after = abs((stop_loss - entry_price) / entry_price)
-            # If still over due to floating point, adjust slightly
-            if sl_pct_after > sl_required_percent + tolerance:
+
+            # If still not at required percentage due to floating point, adjust slightly
+            if abs(sl_pct_after - sl_required_percent) > tolerance:
                 if side.lower() == "long":
-                    stop_loss = entry_price * (
-                        1 - sl_required_percent * 0.9999
-                    )  # 0.01% buffer
+                    stop_loss = entry_price * (1 - sl_required_percent * 0.9999)  # 0.01% buffer
                 else:
                     stop_loss = entry_price * (1 + sl_required_percent * 0.9999)
+
             self.logger.info(
                 f"🔧 Clamping SL for {symbol} ({side.upper()}): {sl_pct * 100:.4f}% → {sl_required_percent * 100:.2f}% "
-                f"(price: {stop_loss:.4f})"
+                f"({clamp_reason}, price: {stop_loss:.4f})"
             )
 
-        # Clamp TP to required percentage if it exceeds it
-        if tp_pct > tp_required_percent + tolerance:
+        # Clamp TP to required percentage if it's too far or too close
+        tp_needs_clamping = False
+        tp_clamp_reason = ""  # Initialize to avoid unbound variable
+
+        if tp_pct < tp_required_percent - tolerance:
+            # TP is too close to entry (too conservative) - clamp it further away
+            tp_needs_clamping = True
+            tp_clamp_reason = "too close"
+        elif tp_pct > tp_required_percent + tolerance:
+            # TP is too far from entry (too aggressive) - clamp it closer
+            tp_needs_clamping = True
+            tp_clamp_reason = "too far"
+
+        if tp_needs_clamping:
             # Clamp to required percentage
             if side.lower() == "long":
                 take_profit = entry_price * (1 + tp_required_percent)
             else:  # short
                 take_profit = entry_price * (1 - tp_required_percent)
+
             # Recalculate to verify it's within bounds
             if side.lower() == "long":
                 tp_pct_after = abs((take_profit - entry_price) / entry_price)
             else:
                 tp_pct_after = abs((entry_price - take_profit) / entry_price)
-            # If still over due to floating point, adjust slightly
-            if tp_pct_after > tp_required_percent + tolerance:
+
+            # If still not at required percentage due to floating point, adjust slightly
+            if abs(tp_pct_after - tp_required_percent) > tolerance:
                 if side.lower() == "long":
                     take_profit = entry_price * (
                         1 + tp_required_percent * 0.9999
@@ -907,7 +934,7 @@ class OrderManager:
                     take_profit = entry_price * (1 - tp_required_percent * 0.9999)
             self.logger.info(
                 f"🔧 Clamping TP for {symbol} ({side.upper()}): {tp_pct * 100:.4f}% → {tp_required_percent * 100:.2f}% "
-                f"(price: {take_profit:.4f})"
+                f"({tp_clamp_reason}, price: {take_profit:.4f})"
             )
 
         # Validate risk parameters AFTER clamping

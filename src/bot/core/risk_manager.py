@@ -17,7 +17,13 @@ class RiskManager:
         self.take_profit_percent = risk_config.get("take_profit_percent", 0.017)  # 1.7%
         self.risk_reward_ratio = risk_config.get("risk_reward_ratio", 2.0)
 
-        # Risk limits
+        # Risk limits (read from config each time to stay updated)
+        # Note: These are stored as instance vars for performance, but config may change
+        self._update_risk_limits()
+
+    def _update_risk_limits(self):
+        """Update risk limits from current config."""
+        risk_config = self.config.get("risk_management", {})
         self.sl_min = risk_config.get("sl_min_percent", 0.002)  # 0.2% minimum
         self.sl_max = risk_config.get("sl_max_percent", 0.01)  # 1% maximum
         self.tp_min = risk_config.get("tp_min_percent", 0.01)  # 1% minimum
@@ -106,6 +112,9 @@ class RiskManager:
         Returns:
             Tuple of (is_valid, error_message)
         """
+        # Update risk limits from current config (in case config changed)
+        self._update_risk_limits()
+
         # Calculate percentages
         if side.lower() == "long":
             sl_pct = abs((entry_price - stop_loss) / entry_price)

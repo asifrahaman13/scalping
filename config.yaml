@@ -7,20 +7,20 @@ trading:
   cycle_interval: 1  # Seconds between trading cycles
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
-  max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (0.20 = 20%)
+  max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (0.05 = 5%)
   fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
 
 risk_management:
   stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
   take_profit_percent: 0.017  # 1.7% take profit
   risk_reward_ratio: 1.1  # Minimum risk-reward ratio
-  sl_min_percent: 0.004  # Minimum stop loss (0.2%)
-  sl_max_percent: 0.015  # Maximum stop loss (1%)
-  tp_min_percent: 0.0015  # Minimum take profit (1%)
+  sl_min_percent: 0.007  # Minimum stop loss (0.7%) - ALIGNED with sl_required_percent for consistency
+  sl_max_percent: 0.015  # Maximum stop loss (1.5%)
+  tp_min_percent: 0.013  # Minimum take profit (1.3%) - ALIGNED with tp_required_percent
   tp_max_percent: 0.03  # Maximum take profit (3%)
   # Hard requirements: SL and TP must be exactly these percentages from entry price
-  sl_required_percent: 0.007  # 0.25% - SL must be exactly this distance from entry (HARD REQUIREMENT)
-  tp_required_percent: 0.013  # 0.35% - TP must be exactly this distance from entry (HARD REQUIREMENT)
+  sl_required_percent: 0.007  # 0.7% - SL must be exactly this distance from entry (HARD REQUIREMENT)
+  tp_required_percent: 0.013  # 1.3% - TP must be exactly this distance from entry (HARD REQUIREMENT)
 
 
 
