@@ -698,6 +698,25 @@ strategy:
     out_of_balance_buffer: 0.0015  # Buffer for out-of-balance detection (0.15% instead of 0.2%) - Lowered to get more trades
     vwap_min_distance_percent: 0.05  # Minimum percentage distance between VWAP and current price (1% = 0.01)
 
+    # Reversal confirmation settings - wait for candles to confirm reversal before entering
+    reversal_confirmation:
+      enabled: true  # Enable/disable reversal confirmation
+      lookback_candles: 3  # Number of recent candles to analyze for reversal
+      min_reversal_ratio: 1.0  # Minimum ratio of candles in reversal direction (0.5 = 60%)
+      price_trend_bonus: 0.2  # Bonus confidence when price trend matches reversal
+      price_trend_penalty: 0.3  # Penalty when price trend opposes reversal
+
+      # Strong candle criteria
+      require_strong_candles: true  # Enable strong candle checking
+      strong_candle_multiplier: 1.5  # Candle body must be X times average to be considered strong
+      strong_volume_multiplier: 1.5  # Volume must be X times average to be considered strong
+      min_strong_candles_count: 1  # Minimum number of strong candles required (1 = at least one strong candle)
+
+      # Reversal monitoring window
+      enable_reversal_monitoring: true  # Enable background monitoring for reversal confirmation
+      reversal_monitoring_minutes: 5  # Minutes to monitor for reversal confirmation after initial signal
+      reversal_check_interval_seconds: 5  # How often to check for reversal confirmation (seconds)
+
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)
   order_type: "MARKET"  # "MARKET" or "LIMIT"

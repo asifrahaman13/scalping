@@ -105,10 +105,16 @@ class TradingBot:
         # Initialize strategy
         self.strategy = AggressiveScalpingStrategy(self.config, logger=self.logger)
 
+        # Set up data fetcher callback for async reversal monitoring
+        self.strategy.set_data_fetcher(self._fetch_1m_data_for_symbol)
+
         # Trading config
         self.trading_config = self.config.get("trading", {})
         self.symbols = self._get_symbols()
         self.cycle_interval = self.trading_config.get("cycle_interval", 60)  # seconds
+
+        # Reversal monitoring task
+        self.reversal_monitoring_task = None
 
         self.logger.info("🤖 Trading bot initialized (FUTURES TRADING ONLY)")
         self.logger.info(f"   Mode: {self.trading_config.get('mode', 'paper')}")
@@ -118,6 +124,28 @@ class TradingBot:
 
         # Store initial balance (will be fetched in run())
         self.initial_balance = None
+
+    async def _fetch_1m_data_for_symbol(self, symbol: str) -> Optional[pd.DataFrame]:
+        """
+        Fetch 1-minute candle data for a specific symbol.
+        Used by the strategy for async reversal monitoring.
+        """
+        try:
+            # Convert symbol to pair format (e.g., BTCUSDT -> B-BTC_USDT)
+            pair = await self.api._convert_symbol_to_pair(symbol)
+            if not pair:
+                self.logger.debug(f"Could not convert symbol {symbol} to pair format")
+                return None
+
+            df_1m = await self.api.get_klines(
+                pair=pair,
+                interval="1m",
+                limit=50  # Get enough data for analysis
+            )
+            return df_1m
+        except Exception as e:
+            self.logger.debug(f"Error fetching 1m data for {symbol}: {e}")
+            return None
 
     def _load_config(self) -> dict:
         """Load configuration from YAML file."""
@@ -467,6 +495,8 @@ class TradingBot:
         stop_loss = signal["stop_loss"]
         take_profit = signal["take_profit"]
 
+        self.logger.info(f"🔥 EXECUTING SIGNAL: {symbol} {side.upper()} @ {entry_price:.4f} SL={stop_loss:.4f} TP={take_profit:.4f}")
+
         # Get account balance
         balance = await self._get_account_balance()
 
@@ -510,7 +540,7 @@ class TradingBot:
             for result in ticker_results:
                 if isinstance(result, Exception):
                     continue
-                symbol, price = result
+                symbol, price = result  # pyright: ignore[reportGeneralTypeIssues]
                 if price is not None:
                     current_prices[symbol] = price
 
@@ -531,7 +561,7 @@ class TradingBot:
                 for result in market_data_results:
                     if isinstance(result, Exception):
                         continue
-                    symbol, df_1m = result
+                    symbol, df_1m = result  # pyright: ignore[reportGeneralTypeIssues]
                     if df_1m is not None:
                         market_data[symbol] = df_1m
 
@@ -559,6 +589,52 @@ class TradingBot:
         # Check existing positions
         await self._check_positions()
 
+        # Check for confirmed signals from async reversal monitoring
+        confirmed_signals = await self.strategy.check_monitored_symbols_async()
+        if confirmed_signals:
+            self.logger.info(f"🎯 MAIN LOOP: Processing {len(confirmed_signals)} confirmed signals from async monitoring")
+
+        for signal in confirmed_signals:
+            try:
+                self.logger.info(
+                    f"🎯🎯🎯🎯🎯🎯🎯🎯 CONFIRMED SIGNAL from async monitoring: {signal['symbol']} {signal['side'].upper()} "
+                    f"@ {signal['entry_price']:.4f} (confidence: {signal['confidence']:.2f})"
+                )
+
+                # Extract signal details
+                symbol = signal["symbol"]
+                side = signal["side"]
+                entry_price = signal["entry_price"]
+                stop_loss = signal["stop_loss"]
+                take_profit = signal["take_profit"]
+
+                # Get account balance
+                balance = await self._get_account_balance()
+                self.logger.info(f"💰 Account balance for trade: {balance:.2f}")
+
+                # Log trade details
+                self.logger.info(
+                    f"📋 Executing ASYNC signal: {symbol} {side.upper()} "
+                    f"@ {entry_price:.4f} SL={stop_loss:.4f} TP={take_profit:.4f}"
+                )
+
+                # Execute trade
+                result = await self.order_manager.execute_trade(
+                    symbol=symbol,
+                    side=side,
+                    entry_price=entry_price,
+                    stop_loss=stop_loss,
+                    take_profit=take_profit,
+                    account_balance=balance,
+                )
+
+                if result:
+                    self.logger.info(f"✅ ASYNC trade executed successfully: {result}")
+                else:
+                    self.logger.warning("⚠️ ASYNC trade execution returned None/empty result")
+            except Exception as e:
+                self.logger.error(f"❌ Error executing confirmed signal for {signal['symbol']}: {e}")
+
         # Process all symbols in parallel
         async def process_and_execute(symbol: str) -> None:
             """Process symbol and execute signal if valid."""
@@ -566,31 +642,58 @@ class TradingBot:
                 signal = await self._process_symbol(symbol)
 
                 if signal:
-                    # Check if we can open position
-                    can_open = self.order_manager.can_open_position(symbol)
-                    if not can_open:
-                        # Log detailed reason why position cannot be opened
-                        if symbol in self.order_manager.open_positions:
-                            self.logger.debug(
-                                f"[{symbol}] Cannot open position: Already have an active position in this symbol"
+                    # Check if we need to reverse position
+                    existing_position = self.order_manager.open_positions.get(symbol)
+                    if existing_position:
+                        existing_side = existing_position.get("side", "").lower()
+                        signal_side = signal["side"].lower()
+
+                        if existing_side != signal_side:
+                            # Position reversal needed
+                            self.logger.info(
+                                f"🔄 [{symbol}] POSITION REVERSAL: Existing {existing_side.upper()} → New {signal_side.upper()} signal"
                             )
-                        elif (
-                            len(self.order_manager.open_positions)
-                            >= self.order_manager.max_positions
-                        ):
-                            open_symbols = list(
-                                self.order_manager.open_positions.keys()
+
+                            # Get current market price for closing
+                            pair = await self.api._convert_symbol_to_pair(symbol)
+                            if not pair:
+                                self.logger.error(f"❌ [{symbol}] Cannot convert symbol to pair for position reversal")
+                                return
+
+                            ticker_data = await self.api.get_ticker(pair)
+                            if not ticker_data or "price" not in ticker_data:
+                                self.logger.error(f"❌ [{symbol}] Cannot get current price for position reversal")
+                                return
+
+                            current_price = float(ticker_data["price"])
+
+                            # Close existing position first
+                            close_result = await self.order_manager._close_position(
+                                symbol, "position_reversal", current_price
                             )
-                            self.logger.debug(
-                                f"[{symbol}] Cannot open position: Max positions ({self.order_manager.max_positions}) reached. "
-                                f"Currently have {len(self.order_manager.open_positions)} open position(s): {', '.join(open_symbols)}"
-                            )
+                            if close_result:
+                                self.logger.info(f"✅ [{symbol}] Closed existing {existing_side.upper()} position for reversal")
+                                # Now execute the new signal
+                                await self._execute_signal(signal)
+                            else:
+                                self.logger.error(f"❌ [{symbol}] Failed to close existing position for reversal")
                         else:
                             self.logger.debug(
-                                f"[{symbol}] Cannot open position: Unknown reason (positions: {len(self.order_manager.open_positions)}/{self.order_manager.max_positions})"
+                                f"[{symbol}] Skipping signal: Already have {existing_side.upper()} position, signal is also {signal_side.upper()}"
                             )
                     else:
-                        await self._execute_signal(signal)
+                        # No existing position, check if we can open new position
+                        can_open = self.order_manager.can_open_position(symbol)
+                        self.logger.debug(f"[{symbol}] Position check: can_open={can_open}, current_positions={len(self.order_manager.open_positions)}/{self.order_manager.max_positions}")
+                        if can_open:
+                            await self._execute_signal(signal)
+                        else:
+                            if len(self.order_manager.open_positions) >= self.order_manager.max_positions:
+                                open_symbols = list(self.order_manager.open_positions.keys())
+                                self.logger.debug(
+                                    f"[{symbol}] Cannot open position: Max positions ({self.order_manager.max_positions}) reached. "
+                                    f"Currently have {len(self.order_manager.open_positions)} open position(s): {', '.join(open_symbols)}"
+                                )
             except Exception as e:
                 self.logger.error(f"Error in cycle for {symbol}: {e}")
 
@@ -662,6 +765,12 @@ class TradingBot:
             else:
                 self.logger.warning("📝 Continuing in paper mode with default balance")
 
+        # Start reversal monitoring task
+        reversal_config = self.config.get("strategy", {}).get("aggressive_scalping", {}).get("reversal_confirmation", {})
+        if reversal_config.get("enable_reversal_monitoring", True):
+            self.reversal_monitoring_task = asyncio.create_task(self.strategy.run_async_monitoring())
+            self.logger.info("🔄 Started background reversal monitoring task")
+
         try:
             while True:
                 await self.run_cycle()
@@ -675,6 +784,15 @@ class TradingBot:
 
             self.logger.error(traceback.format_exc())
         finally:
+            # Cancel reversal monitoring task
+            if self.reversal_monitoring_task and not self.reversal_monitoring_task.done():
+                self.reversal_monitoring_task.cancel()
+                try:
+                    await self.reversal_monitoring_task
+                except asyncio.CancelledError:
+                    pass
+                self.logger.info("🔄 Reversal monitoring task cancelled")
+
             await self.api.close()
             self.logger.info("👋 Bot shutdown complete")
 
