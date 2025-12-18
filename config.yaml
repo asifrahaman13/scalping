@@ -21,7 +21,25 @@ risk_management:
   # Hard requirements: SL and TP must be exactly these percentages from entry price
   sl_required_percent: 0.007  # 0.25% - SL must be exactly this distance from entry (HARD REQUIREMENT)
   tp_required_percent: 0.013  # 0.35% - TP must be exactly this distance from entry (HARD REQUIREMENT)
+
+
+
+
+  # Stop-loss uses ATR to avoid micro-stopouts
+  # NOTE: These are fallback limits - ATR-based calculation takes priority
+  # For 1m execution, need slightly wider stops to avoid noise
+  stop_loss_min: 0.002                # 0.5% minimum (reduced for tighter scalping stops)
+  stop_loss_max: 0.0025               # 2.5% max safety cap (slightly increased for volatility)
+
+  # Take-profit should scale with volatility
+  # NOTE: These are fallback limits - ATR-based calculation takes priority
+  # For 1m scalping, tighter TP max to avoid unrealistic targets
+  take_profit_min: 0.0035              # 0.7% minimum (reduced for tighter scalping targets)
+  take_profit_max: 0.0055               # 5.0% max safety cap (reduced from 15% for realistic scalping)
   
+
+
+
   trailing_stop:
     enabled: false 
     activation_percent: 0.005  # Activate trailing after 0.5% profit
@@ -667,7 +685,7 @@ market:
 strategy:
   aggressive_scalping:
     enabled: true
-    min_confidence: 0.7  # Minimum confidence threshold (0-1) - Lowered from 0.65 to get more trades
+    min_confidence: 0.8  # Minimum confidence threshold (0-1) - Lowered from 0.65 to get more trades
     analysis_timeframe: "5m"  # Timeframe for breakout detection
     execution_timeframe: "1m"  # Timeframe for entry timing
     profile_timeframe: "5m"  # Timeframe for volume profile computation (configurable)
@@ -675,10 +693,10 @@ strategy:
     profile_bins: 20  # Number of price bins for volume profile
     london_filter: 15  # Minimum contract size for London session - Lowered from 20 to get more trades
     new_york_filter: 25  # Minimum contract size for New York session - Lowered from 30 to get more trades
-    breakout_size_multiplier: 1.2  # Candle size multiplier for breakout detection - Lowered from 1.2 to get more trades
-    breakout_volume_multiplier: 1.3  # Volume multiplier for breakout detection - Lowered from 1.2 to get more trades
+    breakout_size_multiplier: 1.4  # Candle size multiplier for breakout detection - Lowered from 1.2 to get more trades
+    breakout_volume_multiplier: 1.5  # Volume multiplier for breakout detection - Lowered from 1.2 to get more trades
     out_of_balance_buffer: 0.0015  # Buffer for out-of-balance detection (0.15% instead of 0.2%) - Lowered to get more trades
-    vwap_min_distance_percent: 0.016  # Minimum percentage distance between VWAP and current price (1% = 0.01)
+    vwap_min_distance_percent: 0.05  # Minimum percentage distance between VWAP and current price (1% = 0.01)
 
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)
@@ -692,4 +710,49 @@ exchange:
 logging:
   level: "INFO"  # DEBUG, INFO, WARNING, ERROR
   file: "logs/bot.log"
+
+
+
+# Trailing Stop Loss & Take Profit - OPTIMIZED for 1m scalping
+trailing_stop:
+  enabled: false  # Enable trailing stop loss
+  activation_profit_pct: 0.01   # Activate trailing SL after 1.0% profit (reduced for 1m scalping)
+  trailing_distance_pct: 0.008  # Trail stop 0.8% behind price (tighter for 1m)
+  min_trailing_distance_pct: 0.008  # Minimum 0.8% trailing distance for SL (1m scalping)
+  max_trailing_distance_pct: 0.01  # Maximum 1.2% trailing distance for SL
+  
+  # Trailing Take Profit (moves TP in favorable direction)
+  trailing_tp_enabled: false  # Enable trailing take profit
+  tp_activation_profit_pct: 0.008  # Start trailing TP at 0.8% profit (reduced for 1m scalping)
+  tp_trailing_distance_pct: 0.004  # Trail TP 0.4% ahead of price (tighter for 1m)
+  tp_min_distance_pct: 0.003  # Minimum 0.3% trailing distance for TP
+  tp_max_distance_pct: 0.03  # Maximum 3.0% trailing distance for TP (reduced for scalping)
+  
+  # Break-even protection
+  break_even_enabled: true  # Move to break-even after profit
+  break_even_profit_pct: 0.008  # Move to break-even at 0.8% profit (reduced for 1m scalping)
+  
+  # Dynamic leverage increase (pyramiding)
+  leverage_increase_enabled: false  # Increase leverage after break-even is crossed
+  leverage_increase_profit_pct: 0.003  # Increase leverage after 0.5% profit (break-even threshold)
+  leverage_increase_multiplier: 3.0  # Multiply current leverage by this factor (e.g., 1.5x = 50% increase)
+  max_leverage: 3.0  # Maximum leverage allowed (safety limit)
+  
+  # Partial profit taking (optional)
+  # RECOMMENDATION: Keep disabled - trailing stops are more effective
+  # If enabled, use conservative settings: take 20-25% at 1.5-2.0% profit
+  # This allows trailing stops to activate first and protects profits better
+  partial_profit_enabled: false  # Disabled - trailing stops work better
+  partial_profit_pct: 0.015  # Take partial profit at 1.5% gain (higher threshold)
+  partial_profit_size: 0.25  # Close only 25% of position (less aggressive)
+
+# TP/SL Management Service (standalone)
+tp_sl_service:
+  check_interval_seconds: 1  # How often to check and update positions (in seconds)
+  test_mode: false  # TEST MODE: Randomly adjust TP/SL by test_adjustment_amount each cycle (for testing API)
+  test_adjustment_amount: 1.0  # Amount to adjust TP/SL in test mode (in INR or price units)
+  # Limit order price adjustment (for pending limit orders)
+  update_limit_orders: true  # Enable updating pending limit order prices when market moves
+  limit_order_price_threshold_pct: 0.002  # Update limit order if price moves more than 0.2% from original limit price
+
 
