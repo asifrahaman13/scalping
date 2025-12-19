@@ -64,6 +64,9 @@ class AggressiveScalpingStrategy:
         self.reversal_confirmation_enabled = reversal_config.get("enabled", True)
         self.reversal_lookback_candles = reversal_config.get("lookback_candles", 3)
         self.reversal_min_ratio = reversal_config.get("min_reversal_ratio", 0.6)
+        self.reversal_min_candle_body_percent = reversal_config.get(
+            "min_candle_body_percent", 0.1
+        )
         self.reversal_price_trend_bonus = reversal_config.get("price_trend_bonus", 0.2)
         self.reversal_price_trend_penalty = reversal_config.get(
             "price_trend_penalty", 0.3
@@ -96,17 +99,38 @@ class AggressiveScalpingStrategy:
 
         # Continuation confirmation settings
         continuation_config = strategy_config.get("continuation_confirmation", {})
-        self.continuation_confirmation_enabled = continuation_config.get("enabled", True)
-        self.continuation_lookback_candles = continuation_config.get("lookback_candles", 3)
-        self.continuation_min_ratio = continuation_config.get("min_continuation_ratio", 0.6)
-        self.continuation_price_trend_bonus = continuation_config.get("price_trend_bonus", 0.2)
-        self.continuation_price_trend_penalty = continuation_config.get("price_trend_penalty", 0.3)
+        self.continuation_confirmation_enabled = continuation_config.get(
+            "enabled", True
+        )
+        self.continuation_lookback_candles = continuation_config.get(
+            "lookback_candles", 3
+        )
+        self.continuation_min_ratio = continuation_config.get(
+            "min_continuation_ratio", 0.6
+        )
+        self.continuation_min_candle_body_percent = continuation_config.get(
+            "min_candle_body_percent", 0.1
+        )
+        self.continuation_price_trend_bonus = continuation_config.get(
+            "price_trend_bonus", 0.2
+        )
+        self.continuation_price_trend_penalty = continuation_config.get(
+            "price_trend_penalty", 0.3
+        )
 
         # Continuation strong candle criteria
-        self.continuation_require_strong_candles = continuation_config.get("require_strong_candles", True)
-        self.continuation_strong_candle_multiplier = continuation_config.get("strong_candle_multiplier", 1.2)
-        self.continuation_strong_volume_multiplier = continuation_config.get("strong_volume_multiplier", 1.1)
-        self.continuation_min_strong_candles_count = continuation_config.get("min_strong_candles_count", 1)
+        self.continuation_require_strong_candles = continuation_config.get(
+            "require_strong_candles", True
+        )
+        self.continuation_strong_candle_multiplier = continuation_config.get(
+            "strong_candle_multiplier", 1.2
+        )
+        self.continuation_strong_volume_multiplier = continuation_config.get(
+            "strong_volume_multiplier", 1.1
+        )
+        self.continuation_min_strong_candles_count = continuation_config.get(
+            "min_strong_candles_count", 1
+        )
 
         # Timeframe config
         self.analysis_timeframe = strategy_config.get(
@@ -612,12 +636,32 @@ class AggressiveScalpingStrategy:
         # Get the most recent candles (exclude current forming candle)
         analysis_candles = recent.iloc[:-1]
 
+        # Filter candles by minimum body size for more aggressive pattern detection
+        current_price = analysis_candles.iloc[-1][
+            "close"
+        ]  # Use last candle's close as reference price
+        min_body_size = current_price * self.reversal_min_candle_body_percent
+        valid_candles = analysis_candles[
+            analysis_candles["candle_size"] >= min_body_size
+        ].copy()
+
+        # If we don't have enough valid candles, pattern cannot be confirmed
+        if len(valid_candles) < lookback_candles:
+            return {
+                "is_confirmed": False,
+                "confidence": 0.0,
+                "reason": f"insufficient_valid_candles_{len(valid_candles)}/{lookback_candles}_min_body_{self.reversal_min_candle_body_percent * 100:.1f}%",
+            }
+
+        # Use only valid candles for analysis
+        analysis_candles = valid_candles.tail(lookback_candles)
+
         # Identify strong candles if required
         if self.require_strong_candles:
             analysis_candles = analysis_candles.copy()
             analysis_candles["is_strong"] = analysis_candles.apply(
-                lambda row: self._is_strong_candle(row, avg_candle_size, avg_volume),
-                axis=1,  # pyright: ignore[reportArgumentType]
+                lambda row: self._is_strong_candle(row, avg_candle_size, avg_volume),  # pyright: ignore[reportArgumentType]
+                axis=1,
             )
 
         is_confirmed = False
@@ -758,7 +802,11 @@ class AggressiveScalpingStrategy:
         }
 
     def detect_continuation_confirmation(
-        self, df_1m: pd.DataFrame, direction: str, lookback_candles: int = 3, symbol: str = ""
+        self,
+        df_1m: pd.DataFrame,
+        direction: str,
+        lookback_candles: int = 3,
+        symbol: str = "",
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Detect if trend continuation is confirmed by checking recent candles.
@@ -794,12 +842,36 @@ class AggressiveScalpingStrategy:
         # Get the most recent candles (exclude current forming candle)
         analysis_candles = recent.iloc[:-1]
 
+        # Filter candles by minimum body size for more aggressive pattern detection
+        current_price = analysis_candles.iloc[-1][
+            "close"
+        ]  # Use last candle's close as reference price
+        min_body_size = current_price * self.continuation_min_candle_body_percent
+        valid_candles = analysis_candles[
+            analysis_candles["candle_size"] >= min_body_size
+        ].copy()
+
+        # If we don't have enough valid candles, pattern cannot be confirmed
+        if len(valid_candles) < lookback_candles:
+            return {
+                "is_confirmed": False,
+                "confidence": 0.0,
+                "reason": f"insufficient_valid_candles_{len(valid_candles)}/{lookback_candles}_min_body_{self.continuation_min_candle_body_percent * 100:.1f}%",
+            }
+
+        # Use only valid candles for analysis
+        analysis_candles = valid_candles.tail(lookback_candles)
+
         # Identify strong candles if required
         if self.continuation_require_strong_candles:
             analysis_candles = analysis_candles.copy()
             analysis_candles["is_strong"] = analysis_candles.apply(
-                lambda row: self._is_strong_candle_continuation(row, avg_candle_size, avg_volume),
-                axis=1,  # pyright: ignore[reportArgumentType]
+                lambda row: self._is_strong_candle_continuation(
+                    row,
+                    avg_candle_size,  # pyright: ignore[reportArgumentType]
+                    avg_volume,  # pyright: ignore[reportArgumentType]
+                ),
+                axis=1,
             )
 
         is_confirmed = False
@@ -814,20 +886,26 @@ class AggressiveScalpingStrategy:
             # Require majority of recent candles to be red
             red_ratio = recent_red_candles / lookback_candles
 
-            if red_ratio >= self.continuation_min_ratio:  # Basic continuation criteria met
+            if (
+                red_ratio >= self.continuation_min_ratio
+            ):  # Basic continuation criteria met
                 # Check for strong candles if enabled
                 strong_candle_condition = False
                 red_strong_candles = 0
 
                 if self.continuation_require_strong_candles:
-                    red_strong_candles = recent_candles[recent_candles["is_red"] & recent_candles["is_strong"]].shape[0]
+                    red_strong_candles = recent_candles[
+                        recent_candles["is_red"] & recent_candles["is_strong"]
+                    ].shape[0]
 
                     # Condition 1: At least minimum number of strong candles
                     if red_strong_candles >= self.continuation_min_strong_candles_count:
                         strong_candle_condition = True
 
                 # Condition 2: Basic continuation pattern (always available when ratio is met)
-                basic_continuation_condition = True  # We already passed the red_ratio check
+                basic_continuation_condition = (
+                    True  # We already passed the red_ratio check
+                )
 
                 # Confirm if either condition is met (OR logic)
                 if strong_candle_condition or basic_continuation_condition:
@@ -835,7 +913,9 @@ class AggressiveScalpingStrategy:
 
                     if strong_candle_condition:
                         # Strong candle continuation - higher confidence
-                        confidence = min(red_ratio * 1.2, 1.0)  # Boost confidence for strong candles
+                        confidence = min(
+                            red_ratio * 1.2, 1.0
+                        )  # Boost confidence for strong candles
                         reason = f"strong_bearish_continuation_{red_strong_candles}/{recent_red_candles}_strong_red_candles"
                     else:
                         # Basic continuation confirmation
@@ -848,9 +928,15 @@ class AggressiveScalpingStrategy:
                     if len(recent_prices) >= 2:
                         price_trend = recent_prices[-1] - recent_prices[0]
                         if price_trend < 0:  # Price is declining
-                            confidence = min(confidence + self.continuation_price_trend_bonus, 1.0)
-                        elif price_trend > avg_candle_size * 0.5:  # Price still rising significantly
-                            confidence *= (1 - self.continuation_price_trend_penalty)  # Reduce confidence
+                            confidence = min(
+                                confidence + self.continuation_price_trend_bonus, 1.0
+                            )
+                        elif (
+                            price_trend > avg_candle_size * 0.5
+                        ):  # Price still rising significantly
+                            confidence *= (
+                                1 - self.continuation_price_trend_penalty
+                            )  # Reduce confidence
             else:
                 reason = f"insufficient_bearish_continuation_{recent_red_candles}/{lookback_candles}_red"
 
@@ -862,20 +948,29 @@ class AggressiveScalpingStrategy:
             # Require majority of recent candles to be green
             green_ratio = recent_green_candles / lookback_candles
 
-            if green_ratio >= self.continuation_min_ratio:  # Basic continuation criteria met
+            if (
+                green_ratio >= self.continuation_min_ratio
+            ):  # Basic continuation criteria met
                 # Check for strong candles if enabled
                 strong_candle_condition = False
                 green_strong_candles = 0
 
                 if self.continuation_require_strong_candles:
-                    green_strong_candles = recent_candles[recent_candles["is_green"] & recent_candles["is_strong"]].shape[0]
+                    green_strong_candles = recent_candles[
+                        recent_candles["is_green"] & recent_candles["is_strong"]
+                    ].shape[0]
 
                     # Condition 1: At least minimum number of strong candles
-                    if green_strong_candles >= self.continuation_min_strong_candles_count:
+                    if (
+                        green_strong_candles
+                        >= self.continuation_min_strong_candles_count
+                    ):
                         strong_candle_condition = True
 
                 # Condition 2: Basic continuation pattern (always available when ratio is met)
-                basic_continuation_condition = True  # We already passed the green_ratio check
+                basic_continuation_condition = (
+                    True  # We already passed the green_ratio check
+                )
 
                 # Confirm if either condition is met (OR logic)
                 if strong_candle_condition or basic_continuation_condition:
@@ -883,7 +978,9 @@ class AggressiveScalpingStrategy:
 
                     if strong_candle_condition:
                         # Strong candle continuation - higher confidence
-                        confidence = min(green_ratio * 1.2, 1.0)  # Boost confidence for strong candles
+                        confidence = min(
+                            green_ratio * 1.2, 1.0
+                        )  # Boost confidence for strong candles
                         reason = f"strong_bullish_continuation_{green_strong_candles}/{recent_green_candles}_strong_green_candles"
                     else:
                         # Basic continuation confirmation
@@ -896,9 +993,15 @@ class AggressiveScalpingStrategy:
                     if len(recent_prices) >= 2:
                         price_trend = recent_prices[-1] - recent_prices[0]
                         if price_trend > 0:  # Price is rising
-                            confidence = min(confidence + self.continuation_price_trend_bonus, 1.0)
-                        elif price_trend < -avg_candle_size * 0.5:  # Price still falling significantly
-                            confidence *= (1 - self.continuation_price_trend_penalty)  # Reduce confidence
+                            confidence = min(
+                                confidence + self.continuation_price_trend_bonus, 1.0
+                            )
+                        elif (
+                            price_trend < -avg_candle_size * 0.5
+                        ):  # Price still falling significantly
+                            confidence *= (
+                                1 - self.continuation_price_trend_penalty
+                            )  # Reduce confidence
             else:
                 reason = f"insufficient_bullish_continuation_{recent_green_candles}/{lookback_candles}_green"
 
@@ -914,7 +1017,9 @@ class AggressiveScalpingStrategy:
             "reason": reason,
         }
 
-    def _is_strong_candle_continuation(self, candle: pd.Series, avg_candle_size: float, avg_volume: float) -> bool:
+    def _is_strong_candle_continuation(
+        self, candle: pd.Series, avg_candle_size: float, avg_volume: float
+    ) -> bool:
         """
         Determine if a candle is strong enough for continuation confirmation.
 
@@ -929,12 +1034,16 @@ class AggressiveScalpingStrategy:
         candle_body = abs(candle["close"] - candle["open"])
 
         # Check candle body size
-        body_strong = candle_body >= (avg_candle_size * self.continuation_strong_candle_multiplier)
+        body_strong = candle_body >= (
+            avg_candle_size * self.continuation_strong_candle_multiplier
+        )
 
         # Check volume if available
         volume_strong = True
         if "volume" in candle.index and avg_volume > 0:
-            volume_strong = candle["volume"] >= (avg_volume * self.continuation_strong_volume_multiplier)
+            volume_strong = candle["volume"] >= (
+                avg_volume * self.continuation_strong_volume_multiplier
+            )
 
         return body_strong and volume_strong
 
@@ -1075,7 +1184,9 @@ class AggressiveScalpingStrategy:
                 )
 
                 # Signal is confirmed if either reversal OR continuation pattern is detected
-                pattern_confirmed = reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
+                pattern_confirmed = (
+                    reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
+                )
 
                 if pattern_confirmed:
                     # Use the pattern with higher confidence
@@ -1197,7 +1308,9 @@ class AggressiveScalpingStrategy:
                 )
 
                 # Signal is confirmed if either reversal OR continuation pattern is detected
-                pattern_confirmed = reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
+                pattern_confirmed = (
+                    reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
+                )
 
                 if pattern_confirmed:
                     # Use the pattern with higher confidence
@@ -1377,7 +1490,7 @@ class AggressiveScalpingStrategy:
         }
 
         # Calculate final confidence
-        final_confidence = reversal_check["confidence"]  # Use reversal confidence
+        final_confidence = pattern_check["confidence"]  # Use pattern confidence
         if final_confidence < self.min_confidence:
             return None
 
@@ -1602,7 +1715,9 @@ class AggressiveScalpingStrategy:
                 )
 
                 # Signal is confirmed if either reversal OR continuation pattern is detected
-                pattern_confirmed = reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
+                pattern_confirmed = (
+                    reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
+                )
 
                 if pattern_confirmed:
                     # Use the pattern with higher confidence

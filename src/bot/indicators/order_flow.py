@@ -48,7 +48,7 @@ class OrderFlowAnalyzer:
         Session-specific thresholds:
         - London: Uses london_filter (default 15) = 1.5x average volume
         - New York: Uses new_york_filter (default 25) = 2.5x average volume
-        
+
         New York session requires larger volume spikes (stricter) than London.
 
         Args:
@@ -73,7 +73,7 @@ class OrderFlowAnalyzer:
 
         # Calculate volume metrics
         avg_volume = recent_df["volume"].mean()
-        
+
         # Use session-specific filter to determine volume threshold
         # London filter (15) = more lenient, New York filter (25) = stricter
         # Convert filter values to volume multipliers (normalized to base of 20 = 2.0x)
@@ -84,13 +84,13 @@ class OrderFlowAnalyzer:
         else:
             # Default to New York if unknown session
             filter_value = self.new_york_filter
-        
+
         # Calculate multiplier: filter_value / 20 * 2.0
         # London (15): 15/20 * 2.0 = 1.5x avg_volume (more lenient)
         # New York (25): 25/20 * 2.0 = 2.5x avg_volume (stricter)
         volume_multiplier = (filter_value / 20.0) * 2.0
         volume_threshold = avg_volume * volume_multiplier
-        
+
         if self.logger:
             self.logger.debug(
                 f"[ORDER_FLOW] Session: {session}, Filter: {filter_value}, "

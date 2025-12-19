@@ -610,6 +610,7 @@ strategy:
       enabled: true  # Enable/disable reversal confirmation
       lookback_candles: 3  # Number of recent candles to analyze for reversal
       min_reversal_ratio: 1.0  # Minimum ratio of candles in reversal direction (0.5 = 60%)
+      min_candle_body_percent: 0.1  # Minimum candle body size as % of current price (0.1 = 0.1%)
       price_trend_bonus: 0.2  # Bonus confidence when price trend matches reversal
       price_trend_penalty: 0.3  # Penalty when price trend opposes reversal
 
@@ -629,6 +630,7 @@ strategy:
       enabled: true  # Enable/disable continuation confirmation
       lookback_candles: 3  # Number of recent candles to analyze for continuation
       min_continuation_ratio: 1.0  # Minimum ratio of candles in continuation direction (0.5 = 60%)
+      min_candle_body_percent: 0.1  # Minimum candle body size as % of current price (0.1 = 0.1%)
       price_trend_bonus: 0.2  # Bonus confidence when price trend matches continuation
       price_trend_penalty: 0.3  # Penalty when price trend opposes continuation
 
