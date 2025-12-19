@@ -53,7 +53,7 @@ class CoinDCXAPI:
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create httpx async client for authenticated requests."""
         if self.client is None or self.client.is_closed:
-            self.client = httpx.AsyncClient(timeout=30.0)
+            self.client = httpx.AsyncClient(timeout=90.0)
         return self.client
 
     async def _get_public_client(self) -> httpx.AsyncClient:
