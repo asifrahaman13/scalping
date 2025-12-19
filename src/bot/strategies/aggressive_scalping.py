@@ -94,6 +94,20 @@ class AggressiveScalpingStrategy:
             "reversal_check_interval_seconds", 5
         )
 
+        # Continuation confirmation settings
+        continuation_config = strategy_config.get("continuation_confirmation", {})
+        self.continuation_confirmation_enabled = continuation_config.get("enabled", True)
+        self.continuation_lookback_candles = continuation_config.get("lookback_candles", 3)
+        self.continuation_min_ratio = continuation_config.get("min_continuation_ratio", 0.6)
+        self.continuation_price_trend_bonus = continuation_config.get("price_trend_bonus", 0.2)
+        self.continuation_price_trend_penalty = continuation_config.get("price_trend_penalty", 0.3)
+
+        # Continuation strong candle criteria
+        self.continuation_require_strong_candles = continuation_config.get("require_strong_candles", True)
+        self.continuation_strong_candle_multiplier = continuation_config.get("strong_candle_multiplier", 1.2)
+        self.continuation_strong_volume_multiplier = continuation_config.get("strong_volume_multiplier", 1.1)
+        self.continuation_min_strong_candles_count = continuation_config.get("min_strong_candles_count", 1)
+
         # Timeframe config
         self.analysis_timeframe = strategy_config.get(
             "analysis_timeframe", "5m"
@@ -743,6 +757,187 @@ class AggressiveScalpingStrategy:
             "reason": reason,
         }
 
+    def detect_continuation_confirmation(
+        self, df_1m: pd.DataFrame, direction: str, lookback_candles: int = 3, symbol: str = ""
+    ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
+        """
+        Detect if trend continuation is confirmed by checking recent candles.
+
+        For SHORT trades: Wait for candles to continue bearish trend (red candles)
+        For LONG trades: Wait for candles to continue bullish trend (green candles)
+
+        Args:
+            df_1m: 1-minute candles for confirmation
+            direction: Expected direction ('long' or 'short')
+            lookback_candles: How many recent candles to analyze
+
+        Returns:
+            Dict with continuation confirmation results
+        """
+        if len(df_1m) < lookback_candles + 2:
+            return {
+                "is_confirmed": False,
+                "confidence": 0.0,
+                "reason": "insufficient_data",
+            }
+
+        # Get recent candles
+        recent = df_1m.tail(lookback_candles + 2).copy()
+
+        # Calculate candle colors and sizes
+        recent["is_green"] = recent["close"] > recent["open"]
+        recent["is_red"] = recent["close"] < recent["open"]
+        recent["candle_size"] = abs(recent["close"] - recent["open"])
+        avg_candle_size = recent["candle_size"].mean()
+        avg_volume = recent["volume"].mean() if "volume" in recent.columns else 0
+
+        # Get the most recent candles (exclude current forming candle)
+        analysis_candles = recent.iloc[:-1]
+
+        # Identify strong candles if required
+        if self.continuation_require_strong_candles:
+            analysis_candles = analysis_candles.copy()
+            analysis_candles["is_strong"] = analysis_candles.apply(
+                lambda row: self._is_strong_candle_continuation(row, avg_candle_size, avg_volume),
+                axis=1,  # pyright: ignore[reportArgumentType]
+            )
+
+        is_confirmed = False
+        confidence = 0.0
+        reason = "no_continuation_detected"
+
+        if direction == "short":
+            # For SHORT: Look for recent candles continuing bearish trend (red candles)
+            recent_candles = analysis_candles.tail(lookback_candles)
+            recent_red_candles = recent_candles["is_red"].sum()
+
+            # Require majority of recent candles to be red
+            red_ratio = recent_red_candles / lookback_candles
+
+            if red_ratio >= self.continuation_min_ratio:  # Basic continuation criteria met
+                # Check for strong candles if enabled
+                strong_candle_condition = False
+                red_strong_candles = 0
+
+                if self.continuation_require_strong_candles:
+                    red_strong_candles = recent_candles[recent_candles["is_red"] & recent_candles["is_strong"]].shape[0]
+
+                    # Condition 1: At least minimum number of strong candles
+                    if red_strong_candles >= self.continuation_min_strong_candles_count:
+                        strong_candle_condition = True
+
+                # Condition 2: Basic continuation pattern (always available when ratio is met)
+                basic_continuation_condition = True  # We already passed the red_ratio check
+
+                # Confirm if either condition is met (OR logic)
+                if strong_candle_condition or basic_continuation_condition:
+                    is_confirmed = True
+
+                    if strong_candle_condition:
+                        # Strong candle continuation - higher confidence
+                        confidence = min(red_ratio * 1.2, 1.0)  # Boost confidence for strong candles
+                        reason = f"strong_bearish_continuation_{red_strong_candles}/{recent_red_candles}_strong_red_candles"
+                    else:
+                        # Basic continuation confirmation
+                        confidence = min(red_ratio, 1.0)
+                        reason = f"bearish_continuation_confirmed_{recent_red_candles}/{lookback_candles}_red_candles"
+
+                # Extra confirmation: Check if price is moving down (only if confirmed)
+                if is_confirmed:
+                    recent_prices = recent_candles["close"].values
+                    if len(recent_prices) >= 2:
+                        price_trend = recent_prices[-1] - recent_prices[0]
+                        if price_trend < 0:  # Price is declining
+                            confidence = min(confidence + self.continuation_price_trend_bonus, 1.0)
+                        elif price_trend > avg_candle_size * 0.5:  # Price still rising significantly
+                            confidence *= (1 - self.continuation_price_trend_penalty)  # Reduce confidence
+            else:
+                reason = f"insufficient_bearish_continuation_{recent_red_candles}/{lookback_candles}_red"
+
+        elif direction == "long":
+            # For LONG: Look for recent candles continuing bullish trend (green candles)
+            recent_candles = analysis_candles.tail(lookback_candles)
+            recent_green_candles = recent_candles["is_green"].sum()
+
+            # Require majority of recent candles to be green
+            green_ratio = recent_green_candles / lookback_candles
+
+            if green_ratio >= self.continuation_min_ratio:  # Basic continuation criteria met
+                # Check for strong candles if enabled
+                strong_candle_condition = False
+                green_strong_candles = 0
+
+                if self.continuation_require_strong_candles:
+                    green_strong_candles = recent_candles[recent_candles["is_green"] & recent_candles["is_strong"]].shape[0]
+
+                    # Condition 1: At least minimum number of strong candles
+                    if green_strong_candles >= self.continuation_min_strong_candles_count:
+                        strong_candle_condition = True
+
+                # Condition 2: Basic continuation pattern (always available when ratio is met)
+                basic_continuation_condition = True  # We already passed the green_ratio check
+
+                # Confirm if either condition is met (OR logic)
+                if strong_candle_condition or basic_continuation_condition:
+                    is_confirmed = True
+
+                    if strong_candle_condition:
+                        # Strong candle continuation - higher confidence
+                        confidence = min(green_ratio * 1.2, 1.0)  # Boost confidence for strong candles
+                        reason = f"strong_bullish_continuation_{green_strong_candles}/{recent_green_candles}_strong_green_candles"
+                    else:
+                        # Basic continuation confirmation
+                        confidence = min(green_ratio, 1.0)
+                        reason = f"bullish_continuation_confirmed_{recent_green_candles}/{lookback_candles}_green_candles"
+
+                # Extra confirmation: Check if price is moving up (only if confirmed)
+                if is_confirmed:
+                    recent_prices = recent_candles["close"].values
+                    if len(recent_prices) >= 2:
+                        price_trend = recent_prices[-1] - recent_prices[0]
+                        if price_trend > 0:  # Price is rising
+                            confidence = min(confidence + self.continuation_price_trend_bonus, 1.0)
+                        elif price_trend < -avg_candle_size * 0.5:  # Price still falling significantly
+                            confidence *= (1 - self.continuation_price_trend_penalty)  # Reduce confidence
+            else:
+                reason = f"insufficient_bullish_continuation_{recent_green_candles}/{lookback_candles}_green"
+
+        symbol_prefix = f"[{symbol}] " if symbol else ""
+        self.logger.info(
+            f"{symbol_prefix}[{self.__class__.__name__}] Continuation confirmation for {direction.upper()}: "
+            f"confirmed={is_confirmed}, confidence={confidence:.2f}, reason={reason}"
+        )
+
+        return {
+            "is_confirmed": is_confirmed,
+            "confidence": confidence,
+            "reason": reason,
+        }
+
+    def _is_strong_candle_continuation(self, candle: pd.Series, avg_candle_size: float, avg_volume: float) -> bool:
+        """
+        Determine if a candle is strong enough for continuation confirmation.
+
+        Args:
+            candle: Single candle data
+            avg_candle_size: Average candle body size for comparison
+            avg_volume: Average volume for comparison
+
+        Returns:
+            True if candle meets strong criteria, False otherwise
+        """
+        candle_body = abs(candle["close"] - candle["open"])
+
+        # Check candle body size
+        body_strong = candle_body >= (avg_candle_size * self.continuation_strong_candle_multiplier)
+
+        # Check volume if available
+        volume_strong = True
+        if "volume" in candle.index and avg_volume > 0:
+            volume_strong = candle["volume"] >= (avg_volume * self.continuation_strong_volume_multiplier)
+
+        return body_strong and volume_strong
+
     def set_data_fetcher(
         self, callback: Callable[[str], Awaitable[Optional[pd.DataFrame]]]
     ):
@@ -864,6 +1059,7 @@ class AggressiveScalpingStrategy:
                     )
                     continue
 
+                # Check both reversal and continuation patterns
                 reversal_check = self.detect_reversal_confirmation(
                     stored_df_1m,
                     monitoring_data["direction"],
@@ -871,11 +1067,30 @@ class AggressiveScalpingStrategy:
                     symbol,
                 )
 
-                if reversal_check["is_confirmed"]:
-                    # Reversal confirmed! Create the final signal
+                continuation_check = self.detect_continuation_confirmation(
+                    stored_df_1m,
+                    monitoring_data["direction"],
+                    self.continuation_lookback_candles,
+                    symbol,
+                )
+
+                # Signal is confirmed if either reversal OR continuation pattern is detected
+                pattern_confirmed = reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
+
+                if pattern_confirmed:
+                    # Use the pattern with higher confidence
+                    if reversal_check["confidence"] >= continuation_check["confidence"]:
+                        final_check = reversal_check
+                        pattern_type = "reversal"
+                    else:
+                        final_check = continuation_check
+                        pattern_type = "continuation"
+
+                    # Pattern confirmed! Create the final signal
                     signal_data = monitoring_data["signal_data"].copy()
-                    signal_data["reversal_confidence"] = reversal_check["confidence"]
-                    signal_data["reversal_reason"] = reversal_check["reason"]
+                    signal_data["pattern_confidence"] = final_check["confidence"]
+                    signal_data["pattern_reason"] = final_check["reason"]
+                    signal_data["pattern_type"] = pattern_type
                     signal_data["monitoring_duration_minutes"] = (
                         current_time - monitoring_data["start_time"]
                     ).total_seconds() / 60
@@ -950,7 +1165,7 @@ class AggressiveScalpingStrategy:
                     )
                     continue
 
-                # Check for reversal confirmation with fresh data
+                # Check both reversal and continuation patterns
                 reversal_check = self.detect_reversal_confirmation(
                     fresh_df_1m,
                     monitoring_data["direction"],
@@ -958,7 +1173,14 @@ class AggressiveScalpingStrategy:
                     symbol,
                 )
 
-                # Log monitoring status at each check interval (async version)
+                continuation_check = self.detect_continuation_confirmation(
+                    fresh_df_1m,
+                    monitoring_data["direction"],
+                    self.continuation_lookback_candles,
+                    symbol,
+                )
+
+                # Calculate timing info
                 time_elapsed = (
                     current_time - monitoring_data["start_time"]
                 ).total_seconds() / 60
@@ -966,18 +1188,33 @@ class AggressiveScalpingStrategy:
                     monitoring_data["end_time"] - current_time
                 ).total_seconds() / 60
 
+                # Log monitoring status at each check interval (async version)
                 self.logger.info(
                     f"🔄 [ASYNC] [{symbol}] Check #{int(time_elapsed * 60 / self.reversal_check_interval_seconds) + 1} "
                     f"({time_elapsed:.1f}min elapsed, {remaining_minutes:.1f}min remaining): "
-                    f"confirmed={reversal_check['is_confirmed']}, confidence={reversal_check['confidence']:.2f}, "
-                    f"reason={reversal_check['reason']}"
+                    f"rev_confirmed={reversal_check['is_confirmed']}, rev_conf={reversal_check['confidence']:.2f}, "
+                    f"cont_confirmed={continuation_check['is_confirmed']}, cont_conf={continuation_check['confidence']:.2f}"
                 )
 
-                if reversal_check["is_confirmed"]:
-                    # Reversal confirmed! Complete the signal generation
+                # Signal is confirmed if either reversal OR continuation pattern is detected
+                pattern_confirmed = reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
+
+                if pattern_confirmed:
+                    # Use the pattern with higher confidence
+                    if reversal_check["confidence"] >= continuation_check["confidence"]:
+                        final_check = reversal_check
+                        pattern_type = "reversal"
+                        pattern_name = "REVERSAL"
+                    else:
+                        final_check = continuation_check
+                        pattern_type = "continuation"
+                        pattern_name = "CONTINUATION"
+
+                    # Pattern confirmed! Complete the signal generation
                     self.logger.info(
-                        f"🎯 ASYNC REVERSAL CONFIRMED for {symbol} {monitoring_data['direction'].upper()}! "
-                        f"Monitoring duration: {(current_time - monitoring_data['start_time']).total_seconds() / 60:.1f}min"
+                        f"🎯 ASYNC {pattern_name} CONFIRMED for {symbol} {monitoring_data['direction'].upper()}! "
+                        f"Monitoring duration: {(current_time - monitoring_data['start_time']).total_seconds() / 60:.1f}min, "
+                        f"reason: {final_check['reason']}"
                     )
 
                     # Complete signal generation using the monitoring data
@@ -997,7 +1234,8 @@ class AggressiveScalpingStrategy:
                         monitoring_data["signal_data"],
                         location,
                         fresh_df_1m,
-                        reversal_check,
+                        final_check,
+                        pattern_type,
                     )
 
                     if signal:
@@ -1021,7 +1259,8 @@ class AggressiveScalpingStrategy:
         signal_data: dict,
         location: dict,
         df_1m: pd.DataFrame,
-        reversal_check: dict,
+        pattern_check: dict,
+        pattern_type: str = "reversal",
     ) -> dict | None:
         """
         Create a complete signal from monitoring data.
@@ -1061,13 +1300,14 @@ class AggressiveScalpingStrategy:
                 "entry_price": entry_price,
                 "stop_loss": stop_loss,
                 "take_profit": take_profit,
-                "confidence": reversal_check["confidence"],
+                "confidence": pattern_check["confidence"],
                 "strategy": "aggressive_scalping",
                 "timeframe_analysis": self.analysis_timeframe,
                 "timeframe_execution": self.execution_timeframe,
                 "session": signal_data.get("session", "unknown"),
-                "reversal_confirmed": True,
-                "reversal_reason": reversal_check["reason"],
+                "pattern_confirmed": True,
+                "pattern_reason": pattern_check["reason"],
+                "pattern_type": pattern_type,
                 "monitoring_duration_minutes": (
                     datetime.now() - signal_data.get("monitoring_start", datetime.now())
                 ).total_seconds()
@@ -1090,8 +1330,9 @@ class AggressiveScalpingStrategy:
         location: dict,
         df_5m: pd.DataFrame,
         df_1m: pd.DataFrame,
-        reversal_check: dict,
+        pattern_check: dict,
         session: str,
+        pattern_type: str = "reversal",
     ) -> dict | None:
         """
         Complete the signal generation process after reversal confirmation.
@@ -1194,7 +1435,7 @@ class AggressiveScalpingStrategy:
         self.logger.info(
             f"[{symbol}] ✅ Signal generated: {direction.upper()} @ {entry_price:.4f} "
             f"SL={stop_loss:.4f} TP={take_profit:.4f} Confidence={final_confidence:.2f} "
-            f"(reversal: {reversal_check['reason']})"
+            f"({pattern_type}: {pattern_check['reason']})"
         )
 
         signal = {
@@ -1208,8 +1449,9 @@ class AggressiveScalpingStrategy:
             "timeframe_analysis": self.analysis_timeframe,
             "timeframe_execution": self.execution_timeframe,
             "session": session,
-            "reversal_confirmed": True,
-            "reversal_reason": reversal_check["reason"],
+            "pattern_confirmed": True,
+            "pattern_reason": pattern_check["reason"],
+            "pattern_type": pattern_type,
         }
 
         # Clean up monitoring
@@ -1328,7 +1570,7 @@ class AggressiveScalpingStrategy:
                 )
                 self.monitored_symbols.pop(symbol, None)
             else:
-                # Check for reversal confirmation with current data
+                # Check both reversal and continuation patterns
                 reversal_check = self.detect_reversal_confirmation(
                     df_1m,
                     monitoring_data["direction"],
@@ -1336,7 +1578,14 @@ class AggressiveScalpingStrategy:
                     symbol,
                 )
 
-                # Log monitoring status at each check interval
+                continuation_check = self.detect_continuation_confirmation(
+                    df_1m,
+                    monitoring_data["direction"],
+                    self.continuation_lookback_candles,
+                    symbol,
+                )
+
+                # Calculate timing info
                 time_elapsed = (
                     datetime.now() - monitoring_data["start_time"]
                 ).total_seconds() / 60
@@ -1344,19 +1593,33 @@ class AggressiveScalpingStrategy:
                     monitoring_data["end_time"] - datetime.now()
                 ).total_seconds() / 60
 
+                # Log monitoring status at each check interval
                 self.logger.info(
                     f"🔍 [SYNC] [{symbol}] Monitoring check #{int(time_elapsed * 60 / self.reversal_check_interval_seconds) + 1} "
                     f"({time_elapsed:.1f}min elapsed, {remaining_minutes:.1f}min remaining): "
-                    f"confirmed={reversal_check['is_confirmed']}, confidence={reversal_check['confidence']:.2f}, "
-                    f"reason={reversal_check['reason']}"
+                    f"rev_confirmed={reversal_check['is_confirmed']}, rev_conf={reversal_check['confidence']:.2f}, "
+                    f"cont_confirmed={continuation_check['is_confirmed']}, cont_conf={continuation_check['confidence']:.2f}"
                 )
 
-                if reversal_check["is_confirmed"]:
-                    # Reversal confirmed! Complete the signal generation
+                # Signal is confirmed if either reversal OR continuation pattern is detected
+                pattern_confirmed = reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
+
+                if pattern_confirmed:
+                    # Use the pattern with higher confidence
+                    if reversal_check["confidence"] >= continuation_check["confidence"]:
+                        final_check = reversal_check
+                        pattern_type = "reversal"
+                        pattern_name = "REVERSAL"
+                    else:
+                        final_check = continuation_check
+                        pattern_type = "continuation"
+                        pattern_name = "CONTINUATION"
+
+                    # Pattern confirmed! Complete the signal generation
                     self.logger.info(
-                        f"🎯 REVERSAL CONFIRMED for monitored {symbol} {monitoring_data['direction'].upper()}! "
+                        f"🎯 {pattern_name} CONFIRMED for monitored {symbol} {monitoring_data['direction'].upper()}! "
                         f"Entry after monitoring for {(datetime.now() - monitoring_data['start_time']).total_seconds() / 60:.1f}min. "
-                        f"Reason: {reversal_check['reason']}"
+                        f"Reason: {final_check['reason']}"
                     )
 
                     # Get the stored signal data and complete it
@@ -1409,8 +1672,9 @@ class AggressiveScalpingStrategy:
                         location,
                         df_5m,
                         df_1m,
-                        reversal_check,
+                        final_check,
                         session,
+                        pattern_type,
                     )
                 else:
                     # Still monitoring - don't generate new signal
@@ -1526,6 +1790,7 @@ class AggressiveScalpingStrategy:
                     df_1m,
                     reversal_check,
                     session,
+                    "reversal",
                 )
         else:
             # Reversal confirmation disabled - proceed with basic signal generation
@@ -1557,4 +1822,5 @@ class AggressiveScalpingStrategy:
                 df_1m,
                 reversal_check,
                 session,
+                "immediate",
             )

@@ -624,6 +624,20 @@ strategy:
       reversal_monitoring_minutes: 7  # Minutes to monitor for reversal confirmation after initial signal
       reversal_check_interval_seconds: 5  # How often to check for reversal confirmation (seconds)
 
+    # Continuation confirmation settings - wait for candles to confirm trend continuation
+    continuation_confirmation:
+      enabled: true  # Enable/disable continuation confirmation
+      lookback_candles: 3  # Number of recent candles to analyze for continuation
+      min_continuation_ratio: 1.0  # Minimum ratio of candles in continuation direction (0.5 = 60%)
+      price_trend_bonus: 0.2  # Bonus confidence when price trend matches continuation
+      price_trend_penalty: 0.3  # Penalty when price trend opposes continuation
+
+      # Strong candle criteria for continuation
+      require_strong_candles: true  # Enable strong candle checking for continuation
+      strong_candle_multiplier: 3  # Candle body must be X times average to be considered strong
+      strong_volume_multiplier: 3  # Volume must be X times average to be considered strong
+      min_strong_candles_count: 2  # Minimum number of strong candles required (1 = at least one strong candle)
+
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)
   order_type: "MARKET"  # "MARKET" or "LIMIT"
