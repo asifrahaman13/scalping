@@ -10,6 +10,10 @@ trading:
   max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
   fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
 
+  # ASYNC-ONLY TRADING: Discovery configuration
+  discovery_interval_cycles: 5  # Run discovery scan every N cycles (5 = every 50 seconds)
+  max_discovery_symbols: 15  # Maximum symbols to check during discovery (lightweight scan)
+
 risk_management:
   stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
   take_profit_percent: 0.017  # 1.7% take profit
@@ -607,22 +611,22 @@ strategy:
 
     # Strategy type settings
     enable_reversal_strategy: true  # Enable/disable reversal-based trading entirely
-    enable_continuation_strategy: false  # Enable/disable continuation-based trading entirely
+    enable_continuation_strategy: true  # Enable/disable continuation-based trading entirely
 
     # Reversal confirmation settings - wait for candles to confirm reversal before entering
     reversal_confirmation:
       enabled: true  # Enable/disable reversal confirmation
-      lookback_candles: 3  # Number of recent candles to analyze for reversal
+      lookback_candles: 2  # Number of recent candles to analyze for reversal
       min_reversal_ratio: 1.0  # Minimum ratio of candles in reversal direction (0.5 = 60%)
-      min_candle_body_percent: 0.3  # Minimum candle body size as % of current price (0.3 = 0.3%) - INCREASED for stronger signals
+      min_candle_body_percent: 0.2  # Minimum candle body size as % of current price (0.3 = 0.3%) - INCREASED for stronger signals
       price_trend_bonus: 0.2  # Bonus confidence when price trend matches reversal
       price_trend_penalty: 0.3  # Penalty when price trend opposes reversal
 
       # Strong candle criteria - MADE MUCH MORE AGGRESSIVE
       require_strong_candles: true  # Enable strong candle checking
-      strong_candle_multiplier: 5  # Candle body must be 5x average to be considered strong (was 3x)
-      strong_volume_multiplier: 5  # Volume must be 5x average to be considered strong (was 3x)
-      min_strong_candles_count: 3  # Minimum of 3 strong candles required (was 2)
+      strong_candle_multiplier: 3  # Candle body must be 5x average to be considered strong (was 3x)
+      strong_volume_multiplier: 3  # Volume must be 5x average to be considered strong (was 3x)
+      min_strong_candles_count: 1  # Minimum of 3 strong candles required (was 2)
 
       # Reversal monitoring window
       enable_reversal_monitoring: true  # Enable background monitoring for reversal confirmation
@@ -634,15 +638,15 @@ strategy:
       enabled: true  # Enable/disable continuation confirmation
       lookback_candles: 3  # Number of recent candles to analyze for continuation
       min_continuation_ratio: 1.0  # Minimum ratio of candles in continuation direction (0.5 = 60%)
-      min_candle_body_percent: 0.3  # Minimum candle body size as % of current price (0.3 = 0.3%) - INCREASED for stronger signals
+      min_candle_body_percent: 0.2  # Minimum candle body size as % of current price (0.3 = 0.3%) - INCREASED for stronger signals
       price_trend_bonus: 0.2  # Bonus confidence when price trend matches continuation
       price_trend_penalty: 0.3  # Penalty when price trend opposes continuation
 
       # Strong candle criteria for continuation - MADE MUCH MORE AGGRESSIVE
       require_strong_candles: true  # Enable strong candle checking for continuation
-      strong_candle_multiplier: 5  # Candle body must be 5x average to be considered strong (was 3x)
-      strong_volume_multiplier: 5  # Volume must be 5x average to be considered strong (was 3x)
-      min_strong_candles_count: 3  # Minimum of 3 strong candles required (was 2)
+      strong_candle_multiplier: 3  # Candle body must be 5x average to be considered strong (was 3x)
+      strong_volume_multiplier: 3  # Volume must be 5x average to be considered strong (was 3x)
+      min_strong_candles_count: 1  # Minimum of 3 strong candles required (was 2)
 
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)

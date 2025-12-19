@@ -720,27 +720,46 @@ class TradingBot:
             except Exception as e:
                 self.logger.error(f"Error in cycle for {symbol}: {e}")
 
-        # Get max concurrent tasks from config (default: 20 to avoid API rate limits)
-        max_concurrent = self.config.get("trading", {}).get(
-            "max_concurrent_symbols", 20
+        # LIGHTWEIGHT DISCOVERY: Periodic scan to put symbols into monitoring mode
+        # Runs every 10 cycles to discover new trading opportunities without constant API calls
+        if hasattr(self, "_cycle_count"):
+            self._cycle_count += 1
+        else:
+            self._cycle_count = 1
+
+        discovery_interval = self.config.get("trading", {}).get(
+            "discovery_interval_cycles", 10
         )
 
-        # Process symbols in batches to avoid overwhelming the API
-        for i in range(0, len(self.symbols), max_concurrent):
-            batch = self.symbols[i : i + max_concurrent]
+        if self._cycle_count % discovery_interval == 0:
+            self.logger.info(
+                f"🔍 Running discovery scan (cycle {self._cycle_count}) - checking for new monitoring opportunities"
+            )
+
+            # Only check a subset of symbols to keep it lightweight
+            max_discovery_symbols = self.config.get("trading", {}).get(
+                "max_discovery_symbols", 20
+            )
+            discovery_symbols = self.symbols[:max_discovery_symbols]
+
+            # Process discovery symbols to potentially start monitoring
+            for symbol in discovery_symbols:
+                try:
+                    # Quick check without full processing
+                    signal = await self._process_symbol(symbol)
+                    if signal:
+                        # Signal found - will be processed by async monitoring
+                        pass  # Let async monitoring handle it
+                except Exception as e:
+                    self.logger.debug(f"Discovery check failed for {symbol}: {e}")
+
             self.logger.debug(
-                f"Processing batch {i // max_concurrent + 1}: {len(batch)} symbols"
+                f"✅ Discovery scan completed - checked {len(discovery_symbols)} symbols"
             )
-
-            # Process batch in parallel
-            await asyncio.gather(
-                *[process_and_execute(symbol) for symbol in batch],
-                return_exceptions=True,
+        else:
+            self.logger.debug(
+                f"⏭️ Skipping discovery scan (cycle {self._cycle_count}/{discovery_interval}) - using async monitoring only"
             )
-
-            # Small delay between batches to respect API rate limits
-            if i + max_concurrent < len(self.symbols):
-                await asyncio.sleep(0.5)
 
         self.logger.info("✅ Trading cycle completed")
 

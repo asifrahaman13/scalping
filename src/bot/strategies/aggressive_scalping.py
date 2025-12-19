@@ -1708,7 +1708,7 @@ class AggressiveScalpingStrategy:
 
                 # Log monitoring status at each check interval
                 self.logger.info(
-                    f"🔍 [SYNC] [{symbol}] Monitoring check #{int(time_elapsed * 60 / self.reversal_check_interval_seconds) + 1} "
+                    f"🔍 [ASYNC] [{symbol}] Monitoring check #{int(time_elapsed * 60 / self.reversal_check_interval_seconds) + 1} "
                     f"({time_elapsed:.1f}min elapsed, {remaining_minutes:.1f}min remaining): "
                     f"rev_confirmed={reversal_check['is_confirmed']}, rev_conf={reversal_check['confidence']:.2f}, "
                     f"cont_confirmed={continuation_check['is_confirmed']}, cont_conf={continuation_check['confidence']:.2f}"
