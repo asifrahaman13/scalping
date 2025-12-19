@@ -41,9 +41,15 @@ class OrderFlowAnalyzer:
         Detect aggression (big orders) in recent candles.
 
         Since we don't have actual order flow data, we approximate using:
-        - Large volume spikes
+        - Large volume spikes (session-specific thresholds)
         - Strong price movements with volume
         - Volume-price divergence analysis
+
+        Session-specific thresholds:
+        - London: Uses london_filter (default 15) = 1.5x average volume
+        - New York: Uses new_york_filter (default 25) = 2.5x average volume
+        
+        New York session requires larger volume spikes (stricter) than London.
 
         Args:
             df: DataFrame with OHLCV data
@@ -67,7 +73,29 @@ class OrderFlowAnalyzer:
 
         # Calculate volume metrics
         avg_volume = recent_df["volume"].mean()
-        volume_threshold = avg_volume * 2.0  # 2x average volume indicates big orders
+        
+        # Use session-specific filter to determine volume threshold
+        # London filter (15) = more lenient, New York filter (25) = stricter
+        # Convert filter values to volume multipliers (normalized to base of 20 = 2.0x)
+        if session == "london":
+            filter_value = self.london_filter
+        elif session == "new_york":
+            filter_value = self.new_york_filter
+        else:
+            # Default to New York if unknown session
+            filter_value = self.new_york_filter
+        
+        # Calculate multiplier: filter_value / 20 * 2.0
+        # London (15): 15/20 * 2.0 = 1.5x avg_volume (more lenient)
+        # New York (25): 25/20 * 2.0 = 2.5x avg_volume (stricter)
+        volume_multiplier = (filter_value / 20.0) * 2.0
+        volume_threshold = avg_volume * volume_multiplier
+        
+        if self.logger:
+            self.logger.debug(
+                f"[ORDER_FLOW] Session: {session}, Filter: {filter_value}, "
+                f"Volume threshold: {volume_multiplier:.2f}x avg ({volume_threshold:.2f})"
+            )
 
         # Calculate price movement strength
         recent_df["price_change"] = abs(recent_df["close"] - recent_df["open"])

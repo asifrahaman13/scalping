@@ -142,10 +142,10 @@ class AggressiveScalpingStrategy:
         )
 
         # Session times (UTC)
-        self.new_york_open = time(13, 30)  # 9:30 AM EST = 1:30 PM UTC
-        self.new_york_close = time(20, 0)  # 4:00 PM EST = 8:00 PM UTC
-        self.london_open = time(7, 30)  # 8:00 AM GMT = 8:00 AM UTC
-        self.london_close = time(16, 30)  # 4:30 PM GMT = 4:30 PM UTC
+        self.new_york_open = time(12, 00)  # 9:30 AM EST = 1:30 PM UTC
+        self.new_york_close = time(23, 59)  # 4:00 PM EST = 8:00 PM UTC
+        self.london_open = time(0, 0)  # 8:00 AM GMT = 8:00 AM UTC
+        self.london_close = time(11, 59)  # 4:30 PM GMT = 4:30 PM UTC
 
         # Reversal monitoring tracking
         self.monitored_symbols = {}  # symbol -> {'start_time': datetime, 'signal_data': dict, 'direction': str}
