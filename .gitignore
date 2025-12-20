@@ -35,3 +35,4 @@ index.py
 old_backtester.py
 old_config.yaml
 *.txt
+.csv

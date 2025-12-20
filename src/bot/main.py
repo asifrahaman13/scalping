@@ -128,6 +128,12 @@ class TradingBot:
         )
         self.websocket_cache_timeout = self.websocket_config.get("cache_timeout", 30.0)
 
+        # Strategy configuration
+        self.strategy_config = self.config.get("strategy", {}).get(
+            "aggressive_scalping", {}
+        )
+        self.historical_candles = self.strategy_config.get("historical_candles", 500)
+
         # Reversal monitoring task
         self.reversal_monitoring_task = None
 
@@ -137,11 +143,11 @@ class TradingBot:
 
         # Websocket connection details
         self.websocket_endpoint = "wss://stream.coindcx.com"
-        self.websocket_key = "6a0d9ce56a025ecbb8649cdf4030a8805f9e5bb94d617b42"
-        self.websocket_secret = (
-            "7004b1434a58bdda189eb5aca21b410da31335c6479ea94b70779b78183bf9ec"
+        self.websocket_key = os.getenv("COINDCX_WEBSOCKET_KEY")
+        self.websocket_secret = os.getenv("COINDCX_WEBSOCKET_SECRET")
+        self.websocket_secret_bytes = bytes(
+            self.websocket_secret or "", encoding="utf-8"
         )
-        self.websocket_secret_bytes = bytes(self.websocket_secret, encoding="utf-8")
         self.websocket_channel = "coindcx"
         body = {"channel": self.websocket_channel}
         json_body = json.dumps(body, separators=(",", ":"))
@@ -790,11 +796,17 @@ class TradingBot:
         return symbols if symbols else ["BTCUSDT"]  # Default to BTC
 
     async def _get_klines(
-        self, symbol: str, interval: str, limit: int = 500
+        self, symbol: str, interval: str, limit: Optional[int] = None
     ) -> Optional[pd.DataFrame]:
         """Get klines for a symbol."""
+        # Use configured historical_candles if limit not specified
+        if limit is None:
+            limit = self.historical_candles
+
         try:
-            df = await self.api.get_klines(symbol, interval, limit=limit)
+            df = await self.api.get_klines(
+                symbol, interval, limit=limit or self.historical_candles
+            )
             if df is None or df.empty:
                 return None
             return df
@@ -1007,8 +1019,8 @@ class TradingBot:
         """Process a single symbol and generate signals."""
         try:
             # Get klines for both timeframes
-            df_5m = await self._get_klines(symbol, "5m", limit=500)
-            df_1m = await self._get_klines(symbol, "1m", limit=500)
+            df_5m = await self._get_klines(symbol, "5m")
+            df_1m = await self._get_klines(symbol, "1m")
 
             if df_5m is None or df_1m is None:
                 self.logger.debug(f"[{symbol}] Insufficient data")
@@ -1027,9 +1039,7 @@ class TradingBot:
 
             # Fetch profile timeframe data if different from 5m
             if profile_timeframe != "5m":
-                df_profile = await self._get_klines(
-                    symbol, profile_timeframe, limit=500
-                )
+                df_profile = await self._get_klines(symbol, profile_timeframe)
                 if df_profile is None or len(df_profile) < 50:
                     self.logger.debug(
                         f"[{symbol}] Insufficient profile timeframe ({profile_timeframe}) data, using 5m"

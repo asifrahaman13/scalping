@@ -590,14 +590,15 @@ market:
 strategy:
   aggressive_scalping:
     enabled: true
-    min_confidence: 0.8  # Minimum confidence threshold (0-1) - Lowered from 0.65 to get more trades
+    min_confidence: 0.8  # Minimum confidence threshold (0-1) 
     analysis_timeframe: "5m"  # Timeframe for breakout detection
     execution_timeframe: "1m"  # Timeframe for entry timing
     profile_timeframe: "5m"  # Timeframe for volume profile computation (configurable)
-    profile_window: 96  # Volume profile window (candles)
-    profile_bins: 20  # Number of price bins for volume profile
-    london_filter: 15  # Minimum contract size for London session - Lowered from 20 to get more trades
-    new_york_filter: 25  # Minimum contract size for New York session - Lowered from 30 to get more trades
+    profile_window: 240  # Volume profile window (candles)
+    profile_bins: 24  # Number of price bins for volume profile
+    historical_candles: 240  # Number of historical candles to fetch for analysis
+    london_filter: 20  # Minimum contract size for London session - Lowered from 20 to get more trades
+    new_york_filter: 30  # Minimum contract size for New York session - Lowered from 30 to get more trades
     breakout_size_multiplier: 1.4  # Candle size multiplier for breakout detection - Lowered from 1.2 to get more trades
     breakout_volume_multiplier: 1.5  # Volume multiplier for breakout detection - Lowered from 1.2 to get more trades
     out_of_balance_buffer: 0.0015  # Buffer for out-of-balance detection (0.15% instead of 0.2%) - Lowered to get more trades

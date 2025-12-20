@@ -421,7 +421,7 @@ class CoinDCXAPI:
                                 "pair": pair,
                                 "source": "trades_api_fresh",
                             }
-                        except (ValueError, TypeError) as e:
+                        except (ValueError, TypeError):
                             self.logger.warning(
                                 f"Invalid price format in trade data: {latest_price}"
                             )
