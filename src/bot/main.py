@@ -543,6 +543,165 @@ class TradingBot:
             except:
                 pass
 
+    async def _log_confirmed_signal_info(
+        self, signal: Dict, monitoring_data: Dict, account_balance: float
+    ) -> None:
+        """Log confirmed signal information to an Excel file for analysis."""
+        import os
+
+        # Prepare filename components
+        signals_dir = "signals"
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"{signals_dir}/signal_{signal['symbol']}_{timestamp}.xlsx"
+
+        try:
+            # Create signals directory if it doesn't exist
+            os.makedirs(signals_dir, exist_ok=True)
+
+            # Prepare comprehensive signal data
+            signal_data = {
+                "Timestamp": [datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
+                "Symbol": [signal["symbol"]],
+                "Side": [signal["side"].upper()],
+                "Entry_Price": [signal["entry_price"]],
+                "Stop_Loss": [signal["stop_loss"]],
+                "Take_Profit": [signal["take_profit"]],
+                "Account_Balance_INR": [account_balance],
+                "Confidence_Score": [signal["confidence"]],
+                "Strategy": [signal.get("strategy", "aggressive_scalping")],
+                "Signal_Type": [signal.get("signal_type", "reversal")],
+                "Pattern_Type": [signal.get("pattern_type", "N/A")],
+                "Pattern_Reason": [signal.get("pattern_reason", "N/A")],
+                "Monitoring_Duration_Minutes": [
+                    monitoring_data.get("monitoring_duration_minutes", 0)
+                ],
+                "Start_Monitoring_Time": [monitoring_data.get("start_time", "N/A")],
+                "Confirmation_Time": [datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
+            }
+
+            # Volume Profile Data
+            if "market_state" in signal and "profile" in signal["market_state"]:
+                profile = signal["market_state"]["profile"]
+                signal_data.update(
+                    {
+                        "VA_Low": [profile.get("value_area_low", "N/A")],
+                        "VA_High": [profile.get("value_area_high", "N/A")],
+                        "POC": [profile.get("poc", "N/A")],
+                        "LVNs_Count": [len(profile.get("lvns", []))],
+                    }
+                )
+
+            # VWAP and Technical Indicators
+            if "market_state" in signal:
+                market_state = signal["market_state"]
+                signal_data.update(
+                    {
+                        "VWAP_Value": [market_state.get("vwap", "N/A")],
+                        "Current_Price": [market_state.get("current_price", "N/A")],
+                        "Market_Direction": [market_state.get("direction", "N/A")],
+                        "Market_Confidence": [market_state.get("confidence", "N/A")],
+                    }
+                )
+
+            # Risk Parameters
+            risk_config = self.config.get("risk_management", {})
+            signal_data.update(
+                {
+                    "SL_Required_Percent": [
+                        risk_config.get("sl_required_percent", 0.01)
+                    ],
+                    "TP_Required_Percent": [
+                        risk_config.get("tp_required_percent", 0.006)
+                    ],
+                    "SL_Max_Percent": [risk_config.get("sl_max_percent", 0.025)],
+                    "TP_Max_Percent": [risk_config.get("tp_max_percent", 0.05)],
+                    "Risk_Reward_Ratio": [risk_config.get("risk_reward_ratio", 0.5)],
+                }
+            )
+
+            # Calculate actual percentages
+            entry_price = signal["entry_price"]
+            stop_loss = signal["stop_loss"]
+            take_profit = signal["take_profit"]
+
+            if signal["side"].lower() == "long":
+                sl_pct = abs((entry_price - stop_loss) / entry_price) * 100
+                tp_pct = abs((take_profit - entry_price) / entry_price) * 100
+            else:  # short
+                sl_pct = abs((stop_loss - entry_price) / entry_price) * 100
+                tp_pct = abs((entry_price - take_profit) / entry_price) * 100
+
+            signal_data.update(
+                {
+                    "Actual_SL_Percent": [sl_pct],
+                    "Actual_TP_Percent": [tp_pct],
+                    "Risk_Reward_Ratio_Calculated": [
+                        tp_pct / sl_pct if sl_pct > 0 else 0
+                    ],
+                }
+            )
+
+            # Create DataFrame and save to Excel
+            df = pd.DataFrame(signal_data)
+
+            try:
+                # Try with openpyxl for formatting
+                with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+                    df.to_excel(writer, sheet_name="Signal_Details", index=False)
+
+                    # Auto-adjust column widths
+                    worksheet = writer.sheets["Signal_Details"]
+                    for column in worksheet.columns:
+                        max_length = 0
+                        column_letter = column[0].column_letter
+                        for cell in column:
+                            try:
+                                if len(str(cell.value)) > max_length:
+                                    max_length = len(str(cell.value))
+                            except:
+                                pass
+                        adjusted_width = min(max_length + 2, 50)  # Cap at 50 chars
+                        worksheet.column_dimensions[
+                            column_letter
+                        ].width = adjusted_width
+
+                self.logger.info(f"📊 Confirmed signal log saved to Excel: {filename}")
+
+            except ImportError:
+                # openpyxl not available, use basic pandas to_excel
+                df.to_excel(filename, sheet_name="Signal_Details", index=False)
+                self.logger.warning(
+                    "📊 Signal Excel saved without formatting (openpyxl not available)"
+                )
+
+        except Exception as e:
+            self.logger.error(f"❌ Error logging confirmed signal info to Excel: {e}")
+            # Fallback to simple text logging if Excel fails
+            try:
+                txt_filename = filename.replace(".xlsx", ".txt")
+                with open(txt_filename, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"SIGNAL LOG - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    )
+                    f.write(f"Symbol: {signal['symbol']}\n")
+                    f.write(f"Side: {signal['side'].upper()}\n")
+                    f.write(f"Entry Price: {signal['entry_price']:.4f}\n")
+                    f.write(f"Stop Loss: {signal['stop_loss']:.4f}\n")
+                    f.write(f"Take Profit: {signal['take_profit']:.4f}\n")
+                    f.write(f"Confidence: {signal['confidence']:.2f}\n")
+                    f.write(f"Strategy: {signal.get('strategy', 'N/A')}\n")
+                    f.write(f"Pattern Type: {signal.get('pattern_type', 'N/A')}\n")
+                    f.write(f"Pattern Reason: {signal.get('pattern_reason', 'N/A')}\n")
+                    f.write(
+                        f"Monitoring Duration: {monitoring_data.get('monitoring_duration_minutes', 0)} minutes\n"
+                    )
+                    f.write(f"Error creating Excel: {e}\n")
+                self.logger.info(
+                    f"📝 Fallback signal text log saved to: {txt_filename}"
+                )
+            except:
+                pass
+
     async def _fetch_1m_data_for_symbol(self, symbol: str) -> Optional[pd.DataFrame]:
         """
         Fetch 1-minute candle data for a specific symbol.
@@ -1023,16 +1182,22 @@ class TradingBot:
                     f"@ {signal['entry_price']:.4f} (confidence: {signal['confidence']:.2f})"
                 )
 
+                # Get account balance for signal logging
+                balance = await self._get_account_balance()
+                self.logger.info(f"💰 Account balance for signal: {balance:.2f}")
+
+                # Log confirmed signal details to Excel for analysis
+                monitoring_data = self.strategy.monitored_symbols.get(
+                    signal["symbol"], {}
+                )
+                await self._log_confirmed_signal_info(signal, monitoring_data, balance)
+
                 # Extract signal details
                 symbol = signal["symbol"]
                 side = signal["side"]
                 entry_price = signal["entry_price"]
                 stop_loss = signal["stop_loss"]
                 take_profit = signal["take_profit"]
-
-                # Get account balance
-                balance = await self._get_account_balance()
-                self.logger.info(f"💰 Account balance for trade: {balance:.2f}")
 
                 # Log detailed trade information to file
                 await self._log_detailed_trade_info(signal, balance)

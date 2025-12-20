@@ -19,9 +19,6 @@ risk_management:
   sl_max_percent: 0.035  # Maximum stop loss (1.5%)
   tp_min_percent: 0.0035  # Minimum take profit (0.5%) - ALIGNED with tp_required_percent
   tp_max_percent: 0.035  # Maximum take profit (3%)
-  # Minimum acceptable SL/TP distances (validation only, not forced clamping)
-  sl_required_percent: 0.005  # 1.0% - Minimum SL distance from entry price
-  tp_required_percent: 0.005  # 0.6% - Minimum TP distance from entry price
 
 
 
@@ -608,7 +605,7 @@ strategy:
 
     # Strategy type settings
     enable_reversal_strategy: true  # Enable/disable reversal-based trading entirely
-    enable_continuation_strategy: true  # Enable/disable continuation-based trading entirely
+    enable_continuation_strategy: false  # Enable/disable continuation-based trading entirely
 
     # Reversal confirmation settings - wait for candles to confirm reversal before entering
     reversal_confirmation:

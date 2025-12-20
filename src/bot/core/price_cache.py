@@ -4,6 +4,7 @@ Reduces network usage by replacing REST API calls with cached websocket data.
 """
 
 import time
+from datetime import datetime
 from typing import Dict, Optional, Tuple
 from threading import Lock
 import logging
@@ -36,7 +37,7 @@ class PriceCache:
 
     def update_price(self, symbol: str, price: float) -> None:
         """
-        Update price for a symbol.
+        Update price for a symbol and persist to CSV.
 
         Args:
             symbol: Trading symbol (e.g., "BTCUSDT")
@@ -48,6 +49,63 @@ class PriceCache:
 
             if self.logger.isEnabledFor(logging.DEBUG):
                 self.logger.debug(f"Updated price for {symbol}: {price:.6f}")
+
+            # Persist price updates to CSV
+            self._persist_price_to_csv(symbol, price, timestamp)
+
+    def _persist_price_to_csv(
+        self, symbol: str, price: float, timestamp: float
+    ) -> None:
+        """
+        Persist price update to CSV file with efficient updates.
+
+        Args:
+            symbol: Trading symbol
+            price: Current price
+            timestamp: Unix timestamp
+        """
+        try:
+            import os
+
+            csv_file = "price_updates.csv"
+
+            # Read existing CSV data into memory
+            existing_data = {}
+            if os.path.exists(csv_file):
+                try:
+                    with open(csv_file, "r", newline="", encoding="utf-8") as f:
+                        lines = f.readlines()
+                        for line in lines[1:]:  # Skip header
+                            if line.strip():
+                                parts = line.strip().split(",")
+                                if len(parts) >= 3:
+                                    existing_symbol = parts[1]
+                                    existing_data[existing_symbol] = line.strip()
+                except Exception as e:
+                    self.logger.warning(f"Error reading existing CSV: {e}")
+
+            # Update or add the symbol's data
+            formatted_time = datetime.fromtimestamp(timestamp).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+            new_line = f"{formatted_time},{symbol},{price:.6f}"
+
+            existing_data[symbol] = new_line
+
+            # Write all data back to CSV
+            with open(csv_file, "w", newline="", encoding="utf-8") as f:
+                # Write header
+                f.write("time,symbol,price\n")
+
+                # Write all symbol data (sorted for consistency)
+                for sym in sorted(existing_data.keys()):
+                    f.write(existing_data[sym] + "\n")
+
+            if self.logger.isEnabledFor(logging.DEBUG):
+                self.logger.debug(f"Persisted price update for {symbol} to CSV")
+
+        except Exception as e:
+            self.logger.error(f"Error persisting price to CSV for {symbol}: {e}")
 
     def get_price(self, symbol: str) -> Optional[float]:
         """
