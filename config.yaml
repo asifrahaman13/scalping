@@ -4,7 +4,7 @@ trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
   max_open_positions: 10  # Maximum concurrent positions
-  cycle_interval: 30  # Seconds between trading cycles
+  cycle_interval: 5  # Seconds between trading cycles
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
   max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
@@ -597,6 +597,8 @@ strategy:
     profile_window: 240  # Volume profile window (candles)
     profile_bins: 24  # Number of price bins for volume profile
     historical_candles: 240  # Number of historical candles to fetch for analysis
+    incremental_candles: 5  # Number of latest candles to fetch in subsequent cycles
+    max_concurrent_fetches: 10  # Maximum concurrent API calls per symbol (to avoid rate limits)
     london_filter: 20  # Minimum contract size for London session - Lowered from 20 to get more trades
     new_york_filter: 30  # Minimum contract size for New York session - Lowered from 30 to get more trades
     breakout_size_multiplier: 1.4  # Candle size multiplier for breakout detection - Lowered from 1.2 to get more trades

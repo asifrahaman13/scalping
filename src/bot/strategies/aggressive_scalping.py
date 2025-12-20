@@ -1716,6 +1716,25 @@ class AggressiveScalpingStrategy:
         market_state = self.analyze_market_state(df_5m, df_1m, df_profile)
 
         if not market_state["is_imbalanced"]:
+            # Use profile dataframe if available, otherwise use 5m data
+            price_df = df_profile if df_profile is not None else df_5m
+            current_price = price_df.iloc[-1]["close"]
+            profile = market_state.get("profile")
+            val_low = (
+                profile.get("value_area_low", current_price)
+                if profile
+                else current_price
+            )
+            val_high = (
+                profile.get("value_area_high", current_price)
+                if profile
+                else current_price
+            )
+            self.logger.info(
+                f"[{symbol}] ❌ Market BALANCED (price {current_price:.4f} within VA [{val_low:.4f}, {val_high:.4f}])"
+            )
+
+        if not market_state["is_imbalanced"]:
             current_price = df_5m.iloc[-1]["close"]
             profile = market_state.get("profile")
             val_low = (
@@ -1736,8 +1755,12 @@ class AggressiveScalpingStrategy:
 
         direction = market_state["direction"]
         if not direction:
-            self.logger.debug(f"[{symbol}] ❌ No clear direction detected")
+            self.logger.info(f"[{symbol}] ❌ No clear direction detected")
             return None
+
+        self.logger.info(
+            f"[{symbol}] ✅ Market IMBALANCED - Direction: {direction.upper()}"
+        )
 
         # Step 1.5: Handle reversal confirmation
         if self.reversal_confirmation_enabled:

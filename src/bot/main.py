@@ -1018,6 +1018,7 @@ class TradingBot:
     async def _process_symbol(self, symbol: str) -> Optional[Dict]:
         """Process a single symbol and generate signals."""
         try:
+            # self.logger.debug(f"[{symbol}] 🔍 Starting analysis...")  # Too verbose for 536 symbols
             # Get klines for both timeframes
             df_5m = await self._get_klines(symbol, "5m")
             df_1m = await self._get_klines(symbol, "1m")
@@ -1170,7 +1171,9 @@ class TradingBot:
 
     async def run_cycle(self) -> None:
         """Run one trading cycle."""
-        self.logger.info("🔄 Starting trading cycle...")
+        self.logger.info(
+            f"🔄 Starting trading cycle for {len(self.symbols)} symbols..."
+        )
 
         # Load positions from API
         await self.order_manager._load_state()
@@ -1345,23 +1348,48 @@ class TradingBot:
                 self.logger.error(f"Error in cycle for {symbol}: {e}")
 
         # Process symbols in batches to avoid overwhelming the API
+        total_symbols = len(self.symbols)
+        total_batches = (total_symbols + max_concurrent - 1) // max_concurrent
+
         for i in range(0, len(self.symbols), max_concurrent):
             batch = self.symbols[i : i + max_concurrent]
-            self.logger.debug(
-                f"Processing batch {i // max_concurrent + 1}: {len(batch)} symbols"
+            batch_num = i // max_concurrent + 1
+            self.logger.info(
+                f"🔄 Processing batch {batch_num}/{total_batches}: {len(batch)} symbols "
+                f"({i + 1}-{min(i + max_concurrent, total_symbols)} of {total_symbols})"
             )
 
+            # Time the batch processing
+            import time
+
+            batch_start_time = time.time()
+
             # Process batch in parallel
-            await asyncio.gather(
+            results = await asyncio.gather(
                 *[process_and_execute(symbol) for symbol in batch],
                 return_exceptions=True,
+            )
+
+            batch_duration = time.time() - batch_start_time
+
+            # Count successful signals in this batch
+            signals_in_batch = sum(
+                1
+                for result in results
+                if result is not None and not isinstance(result, Exception)
+            )
+            self.logger.info(
+                f"✅ Batch {batch_num}/{total_batches} completed in {batch_duration:.1f}s: "
+                f"{signals_in_batch} signals from {len(batch)} symbols ({signals_in_batch / len(batch) * 100:.1f}% success rate)"
             )
 
             # Small delay between batches to respect API rate limits
             if i + max_concurrent < len(self.symbols):
                 await asyncio.sleep(0.5)
 
-        self.logger.info("✅ Trading cycle completed")
+        self.logger.info(
+            f"✅ Trading cycle completed - processed {total_symbols} symbols in {total_batches} batches"
+        )
 
     async def run(self) -> None:
         """Main bot loop."""
