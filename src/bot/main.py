@@ -5,6 +5,7 @@ Main bot orchestrator for aggressive 5-minute scalping strategy.
 import asyncio
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 import yaml
@@ -124,6 +125,212 @@ class TradingBot:
 
         # Store initial balance (will be fetched in run())
         self.initial_balance = None
+
+    async def _log_detailed_trade_info(
+        self, signal: Dict, account_balance: float
+    ) -> None:
+        """Log detailed trade information to an Excel file for analysis."""
+        import os
+
+        # Prepare filename components before try block to avoid unbound variable
+        trades_dir = "trades"
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"{trades_dir}/trade_{signal['symbol']}_{timestamp}.xlsx"
+
+        try:
+            # Create trades directory if it doesn't exist
+            os.makedirs(trades_dir, exist_ok=True)
+
+            # Prepare data for Excel
+            trade_data = {
+                "Timestamp": [datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
+                "Symbol": [signal["symbol"]],
+                "Side": [signal["side"].upper()],
+                "Entry_Price": [signal["entry_price"]],
+                "Stop_Loss": [signal["stop_loss"]],
+                "Take_Profit": [signal["take_profit"]],
+                "Account_Balance_INR": [account_balance],
+                "Confidence_Score": [signal["confidence"]],
+                "Pattern_Confidence": [signal.get("pattern_confidence", "N/A")],
+                "Pattern_Type": [signal.get("pattern_type", "N/A")],
+                "Pattern_Reason": [signal.get("pattern_reason", "N/A")],
+                "Monitoring_Duration_Minutes": [
+                    signal.get("monitoring_duration_minutes", 0)
+                ],
+            }
+
+            # Market State Analysis
+            if "market_state" in signal:
+                market_state = signal["market_state"]
+                trade_data.update(
+                    {
+                        "Market_Direction": [market_state.get("direction", "N/A")],
+                        "Market_Confidence": [market_state.get("confidence", "N/A")],
+                    }
+                )
+
+                if "profile" in market_state:
+                    profile = market_state["profile"]
+                    trade_data.update(
+                        {
+                            "VA_Low": [profile.get("val_low", "N/A")],
+                            "VA_High": [profile.get("val_high", "N/A")],
+                            "POC": [profile.get("poc", "N/A")],
+                            "Out_of_Balance": [profile.get("is_out_of_balance", "N/A")],
+                        }
+                    )
+
+            # Location Analysis
+            if "location" in signal:
+                location = signal["location"]
+                trade_data.update(
+                    {
+                        "Location_Entry_Price": [location.get("entry_price", "N/A")],
+                        "Location_SL": [location.get("stop_loss", "N/A")],
+                        "Location_TP": [location.get("take_profit", "N/A")],
+                        "RR_Ratio": [location.get("rr_ratio", "N/A")],
+                        "ATR_Value": [location.get("atr_value", "N/A")],
+                        "Support_Level": [location.get("support_level", "N/A")],
+                        "Resistance_Level": [location.get("resistance_level", "N/A")],
+                    }
+                )
+
+            # Session Information
+            trade_data.update(
+                {
+                    "Trading_Session": [signal.get("session", "N/A")],
+                    "Valid_Session": [signal.get("is_valid_session", "N/A")],
+                }
+            )
+
+            # Candle Confirmation Analysis
+            if signal.get("pattern_reason"):
+                reason = signal["pattern_reason"]
+                consecutive_candles = 0
+                strong_candles = 0
+
+                # Parse the reason to extract numbers
+                import re
+
+                numbers = re.findall(r"\d+", reason)
+                if len(numbers) >= 1:
+                    consecutive_candles = int(numbers[0])
+                if len(numbers) >= 2:
+                    strong_candles = int(numbers[1])
+
+                trade_data.update(
+                    {
+                        "Consecutive_Candles": [consecutive_candles],
+                        "Strong_Candles": [strong_candles],
+                        "Confirmation_Type": [
+                            "Both"
+                            if ("consecutive" in reason and "strong" in reason)
+                            else "Consecutive"
+                            if "consecutive" in reason
+                            else "Strong"
+                            if "strong" in reason
+                            else "Unknown"
+                        ],
+                    }
+                )
+
+            # Risk Management Calculations
+            risk_amount = abs(signal["entry_price"] - signal["stop_loss"])
+            potential_profit = abs(signal["take_profit"] - signal["entry_price"])
+            rr_ratio = potential_profit / risk_amount if risk_amount > 0 else 0
+
+            trade_data.update(
+                {
+                    "Risk_Amount": [risk_amount],
+                    "Potential_Profit": [potential_profit],
+                    "Calculated_RR_Ratio": [rr_ratio],
+                }
+            )
+
+            # Strategy Settings
+            trade_data.update(
+                {
+                    "Strategy": [signal.get("strategy", "aggressive_scalping")],
+                    "Timeframe_Analysis": [signal.get("timeframe_analysis", "5m")],
+                    "Timeframe_Execution": [signal.get("timeframe_execution", "1m")],
+                    "Min_Confidence_Threshold": [
+                        self.config.get("strategy", {})
+                        .get("aggressive_scalping", {})
+                        .get("min_confidence", 0.8)
+                    ],
+                }
+            )
+
+            # Create DataFrame and save to Excel
+            df = pd.DataFrame(trade_data)
+
+            # Try to use ExcelWriter with openpyxl, fallback to basic Excel writing
+            try:
+                with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+                    df.to_excel(writer, sheet_name="Trade_Details", index=False)
+
+                    # Get workbook and worksheet for formatting
+                    workbook = writer.book
+                    worksheet = writer.sheets["Trade_Details"]
+
+                    # Auto-adjust column widths
+                    for column in worksheet.columns:
+                        max_length = 0
+                        column_letter = column[0].column_letter
+
+                        for cell in column:
+                            try:
+                                if len(str(cell.value)) > max_length:
+                                    max_length = len(str(cell.value))
+                            except:
+                                pass
+
+                        adjusted_width = min(max_length + 2, 50)  # Max width of 50
+                        worksheet.column_dimensions[
+                            column_letter
+                        ].width = adjusted_width
+
+                    # Add some basic formatting (if openpyxl available)
+                    try:
+                        from openpyxl.styles import Font, PatternFill
+
+                        header_font = Font(bold=True, color="FFFFFF")
+                        header_fill = PatternFill(
+                            start_color="366092", end_color="366092", fill_type="solid"
+                        )
+
+                        for cell in worksheet[1]:
+                            cell.font = header_font
+                            cell.fill = header_fill
+                    except ImportError:
+                        # openpyxl not available, skip formatting
+                        pass
+
+            except ImportError:
+                # openpyxl not available, use basic pandas to_excel
+                df.to_excel(filename, sheet_name="Trade_Details", index=False)
+                self.logger.warning(
+                    "📊 Excel saved without formatting (openpyxl not available)"
+                )
+
+            self.logger.info(f"📊 Detailed trade log saved to Excel: {filename}")
+
+        except Exception as e:
+            self.logger.error(f"❌ Error logging detailed trade info to Excel: {e}")
+            # Fallback to simple text logging if Excel fails
+            try:
+                txt_filename = filename.replace(".xlsx", ".txt")
+                with open(txt_filename, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"TRADE LOG - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    )
+                    f.write(f"Symbol: {signal['symbol']}\n")
+                    f.write(f"Side: {signal['side'].upper()}\n")
+                    f.write(f"Entry: {signal['entry_price']:.6f}\n")
+                    f.write(f"Error creating Excel: {e}\n")
+                self.logger.info(f"📝 Fallback text log saved to: {txt_filename}")
+            except:
+                pass
 
     async def _fetch_1m_data_for_symbol(self, symbol: str) -> Optional[pd.DataFrame]:
         """
@@ -615,6 +822,9 @@ class TradingBot:
                 # Get account balance
                 balance = await self._get_account_balance()
                 self.logger.info(f"💰 Account balance for trade: {balance:.2f}")
+
+                # Log detailed trade information to file
+                await self._log_detailed_trade_info(signal, balance)
 
                 # Log trade details
                 self.logger.info(
