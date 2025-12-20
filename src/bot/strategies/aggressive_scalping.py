@@ -63,7 +63,9 @@ class AggressiveScalpingStrategy:
         reversal_config = strategy_config.get("reversal_confirmation", {})
         self.reversal_confirmation_enabled = reversal_config.get("enabled", True)
         self.reversal_lookback_candles = reversal_config.get("lookback_candles", 3)
-        self.reversal_min_ratio = reversal_config.get("min_reversal_ratio", 0.6)
+        self.reversal_min_consecutive_candles = reversal_config.get(
+            "min_consecutive_candles", 2
+        )
         self.reversal_min_candle_body_percent = reversal_config.get(
             "min_candle_body_percent", 0.1
         )
@@ -77,10 +79,10 @@ class AggressiveScalpingStrategy:
             "require_strong_candles", True
         )
         self.strong_candle_multiplier = reversal_config.get(
-            "strong_candle_multiplier", 1.2
+            "strong_candle_multiplier", 3.0
         )
         self.strong_volume_multiplier = reversal_config.get(
-            "strong_volume_multiplier", 1.1
+            "strong_volume_multiplier", 3.0
         )
         self.min_strong_candles_count = reversal_config.get(
             "min_strong_candles_count", 1
@@ -105,8 +107,8 @@ class AggressiveScalpingStrategy:
         self.continuation_lookback_candles = continuation_config.get(
             "lookback_candles", 3
         )
-        self.continuation_min_ratio = continuation_config.get(
-            "min_continuation_ratio", 0.6
+        self.continuation_min_consecutive_candles = continuation_config.get(
+            "min_consecutive_candles", 2
         )
         self.continuation_min_candle_body_percent = continuation_config.get(
             "min_candle_body_percent", 0.1
@@ -123,10 +125,10 @@ class AggressiveScalpingStrategy:
             "require_strong_candles", True
         )
         self.continuation_strong_candle_multiplier = continuation_config.get(
-            "strong_candle_multiplier", 1.2
+            "strong_candle_multiplier", 3.0
         )
         self.continuation_strong_volume_multiplier = continuation_config.get(
-            "strong_volume_multiplier", 1.1
+            "strong_volume_multiplier", 3.0
         )
         self.continuation_min_strong_candles_count = continuation_config.get(
             "min_strong_candles_count", 1
@@ -669,125 +671,78 @@ class AggressiveScalpingStrategy:
         reason = "no_reversal_detected"
 
         if direction == "short":
-            # For SHORT: Look for recent candles turning red (bearish reversal)
+            # SIMPLE RULE: Count consecutive red candles at the end
             recent_candles = analysis_candles.tail(lookback_candles)
-            recent_red_candles = recent_candles["is_red"].sum()
 
-            # Require majority of recent candles to be red
-            red_ratio = recent_red_candles / lookback_candles
+            # Count consecutive red candles from the end
+            consecutive_red = 0
+            for i in range(len(recent_candles) - 1, -1, -1):
+                if recent_candles.iloc[i]["is_red"]:
+                    consecutive_red += 1
+                else:
+                    break
 
-            if red_ratio >= self.reversal_min_ratio:  # Basic reversal criteria met
-                # Check for strong candles if enabled
-                strong_candle_condition = False
-                red_strong_candles = 0
+            # Check consecutive red candles OR strong red candles (OR logic)
+            min_consecutive = self.reversal_min_consecutive_candles
 
-                if self.require_strong_candles:
-                    red_strong_candles = recent_candles[
-                        recent_candles["is_red"] & recent_candles["is_strong"]
-                    ].shape[0]
+            # Count strong red candles
+            strong_red_candles = recent_candles[
+                recent_candles["is_red"] & recent_candles["is_strong"]
+            ].shape[0]
 
-                    # Condition 1: At least minimum number of strong candles
-                    if red_strong_candles >= self.min_strong_candles_count:
-                        strong_candle_condition = True
+            # Confirm if either condition is met (OR logic)
+            consecutive_condition = consecutive_red >= min_consecutive
+            strong_condition = strong_red_candles >= 1  # At least 1 strong red candle
 
-                # Condition 2: Basic reversal pattern (always available when ratio is met)
-                basic_reversal_condition = True  # We already passed the red_ratio check
-
-                # Confirm if either condition is met (OR logic)
-                if strong_candle_condition or basic_reversal_condition:
-                    is_confirmed = True
-
-                    if strong_candle_condition:
-                        # Strong candle confirmation - higher confidence
-                        confidence = min(
-                            red_ratio * 1.2, 1.0
-                        )  # Boost confidence for strong candles
-                        reason = f"strong_bearish_reversal_{red_strong_candles}/{recent_red_candles}_strong_red_candles"
-                    else:
-                        # Basic reversal confirmation
-                        confidence = min(red_ratio, 1.0)
-                        reason = f"bearish_reversal_confirmed_{recent_red_candles}/{lookback_candles}_red_candles"
-
-                # Extra confirmation: Check if price is moving down (only if confirmed)
-                if is_confirmed:
-                    recent_prices = recent_candles["close"].values
-                    if len(recent_prices) >= 2:
-                        price_trend = recent_prices[-1] - recent_prices[0]
-                        if price_trend < 0:  # Price is declining
-                            confidence = min(
-                                confidence + self.reversal_price_trend_bonus, 1.0
-                            )
-                        elif (
-                            price_trend > avg_candle_size * 0.5
-                        ):  # Price still rising significantly
-                            confidence *= (
-                                1 - self.reversal_price_trend_penalty
-                            )  # Reduce confidence
+            if consecutive_condition or strong_condition:
+                is_confirmed = True
+                confidence = 1.0  # Binary: confirmed = 1.0, not confirmed = 0.0
+                if consecutive_condition and strong_condition:
+                    reason = f"consecutive_{consecutive_red}_and_strong_{strong_red_candles}_red_candles_for_short"
+                elif consecutive_condition:
+                    reason = f"consecutive_red_candles_{consecutive_red}_for_short"
+                else:  # strong_condition
+                    reason = f"strong_red_candles_{strong_red_candles}_for_short"
             else:
-                reason = f"insufficient_bearish_candles_{recent_red_candles}/{lookback_candles}_red"
+                reason = f"insufficient_red_candles_consecutive_{consecutive_red}_need_{min_consecutive}_or_strong_{strong_red_candles}_need_1"
 
         elif direction == "long":
-            # For LONG: Look for recent candles turning green (bullish reversal)
+            # SIMPLE RULE: Count consecutive green candles at the end
             recent_candles = analysis_candles.tail(lookback_candles)
-            recent_green_candles = recent_candles["is_green"].sum()
 
-            # Require majority of recent candles to be green
-            green_ratio = recent_green_candles / lookback_candles
+            # Count consecutive green candles from the end
+            consecutive_green = 0
+            for i in range(len(recent_candles) - 1, -1, -1):
+                if recent_candles.iloc[i]["is_green"]:
+                    consecutive_green += 1
+                else:
+                    break
 
-            if green_ratio >= self.reversal_min_ratio:  # Basic reversal criteria met
-                # Check for strong candles if enabled
-                strong_candle_condition = False
-                green_strong_candles = 0
+            # Check consecutive green candles OR strong green candles (OR logic)
+            min_consecutive = self.reversal_min_consecutive_candles
 
-                if self.require_strong_candles:
-                    green_strong_candles = recent_candles[
-                        recent_candles["is_green"] & recent_candles["is_strong"]
-                    ].shape[0]
+            # Count strong green candles
+            strong_green_candles = recent_candles[
+                recent_candles["is_green"] & recent_candles["is_strong"]
+            ].shape[0]
 
-                    # Condition 1: At least minimum number of strong candles
-                    if green_strong_candles >= self.min_strong_candles_count:
-                        strong_candle_condition = True
+            # Confirm if either condition is met (OR logic)
+            consecutive_condition = consecutive_green >= min_consecutive
+            strong_condition = (
+                strong_green_candles >= 1
+            )  # At least 1 strong green candle
 
-                # Condition 2: Basic reversal pattern (always available when ratio is met)
-                basic_reversal_condition = (
-                    True  # We already passed the green_ratio check
-                )
-
-                # Confirm if either condition is met (OR logic)
-                if strong_candle_condition or basic_reversal_condition:
-                    is_confirmed = True
-
-                    if strong_candle_condition:
-                        # Strong candle confirmation - higher confidence
-                        confidence = min(
-                            green_ratio * 1.2, 1.0
-                        )  # Boost confidence for strong candles
-                        reason = (
-                            f"strong_bullish_reversal_{green_strong_candles}/"
-                            f"{recent_green_candles}_strong_green_candles"
-                        )
-                    else:
-                        # Basic reversal confirmation
-                        confidence = min(green_ratio, 1.0)
-                        reason = f"bullish_reversal_confirmed_{recent_green_candles}/{lookback_candles}_green_candles"
-
-                # Extra confirmation: Check if price is moving up (only if confirmed)
-                if is_confirmed:
-                    recent_prices = recent_candles["close"].values
-                    if len(recent_prices) >= 2:
-                        price_trend = recent_prices[-1] - recent_prices[0]
-                        if price_trend > 0:  # Price is rising
-                            confidence = min(
-                                confidence + self.reversal_price_trend_bonus, 1.0
-                            )
-                        elif (
-                            price_trend < -avg_candle_size * 0.5
-                        ):  # Price still falling significantly
-                            confidence *= (
-                                1 - self.reversal_price_trend_penalty
-                            )  # Reduce confidence
+            if consecutive_condition or strong_condition:
+                is_confirmed = True
+                confidence = 1.0  # Binary: confirmed = 1.0, not confirmed = 0.0
+                if consecutive_condition and strong_condition:
+                    reason = f"consecutive_{consecutive_green}_and_strong_{strong_green_candles}_green_candles_for_long"
+                elif consecutive_condition:
+                    reason = f"consecutive_green_candles_{consecutive_green}_for_long"
+                else:  # strong_condition
+                    reason = f"strong_green_candles_{strong_green_candles}_for_long"
             else:
-                reason = f"insufficient_bullish_candles_{recent_green_candles}/{lookback_candles}_green"
+                reason = f"insufficient_green_candles_consecutive_{consecutive_green}_need_{min_consecutive}_or_strong_{strong_green_candles}_need_1"
 
         symbol_prefix = f"[{symbol}] " if symbol else ""
         self.logger.info(
@@ -879,131 +834,78 @@ class AggressiveScalpingStrategy:
         reason = "no_continuation_detected"
 
         if direction == "short":
-            # For SHORT: Look for recent candles continuing bearish trend (red candles)
+            # SIMPLE RULE: Count consecutive red candles at the end
             recent_candles = analysis_candles.tail(lookback_candles)
-            recent_red_candles = recent_candles["is_red"].sum()
 
-            # Require majority of recent candles to be red
-            red_ratio = recent_red_candles / lookback_candles
+            # Count consecutive red candles from the end
+            consecutive_red = 0
+            for i in range(len(recent_candles) - 1, -1, -1):
+                if recent_candles.iloc[i]["is_red"]:
+                    consecutive_red += 1
+                else:
+                    break
 
-            if (
-                red_ratio >= self.continuation_min_ratio
-            ):  # Basic continuation criteria met
-                # Check for strong candles if enabled
-                strong_candle_condition = False
-                red_strong_candles = 0
+            # Check consecutive red candles OR strong red candles (OR logic)
+            min_consecutive = self.continuation_min_consecutive_candles
 
-                if self.continuation_require_strong_candles:
-                    red_strong_candles = recent_candles[
-                        recent_candles["is_red"] & recent_candles["is_strong"]
-                    ].shape[0]
+            # Count strong red candles
+            strong_red_candles = recent_candles[
+                recent_candles["is_red"] & recent_candles["is_strong"]
+            ].shape[0]
 
-                    # Condition 1: At least minimum number of strong candles
-                    if red_strong_candles >= self.continuation_min_strong_candles_count:
-                        strong_candle_condition = True
+            # Confirm if either condition is met (OR logic)
+            consecutive_condition = consecutive_red >= min_consecutive
+            strong_condition = strong_red_candles >= 1  # At least 1 strong red candle
 
-                # Condition 2: Basic continuation pattern (always available when ratio is met)
-                basic_continuation_condition = (
-                    True  # We already passed the red_ratio check
-                )
-
-                # Confirm if either condition is met (OR logic)
-                if strong_candle_condition or basic_continuation_condition:
-                    is_confirmed = True
-
-                    if strong_candle_condition:
-                        # Strong candle continuation - higher confidence
-                        confidence = min(
-                            red_ratio * 1.2, 1.0
-                        )  # Boost confidence for strong candles
-                        reason = f"strong_bearish_continuation_{red_strong_candles}/{recent_red_candles}_strong_red_candles"
-                    else:
-                        # Basic continuation confirmation
-                        confidence = min(red_ratio, 1.0)
-                        reason = f"bearish_continuation_confirmed_{recent_red_candles}/{lookback_candles}_red_candles"
-
-                # Extra confirmation: Check if price is moving down (only if confirmed)
-                if is_confirmed:
-                    recent_prices = recent_candles["close"].values
-                    if len(recent_prices) >= 2:
-                        price_trend = recent_prices[-1] - recent_prices[0]
-                        if price_trend < 0:  # Price is declining
-                            confidence = min(
-                                confidence + self.continuation_price_trend_bonus, 1.0
-                            )
-                        elif (
-                            price_trend > avg_candle_size * 0.5
-                        ):  # Price still rising significantly
-                            confidence *= (
-                                1 - self.continuation_price_trend_penalty
-                            )  # Reduce confidence
+            if consecutive_condition or strong_condition:
+                is_confirmed = True
+                confidence = 1.0  # Binary: confirmed = 1.0, not confirmed = 0.0
+                if consecutive_condition and strong_condition:
+                    reason = f"consecutive_{consecutive_red}_and_strong_{strong_red_candles}_red_candles_for_short_continuation"
+                elif consecutive_condition:
+                    reason = f"consecutive_red_candles_{consecutive_red}_for_short_continuation"
+                else:  # strong_condition
+                    reason = f"strong_red_candles_{strong_red_candles}_for_short_continuation"
             else:
-                reason = f"insufficient_bearish_continuation_{recent_red_candles}/{lookback_candles}_red"
+                reason = f"insufficient_red_candles_consecutive_{consecutive_red}_need_{min_consecutive}_or_strong_{strong_red_candles}_need_1_for_continuation"
 
         elif direction == "long":
-            # For LONG: Look for recent candles continuing bullish trend (green candles)
+            # SIMPLE RULE: Count consecutive green candles at the end
             recent_candles = analysis_candles.tail(lookback_candles)
-            recent_green_candles = recent_candles["is_green"].sum()
 
-            # Require majority of recent candles to be green
-            green_ratio = recent_green_candles / lookback_candles
+            # Count consecutive green candles from the end
+            consecutive_green = 0
+            for i in range(len(recent_candles) - 1, -1, -1):
+                if recent_candles.iloc[i]["is_green"]:
+                    consecutive_green += 1
+                else:
+                    break
 
-            if (
-                green_ratio >= self.continuation_min_ratio
-            ):  # Basic continuation criteria met
-                # Check for strong candles if enabled
-                strong_candle_condition = False
-                green_strong_candles = 0
+            # Check consecutive green candles OR strong green candles (OR logic)
+            min_consecutive = self.continuation_min_consecutive_candles
 
-                if self.continuation_require_strong_candles:
-                    green_strong_candles = recent_candles[
-                        recent_candles["is_green"] & recent_candles["is_strong"]
-                    ].shape[0]
+            # Count strong green candles
+            strong_green_candles = recent_candles[
+                recent_candles["is_green"] & recent_candles["is_strong"]
+            ].shape[0]
 
-                    # Condition 1: At least minimum number of strong candles
-                    if (
-                        green_strong_candles
-                        >= self.continuation_min_strong_candles_count
-                    ):
-                        strong_candle_condition = True
+            # Confirm if either condition is met (OR logic)
+            consecutive_condition = consecutive_green >= min_consecutive
+            strong_condition = (
+                strong_green_candles >= 1
+            )  # At least 1 strong green candle
 
-                # Condition 2: Basic continuation pattern (always available when ratio is met)
-                basic_continuation_condition = (
-                    True  # We already passed the green_ratio check
-                )
-
-                # Confirm if either condition is met (OR logic)
-                if strong_candle_condition or basic_continuation_condition:
-                    is_confirmed = True
-
-                    if strong_candle_condition:
-                        # Strong candle continuation - higher confidence
-                        confidence = min(
-                            green_ratio * 1.2, 1.0
-                        )  # Boost confidence for strong candles
-                        reason = f"strong_bullish_continuation_{green_strong_candles}/{recent_green_candles}_strong_green_candles"
-                    else:
-                        # Basic continuation confirmation
-                        confidence = min(green_ratio, 1.0)
-                        reason = f"bullish_continuation_confirmed_{recent_green_candles}/{lookback_candles}_green_candles"
-
-                # Extra confirmation: Check if price is moving up (only if confirmed)
-                if is_confirmed:
-                    recent_prices = recent_candles["close"].values
-                    if len(recent_prices) >= 2:
-                        price_trend = recent_prices[-1] - recent_prices[0]
-                        if price_trend > 0:  # Price is rising
-                            confidence = min(
-                                confidence + self.continuation_price_trend_bonus, 1.0
-                            )
-                        elif (
-                            price_trend < -avg_candle_size * 0.5
-                        ):  # Price still falling significantly
-                            confidence *= (
-                                1 - self.continuation_price_trend_penalty
-                            )  # Reduce confidence
+            if consecutive_condition or strong_condition:
+                is_confirmed = True
+                confidence = 1.0  # Binary: confirmed = 1.0, not confirmed = 0.0
+                if consecutive_condition and strong_condition:
+                    reason = f"consecutive_{consecutive_green}_and_strong_{strong_green_candles}_green_candles_for_long_continuation"
+                elif consecutive_condition:
+                    reason = f"consecutive_green_candles_{consecutive_green}_for_long_continuation"
+                else:  # strong_condition
+                    reason = f"strong_green_candles_{strong_green_candles}_for_long_continuation"
             else:
-                reason = f"insufficient_bullish_continuation_{recent_green_candles}/{lookback_candles}_green"
+                reason = f"insufficient_green_candles_consecutive_{consecutive_green}_need_{min_consecutive}_or_strong_{strong_green_candles}_need_1_for_continuation"
 
         symbol_prefix = f"[{symbol}] " if symbol else ""
         self.logger.info(
@@ -1087,9 +989,10 @@ class AggressiveScalpingStrategy:
 
         while True:
             try:
-                # Log that async task is running
+                # Log that async task is running with monitored symbols
+                monitored_list = list(self.monitored_symbols.keys())
                 self.logger.debug(
-                    f"🔄 Async monitoring task running - checking {len(self.monitored_symbols)} monitored symbols"
+                    f"🔄 Async monitoring task running - checking {len(self.monitored_symbols)} monitored symbols: {', '.join(monitored_list) if monitored_list else 'none'}"
                 )
 
                 # Just monitor - don't process signals (main loop will handle execution)
@@ -1127,12 +1030,12 @@ class AggressiveScalpingStrategy:
             f"(window: {self.reversal_monitoring_minutes}min until {monitoring_end_time.strftime('%H:%M:%S')})"
         )
 
-    def check_monitored_symbols(self, df_1m_current: pd.DataFrame) -> List[dict]:
+    async def check_monitored_symbols(self) -> List[dict]:
         """
-        Check all monitored symbols for reversal confirmation.
+        Check all monitored symbols for reversal confirmation using fresh data.
 
-        Args:
-            df_1m_current: Current 1-minute candles for all symbols
+        Fetches fresh 1-minute data for each monitored symbol to ensure accurate
+        candle pattern detection for reversals and continuations.
 
         Returns:
             List of confirmed signals ready for execution
@@ -1154,48 +1057,42 @@ class AggressiveScalpingStrategy:
                 expired_symbols.append(symbol)
                 continue
 
-            # Get current 1m data for this symbol (assuming df_1m_current contains data for all symbols)
-            # For now, we'll use the same df_1m that was passed during signal generation
-            # In a real implementation, you'd need to fetch fresh 1m data for each symbol
-
+            # Fetch fresh 1m data for this symbol for accurate monitoring
             try:
-                # Check for reversal confirmation using stored 1m data
-                # Note: In production, you'd want fresh 1m data for each symbol
-                stored_df_1m = monitoring_data["signal_data"].get("df_1m")
-                if stored_df_1m is None or stored_df_1m.empty:
+                if not self.data_fetcher_callback:
                     self.logger.debug(
-                        f"No 1m data available for monitored symbol {symbol}"
+                        f"No data fetcher available for monitored symbol {symbol}"
                     )
                     continue
 
-                # Check both reversal and continuation patterns
+                fresh_df_1m = await self.data_fetcher_callback(symbol)
+                if fresh_df_1m is None or fresh_df_1m.empty:
+                    self.logger.debug(
+                        f"Failed to fetch fresh 1m data for monitored symbol {symbol}"
+                    )
+                    continue
+
+                # Check reversal confirmation with fresh data
                 reversal_check = self.detect_reversal_confirmation(
-                    stored_df_1m,
+                    fresh_df_1m,
                     monitoring_data["direction"],
                     self.reversal_lookback_candles,
                     symbol,
                 )
 
-                continuation_check = self.detect_continuation_confirmation(
-                    stored_df_1m,
-                    monitoring_data["direction"],
-                    self.continuation_lookback_candles,
-                    symbol,
-                )
+                # Check if reversal pattern is confirmed
+                if reversal_check["is_confirmed"]:
+                    final_check = reversal_check
+                    pattern_type = "reversal"
 
-                # Signal is confirmed if either reversal OR continuation pattern is detected
-                pattern_confirmed = (
-                    reversal_check["is_confirmed"] or continuation_check["is_confirmed"]
-                )
-
-                if pattern_confirmed:
-                    # Use the pattern with higher confidence
-                    if reversal_check["confidence"] >= continuation_check["confidence"]:
-                        final_check = reversal_check
-                        pattern_type = "reversal"
-                    else:
-                        final_check = continuation_check
-                        pattern_type = "continuation"
+                    # Check minimum confidence threshold before confirming
+                    if final_check["confidence"] < self.min_confidence:
+                        self.logger.debug(
+                            f"⚠️ REVERSAL confidence {final_check['confidence']:.2f} below minimum {self.min_confidence:.2f} "
+                            f"for {symbol} {monitoring_data['direction'].upper()} - not confirming"
+                        )
+                        # Continue monitoring instead of rejecting
+                        continue
 
                     # Pattern confirmed! Create the final signal
                     signal_data = monitoring_data["signal_data"].copy()
@@ -1322,6 +1219,15 @@ class AggressiveScalpingStrategy:
                         final_check = continuation_check
                         pattern_type = "continuation"
                         pattern_name = "CONTINUATION"
+
+                    # Check minimum confidence threshold before confirming
+                    if final_check["confidence"] < self.min_confidence:
+                        self.logger.debug(
+                            f"⚠️ {pattern_name} confidence {final_check['confidence']:.2f} below minimum {self.min_confidence:.2f} "
+                            f"for {symbol} {monitoring_data['direction'].upper()} - continuing to monitor"
+                        )
+                        # Continue monitoring instead of rejecting
+                        continue
 
                     # Pattern confirmed! Complete the signal generation
                     self.logger.info(
@@ -1572,12 +1478,9 @@ class AggressiveScalpingStrategy:
 
         return signal
 
-    def get_pending_signals(self, df_1m_current: pd.DataFrame) -> List[dict]:
+    async def get_pending_signals(self) -> List[dict]:
         """
         Get any signals that have been confirmed during reversal monitoring.
-
-        Args:
-            df_1m_current: Current 1-minute candles for reversal checking
 
         Returns:
             List of confirmed signals ready for execution
@@ -1585,7 +1488,7 @@ class AggressiveScalpingStrategy:
         if not self.monitored_symbols:
             return []
 
-        confirmed_signals = self.check_monitored_symbols(df_1m_current)
+        confirmed_signals = await self.check_monitored_symbols()
         return confirmed_signals
 
     def check_aggression_trigger(

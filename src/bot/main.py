@@ -643,7 +643,11 @@ class TradingBot:
                     f"❌ Error executing confirmed signal for {signal['symbol']}: {e}"
                 )
 
-        # Process all symbols in parallel
+        # Process all symbols in parallel batches
+        max_concurrent = self.config.get("trading", {}).get(
+            "max_concurrent_symbols", 20
+        )
+
         async def process_and_execute(symbol: str) -> None:
             """Process symbol and execute signal if valid."""
             try:
@@ -677,26 +681,50 @@ class TradingBot:
                                 )
                                 return
 
-                            current_price = float(ticker_data["price"])
+                            # current_price = float(ticker_data["price"])
 
                             # Close existing position first
-                            close_result = await self.order_manager._close_position(
-                                symbol, "position_reversal", current_price
-                            )
-                            if close_result:
-                                self.logger.info(
-                                    f"✅ [{symbol}] Closed existing {existing_side.upper()} position for reversal"
-                                )
-                                # Now execute the new signal
-                                await self._execute_signal(signal)
-                            else:
-                                self.logger.error(
-                                    f"❌ [{symbol}] Failed to close existing position for reversal"
-                                )
+                            # close_result = await self.order_manager._close_position(
+                            #     symbol,
+                            #     current_price,  # pyright: ignore[reportArgumentType]
+                            #     "Position reversal - closing existing position",  # pyright: ignore[reportArgumentType]
+                            # )
+
+                            # if close_result:
+                            #     self.logger.info(
+                            #         f"✅ [{symbol}] Successfully closed existing {existing_side.upper()} position for reversal"
+                            #     )
+
+                            #     # Now open new position in opposite direction
+                            #     balance = await self._get_account_balance()
+                            #     result = await self.order_manager.execute_trade(
+                            #         symbol=symbol,
+                            #         side=signal["side"],
+                            #         entry_price=signal["entry_price"],
+                            #         stop_loss=signal["stop_loss"],
+                            #         take_profit=signal["take_profit"],
+                            #         account_balance=balance,
+                            #     )
+
+                            #     if result:
+                            #         self.logger.info(
+                            #             f"✅ [{symbol}] Position reversal completed: {existing_side.upper()} → {signal_side.upper()}"
+                            #         )
+                            #     else:
+                            #         self.logger.error(
+                            #             f"❌ [{symbol}] Failed to open new position after reversal"
+                            #         )
+                            # else:
+                            #     self.logger.error(
+                            #         f"❌ [{symbol}] Failed to close existing position for reversal"
+                            #     )
+                            #     return  # Don't proceed with new position
                         else:
+                            # Same direction - skip signal
                             self.logger.debug(
-                                f"[{symbol}] Skipping signal: Already have {existing_side.upper()} position, signal is also {signal_side.upper()}"
+                                f"⏭️ [{symbol}] Skipping signal - already have {existing_side.upper()} position"
                             )
+                            return
                     else:
                         # No existing position, check if we can open new position
                         can_open = self.order_manager.can_open_position(symbol)
@@ -720,46 +748,22 @@ class TradingBot:
             except Exception as e:
                 self.logger.error(f"Error in cycle for {symbol}: {e}")
 
-        # LIGHTWEIGHT DISCOVERY: Periodic scan to put symbols into monitoring mode
-        # Runs every 10 cycles to discover new trading opportunities without constant API calls
-        if hasattr(self, "_cycle_count"):
-            self._cycle_count += 1
-        else:
-            self._cycle_count = 1
-
-        discovery_interval = self.config.get("trading", {}).get(
-            "discovery_interval_cycles", 10
-        )
-
-        if self._cycle_count % discovery_interval == 0:
-            self.logger.info(
-                f"🔍 Running discovery scan (cycle {self._cycle_count}) - checking for new monitoring opportunities"
-            )
-
-            # Only check a subset of symbols to keep it lightweight
-            max_discovery_symbols = self.config.get("trading", {}).get(
-                "max_discovery_symbols", 20
-            )
-            discovery_symbols = self.symbols[:max_discovery_symbols]
-
-            # Process discovery symbols to potentially start monitoring
-            for symbol in discovery_symbols:
-                try:
-                    # Quick check without full processing
-                    signal = await self._process_symbol(symbol)
-                    if signal:
-                        # Signal found - will be processed by async monitoring
-                        pass  # Let async monitoring handle it
-                except Exception as e:
-                    self.logger.debug(f"Discovery check failed for {symbol}: {e}")
-
+        # Process symbols in batches to avoid overwhelming the API
+        for i in range(0, len(self.symbols), max_concurrent):
+            batch = self.symbols[i : i + max_concurrent]
             self.logger.debug(
-                f"✅ Discovery scan completed - checked {len(discovery_symbols)} symbols"
+                f"Processing batch {i // max_concurrent + 1}: {len(batch)} symbols"
             )
-        else:
-            self.logger.debug(
-                f"⏭️ Skipping discovery scan (cycle {self._cycle_count}/{discovery_interval}) - using async monitoring only"
+
+            # Process batch in parallel
+            await asyncio.gather(
+                *[process_and_execute(symbol) for symbol in batch],
+                return_exceptions=True,
             )
+
+            # Small delay between batches to respect API rate limits
+            if i + max_concurrent < len(self.symbols):
+                await asyncio.sleep(0.5)
 
         self.logger.info("✅ Trading cycle completed")
 
