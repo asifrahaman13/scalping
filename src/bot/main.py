@@ -133,6 +133,11 @@ class TradingBot:
             "aggressive_scalping", {}
         )
         self.historical_candles = self.strategy_config.get("historical_candles", 500)
+        self.incremental_candles = self.strategy_config.get("incremental_candles", 5)
+
+        # Candle cache for sliding window
+        self.candle_cache: Dict[str, pd.DataFrame] = {}
+        self.last_candle_timestamp: Dict[str, int] = {}
 
         # Reversal monitoring task
         self.reversal_monitoring_task = None
@@ -555,21 +560,64 @@ class TradingBot:
         """Log confirmed signal information to an Excel file for analysis."""
         import os
 
-        # Prepare filename components
+        # Use single cumulative file for all signals
         signals_dir = "signals"
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{signals_dir}/signal_{signal['symbol']}_{timestamp}.xlsx"
+        filename = f"{signals_dir}/all_signals.xlsx"
 
         try:
             # Create signals directory if it doesn't exist
             os.makedirs(signals_dir, exist_ok=True)
+
+            # Check if file exists and read existing data
+            existing_df = None
+            if os.path.exists(filename):
+                try:
+                    existing_df = pd.read_excel(filename, sheet_name="Signal_Details")
+                    self.logger.debug(
+                        f"📊 Found existing signals file with {len(existing_df)} entries"
+                    )
+                except Exception as e:
+                    self.logger.warning(f"Could not read existing signals file: {e}")
+                    existing_df = None
+
+            # Get current live price from websocket cache (more accurate than historical candle)
+            current_price = None
+            try:
+                price_cache = get_price_cache()
+                current_price = price_cache.get_price(signal["symbol"])
+            except Exception as e:
+                self.logger.warning(
+                    f"Could not get current price for {signal['symbol']}: {e}"
+                )
+
+            # Use live price if available, otherwise fall back to signal's entry price
+            actual_entry_price = (
+                current_price if current_price is not None else signal["entry_price"]
+            )
+
+            if current_price is not None:
+                price_diff = abs(current_price - signal["entry_price"])
+                if price_diff > 0.001:  # Significant difference
+                    self.logger.warning(
+                        f"📊 CORRECTED entry price for {signal['symbol']}: "
+                        f"{signal['entry_price']:.4f} (historical candle) → {current_price:.4f} (live websocket) "
+                        f"| Difference: {price_diff:.4f}"
+                    )
+                else:
+                    self.logger.debug(
+                        f"📊 Entry price validated for {signal['symbol']}: {current_price:.4f} (live matches historical)"
+                    )
 
             # Prepare comprehensive signal data
             signal_data = {
                 "Timestamp": [datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
                 "Symbol": [signal["symbol"]],
                 "Side": [signal["side"].upper()],
-                "Entry_Price": [signal["entry_price"]],
+                "Entry_Price_Historical": [
+                    signal["entry_price"]
+                ],  # Keep original for comparison
+                "Entry_Price_Live": [actual_entry_price],  # Use live price
+                "Entry_Price": [actual_entry_price],  # Primary entry price
                 "Stop_Loss": [signal["stop_loss"]],
                 "Take_Profit": [signal["take_profit"]],
                 "Account_Balance_INR": [account_balance],
@@ -625,8 +673,8 @@ class TradingBot:
                 }
             )
 
-            # Calculate actual percentages
-            entry_price = signal["entry_price"]
+            # Calculate actual percentages using live entry price
+            entry_price = actual_entry_price  # Use the live price for calculations
             stop_loss = signal["stop_loss"]
             take_profit = signal["take_profit"]
 
@@ -647,8 +695,18 @@ class TradingBot:
                 }
             )
 
-            # Create DataFrame and save to Excel
-            df = pd.DataFrame(signal_data)
+            # Create DataFrame for new signal
+            new_df = pd.DataFrame(signal_data)
+
+            # Combine with existing data if file exists
+            if existing_df is not None and not existing_df.empty:
+                df = pd.concat([existing_df, new_df], ignore_index=True)
+                self.logger.debug(
+                    f"📊 Appended new signal to existing file (total: {len(df)} signals)"
+                )
+            else:
+                df = new_df
+                self.logger.debug("📊 Created new signals file with first signal")
 
             try:
                 # Try with openpyxl for formatting
@@ -671,13 +729,17 @@ class TradingBot:
                             column_letter
                         ].width = adjusted_width
 
-                self.logger.info(f"📊 Confirmed signal log saved to Excel: {filename}")
+                action = "appended to" if existing_df is not None else "saved to"
+                self.logger.info(
+                    f"📊 Confirmed signal log {action} Excel: {filename} (total: {len(df)} signals)"
+                )
 
             except ImportError:
                 # openpyxl not available, use basic pandas to_excel
                 df.to_excel(filename, sheet_name="Signal_Details", index=False)
+                action = "appended to" if existing_df is not None else "saved to"
                 self.logger.warning(
-                    "📊 Signal Excel saved without formatting (openpyxl not available)"
+                    f"📊 Signal Excel {action} without formatting (openpyxl not available): {filename}"
                 )
 
         except Exception as e:
@@ -798,20 +860,93 @@ class TradingBot:
     async def _get_klines(
         self, symbol: str, interval: str, limit: Optional[int] = None
     ) -> Optional[pd.DataFrame]:
-        """Get klines for a symbol."""
+        """Get klines for a symbol with sliding window caching."""
         # Use configured historical_candles if limit not specified
         if limit is None:
             limit = self.historical_candles
 
+        cache_key = f"{symbol}_{interval}"
+
         try:
-            df = await self.api.get_klines(
-                symbol, interval, limit=limit or self.historical_candles
+            # Check if we have cached data
+            if cache_key in self.candle_cache:
+                # Incremental update: fetch only latest candles
+                cached_df = self.candle_cache[cache_key]
+                last_timestamp_ms = self.last_candle_timestamp.get(cache_key, 0)
+
+                if last_timestamp_ms > 0:
+                    # Fetch only the incremental candles since last update
+                    new_df = await self.api.get_klines(
+                        symbol,
+                        interval,
+                        start_time=last_timestamp_ms
+                        + 1000,  # Get candles after last timestamp
+                        limit=self.incremental_candles,  # Only fetch latest N candles
+                    )
+
+                    if new_df is not None and not new_df.empty:
+                        # Merge with cached data: remove oldest candles, add newest
+                        combined_df = pd.concat([cached_df, new_df], ignore_index=True)
+
+                        # Maintain sliding window: keep only the most recent 'limit' candles
+                        if len(combined_df) > limit:  # pyright: ignore[reportOperatorIssue]
+                            combined_df = combined_df.tail(limit).reset_index(drop=True)  # pyright: ignore[reportArgumentType]
+
+                        # Update cache
+                        self.candle_cache[cache_key] = combined_df
+
+                        # Update last timestamp from the latest candle
+                        if not new_df.empty:
+                            latest_timestamp_ns = new_df.index[-1].value  # pyright: ignore[reportAttributeAccessIssue]
+                            latest_timestamp_ms = latest_timestamp_ns // 1000000
+                            self.last_candle_timestamp[cache_key] = latest_timestamp_ms
+
+                        self.logger.debug(
+                            f"📊 {symbol} {interval}: Sliding window updated with {len(new_df)} new candles "
+                            f"(total: {len(combined_df)}, removed oldest to maintain {limit})"
+                        )
+                        return combined_df.copy()
+                    else:
+                        # No new candles, return cached data
+                        self.logger.debug(
+                            f"📊 {symbol} {interval}: Using cached data ({len(cached_df)} candles)"
+                        )
+                        return cached_df.copy()
+                else:
+                    # Fallback: recache if timestamp is invalid
+                    self.logger.warning(
+                        f"📊 {symbol} {interval}: Invalid timestamp, recaching..."
+                    )
+                    self.candle_cache.pop(cache_key, None)
+                    self.last_candle_timestamp.pop(cache_key, None)
+
+            # First time or cache miss: fetch full historical data
+            self.logger.debug(
+                f"📊 {symbol} {interval}: Initial fetch of {limit} candles"
             )
+            df = await self.api.get_klines(symbol, interval, limit=limit)  # pyright: ignore[reportArgumentType]
             if df is None or df.empty:
                 return None
+
+            # Cache the full dataset
+            self.candle_cache[cache_key] = df.copy()
+
+            # Store last timestamp for incremental updates
+            if not df.empty:
+                latest_timestamp_ns = df.index[-1].value  # pyright: ignore[reportAttributeAccessIssue]
+                latest_timestamp_ms = latest_timestamp_ns // 1000000
+                self.last_candle_timestamp[cache_key] = latest_timestamp_ms
+
             return df
+
         except Exception as e:
             self.logger.error(f"Error fetching {interval} klines for {symbol}: {e}")
+            # Return cached data if available as fallback
+            if cache_key in self.candle_cache:
+                self.logger.warning(
+                    f"⚠️ Using cached {interval} data for {symbol} due to API error"
+                )
+                return self.candle_cache[cache_key].copy()
             return None
 
     async def _get_account_balance(self) -> float:

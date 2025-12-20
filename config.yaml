@@ -651,7 +651,7 @@ websocket:
   cache_timeout: 30.0  # How long to cache websocket price data (seconds)
 
 logging:
-  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+  level: "DEBUG"  # DEBUG, INFO, WARNING, ERROR
   file: "logs/bot.log"
 
 
