@@ -4,7 +4,7 @@ trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
   max_open_positions: 10  # Maximum concurrent positions
-  cycle_interval: 5  # Seconds between trading cycles
+  cycle_interval: 30  # Seconds between trading cycles
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
   max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
@@ -14,14 +14,14 @@ trading:
 risk_management:
   stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
   take_profit_percent: 0.017  # 1.7% take profit
-  risk_reward_ratio: 0.5  # Minimum risk-reward ratio
-  sl_min_percent: 0.005  # Minimum stop loss (0.5%) - ALIGNED with sl_required_percent for consistency
-  sl_max_percent: 0.025  # Maximum stop loss (1.5%)
-  tp_min_percent: 0.005  # Minimum take profit (0.5%) - ALIGNED with tp_required_percent
-  tp_max_percent: 0.05  # Maximum take profit (3%)
-  # Hard requirements: SL and TP must be exactly these percentages from entry price
-  sl_required_percent: 0.01  # 0.5% - SL must be exactly this distance from entry (HARD REQUIREMENT)
-  tp_required_percent: 0.006  # 0.55% - TP must be exactly this distance from entry (HARD REQUIREMENT)
+  risk_reward_ratio: 0.2  # Minimum risk-reward ratio
+  sl_min_percent: 0.0035  # Minimum stop loss (0.5%) - ALIGNED with sl_required_percent for consistency
+  sl_max_percent: 0.035  # Maximum stop loss (1.5%)
+  tp_min_percent: 0.0035  # Minimum take profit (0.5%) - ALIGNED with tp_required_percent
+  tp_max_percent: 0.035  # Maximum take profit (3%)
+  # Minimum acceptable SL/TP distances (validation only, not forced clamping)
+  sl_required_percent: 0.005  # 1.0% - Minimum SL distance from entry price
+  tp_required_percent: 0.005  # 0.6% - Minimum TP distance from entry price
 
 
 
@@ -29,13 +29,13 @@ risk_management:
   # Stop-loss uses ATR to avoid micro-stopouts
   # NOTE: These are fallback limits - ATR-based calculation takes priority
   # For 1m execution, need slightly wider stops to avoid noise
-  stop_loss_min: 0.005                # 0.5% minimum (reduced for tighter scalping stops)
+  stop_loss_min: 0.0035                # 0.5% minimum (reduced for tighter scalping stops)
   stop_loss_max: 0.025               # 2.5% max safety cap (slightly increased for volatility)
 
   # Take-profit should scale with volatility
   # NOTE: These are fallback limits - ATR-based calculation takes priority
   # For 1m scalping, tighter TP max to avoid unrealistic targets
-  take_profit_min: 0.005              # 0.7% minimum (reduced for tighter scalping targets)
+  take_profit_min: 0.0035              # 0.7% minimum (reduced for tighter scalping targets)
   take_profit_max: 0.03               # 5.0% max safety cap (reduced from 15% for realistic scalping)
   
 

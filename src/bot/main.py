@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from bot.core.logger import setup_logger
 from bot.core.risk_manager import RiskManager
+from bot.core.price_cache import get_price_cache
 from bot.exchange.coindcx_api import CoinDCXAPI
 from bot.exchange.order_manager import OrderManager
 from bot.strategies.aggressive_scalping import AggressiveScalpingStrategy
@@ -1248,6 +1249,19 @@ class TradingBot:
         successful_ws_connections = await self._start_websocket_clients()
 
         if successful_ws_connections > 0:
+            # Wait for websockets to establish connections and receive initial data
+            self.logger.info("⏳ Waiting for websocket connections to stabilize...")
+            await asyncio.sleep(10)  # Give websockets time to connect and subscribe
+
+            # Check how many symbols have fresh price data
+            price_cache = get_price_cache()
+            cache_stats = price_cache.get_cache_stats()
+            symbols_with_price = cache_stats.get("fresh_entries", 0)
+
+            self.logger.info(
+                f"📊 Price cache status: {symbols_with_price}/{len(self.symbols)} symbols have fresh data"
+            )
+
             # Start ping task to keep websocket connections alive
             self.websocket_ping_task = asyncio.create_task(
                 self._ping_websocket_clients()

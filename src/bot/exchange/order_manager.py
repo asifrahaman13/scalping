@@ -399,6 +399,7 @@ class OrderManager:
 
         # Round quantity to meet exchange step size requirements
         # Different pairs have different step size requirements
+        # Use entry price for step size determination
         step_size = self._get_quantity_step_size(symbol, entry_price)
 
         # Store original size BEFORE rounding for fallback logic
@@ -686,133 +687,166 @@ class OrderManager:
         # Fetch current market price to validate TP/SL against exchange requirements FIRST
         # We need to adjust TP/SL based on current price BEFORE risk validation
         # CoinDCX requires TP/SL to be validated against current market price, not just entry price
+        current_market_price = entry_price  # Default fallback
         try:
+            # First try websocket cache (fast)
             ticker = await self.api.get_ticker(symbol)
             if ticker and "last_price" in ticker:
                 current_market_price = float(ticker["last_price"])
-
-                # Validate and adjust stop loss based on current market price
-                # CRITICAL: When adjustments would exceed limits, take the MOST FAVORABLE value within allowed range
-                if side.lower() == "short":
-                    # For SHORT: SL must be ABOVE current market price, TP must be BELOW current market price
-                    max_sl_pct = self.risk_manager.sl_max
-                    min_tp_pct = self.risk_manager.tp_min
-
-                    if stop_loss <= current_market_price:
-                        # SL needs adjustment - take the MOST FAVORABLE (lowest = less risk)
-                        # Option 1: Just above current price (exchange requirement)
-                        sl_option1 = (
-                            current_market_price * 1.005
-                        )  # 0.5% above current price
-                        # Option 2: Maximum allowed from entry (risk management limit)
-                        sl_option2 = entry_price * (1 + max_sl_pct)
-
-                        # For SHORT, lower SL is better (less risk) - but must be above current price
-                        # Take the minimum (best) that's still above current price
-                        if sl_option2 >= current_market_price:
-                            # Max allowed SL is valid (above current price) - use the lower one (better)
-                            adjusted_sl = min(sl_option1, sl_option2)
-                        else:
-                            # Max allowed SL is below current price - must use option 1 to meet exchange requirement
-                            adjusted_sl = sl_option1
-                            self.logger.warning(
-                                f"⚠️  Max allowed SL {sl_option2:.4f} is below current price {current_market_price:.4f}. "
-                                f"Using {adjusted_sl:.4f} to meet exchange requirement (may exceed max {max_sl_pct * 100:.2f}% from entry)"
-                            )
-
-                        self.logger.warning(
-                            f"⚠️  Stop loss {stop_loss:.4f} adjusted to {adjusted_sl:.4f} for SHORT "
-                            f"(current price: {current_market_price:.4f}, entry: {entry_price:.4f})"
+                self.logger.debug(
+                    f"✅ Using fresh websocket price for {symbol}: {current_market_price:.6f}"
+                )
+            else:
+                # Fallback to REST API for confirmed signals (slower but fresh)
+                self.logger.warning(
+                    f"⚠️  Websocket cache miss for {symbol}, falling back to REST API for fresh price"
+                )
+                try:
+                    # Make direct REST API call for fresh price data
+                    rest_ticker = await self.api._get_ticker_rest(symbol)
+                    if rest_ticker and "last_price" in rest_ticker:
+                        current_market_price = float(rest_ticker["last_price"])
+                        self.logger.info(
+                            f"✅ Got fresh REST price for {symbol}: {current_market_price:.6f}"
                         )
-                        stop_loss = adjusted_sl
-
-                    if take_profit >= current_market_price:
-                        # TP needs adjustment - take the MOST FAVORABLE (higher = more profit)
-                        # Option 1: Just below current price (exchange requirement)
-                        tp_option1 = (
-                            current_market_price * 0.995
-                        )  # 0.5% below current price
-                        # Option 2: Minimum required from entry (risk management limit)
-                        tp_option2 = entry_price * (1 - min_tp_pct)
-
-                        # For SHORT, higher TP is better (more profit) - but must be below current price
-                        # Take the maximum (best) that's still below current price
-                        if tp_option2 <= current_market_price:
-                            # Min required TP is valid (below current price) - use the higher one (better)
-                            adjusted_tp = max(tp_option1, tp_option2)
-                        else:
-                            # Min required TP is above current price - must use option 1 to meet exchange requirement
-                            adjusted_tp = tp_option1
-                            self.logger.warning(
-                                f"⚠️  Min required TP {tp_option2:.4f} is above current price {current_market_price:.4f}. "
-                                f"Using {adjusted_tp:.4f} to meet exchange requirement (may be below min {min_tp_pct * 100:.2f}% from entry)"
-                            )
-
+                    else:
                         self.logger.warning(
-                            f"⚠️  Take profit {take_profit:.4f} adjusted to {adjusted_tp:.4f} for SHORT "
-                            f"(current price: {current_market_price:.4f}, entry: {entry_price:.4f})"
+                            f"⚠️  REST API also failed for {symbol}, using entry price as fallback"
                         )
-                        take_profit = adjusted_tp
-                else:  # long
-                    # For LONG: SL must be BELOW current market price, TP must be ABOVE current market price
-                    max_sl_pct = self.risk_manager.sl_max
-                    min_tp_pct = self.risk_manager.tp_min
+                except Exception as rest_e:
+                    self.logger.warning(
+                        f"⚠️  REST API error for {symbol}: {rest_e}, using entry price as fallback"
+                    )
 
-                    if stop_loss >= current_market_price:
-                        # SL needs adjustment - take the MOST FAVORABLE (higher = less risk)
-                        # Option 1: Just below current price (exchange requirement)
-                        sl_option1 = (
-                            current_market_price * 0.995
-                        )  # 0.5% below current price
-                        # Option 2: Maximum allowed from entry (risk management limit)
-                        sl_option2 = entry_price * (1 - max_sl_pct)
+            # Validate and adjust stop loss based on current market price
+            # CRITICAL: When adjustments would exceed limits, take the MOST FAVORABLE value within allowed range
+            if side.lower() == "short":
+                # For SHORT: SL must be ABOVE current market price, TP must be BELOW current market price
+                max_sl_pct = self.risk_manager.sl_max
+                min_tp_pct = self.risk_manager.tp_min
 
-                        # For LONG, higher SL is better (less risk) - but must be below current price
-                        # Take the maximum (best) that's still below current price
-                        if sl_option2 <= current_market_price:
-                            # Max allowed SL is valid (below current price) - use the higher one (better)
-                            adjusted_sl = max(sl_option1, sl_option2)
-                        else:
-                            # Max allowed SL is above current price - must use option 1 to meet exchange requirement
-                            adjusted_sl = sl_option1
-                            self.logger.warning(
-                                f"⚠️  Max allowed SL {sl_option2:.4f} is above current price {current_market_price:.4f}. "
-                                f"Using {adjusted_sl:.4f} to meet exchange requirement (may exceed max {max_sl_pct * 100:.2f}% from entry)"
-                            )
+                if stop_loss <= current_market_price or stop_loss <= entry_price:
+                    # SL needs adjustment - take the MOST FAVORABLE (lowest = less risk)
+                    # Option 1: Just above current price (exchange requirement)
+                    sl_option1 = (
+                        current_market_price * 1.005
+                    )  # 0.5% above current price
+                    # Option 2: Just above entry price (minimum exchange requirement for SHORT)
+                    sl_option2 = entry_price * 1.001  # 0.1% above entry
+                    # Option 3: Maximum allowed from entry (risk management limit)
+                    sl_option3 = entry_price * (1 + max_sl_pct)
 
+                    # For SHORT, lower SL is better (less risk) - but must be above both current price AND entry price
+                    # Take the minimum (best) that's still above requirements
+                    min_required = max(current_market_price, entry_price)
+                    candidates = [sl_option1, sl_option2, sl_option3]
+
+                    # Filter candidates that meet minimum requirements
+                    valid_candidates = [c for c in candidates if c > min_required]
+
+                    if valid_candidates:
+                        # Use the smallest valid candidate (most favorable for SHORT)
+                        adjusted_sl = min(valid_candidates)
+                    else:
+                        # Fallback: just above the minimum required
+                        adjusted_sl = min_required * 1.001
                         self.logger.warning(
-                            f"⚠️  Stop loss {stop_loss:.4f} adjusted to {adjusted_sl:.4f} for LONG "
-                            f"(current price: {current_market_price:.4f}, entry: {entry_price:.4f})"
+                            f"⚠️  All SL candidates below minimum requirement. Using fallback {adjusted_sl:.4f}"
                         )
-                        stop_loss = adjusted_sl
 
-                    if take_profit <= current_market_price:
-                        # TP needs adjustment - take the MOST FAVORABLE (higher = more profit)
-                        # Option 1: Just above current price (exchange requirement)
-                        tp_option1 = (
-                            current_market_price * 1.005
-                        )  # 0.5% above current price
-                        # Option 2: Minimum required from entry (risk management limit)
-                        tp_option2 = entry_price * (1 + min_tp_pct)
+                    self.logger.warning(
+                        f"⚠️  Stop loss {stop_loss:.4f} adjusted to {adjusted_sl:.4f} for SHORT "
+                        f"(current price: {current_market_price:.4f}, entry: {entry_price:.4f})"
+                    )
+                    stop_loss = adjusted_sl
 
-                        # For LONG, higher TP is better (more profit) - but must be above current price
-                        # Take the maximum (best) that's still above current price
-                        if tp_option2 >= current_market_price:
-                            # Min required TP is valid (above current price) - use the higher one (better)
-                            adjusted_tp = max(tp_option1, tp_option2)
-                        else:
-                            # Min required TP is below current price - must use option 1 to meet exchange requirement
-                            adjusted_tp = tp_option1
-                            self.logger.warning(
-                                f"⚠️  Min required TP {tp_option2:.4f} is below current price {current_market_price:.4f}. "
-                                f"Using {adjusted_tp:.4f} to meet exchange requirement (may be below min {min_tp_pct * 100:.2f}% from entry)"
-                            )
+                if take_profit >= current_market_price:
+                    # TP needs adjustment - take the MOST FAVORABLE (higher = more profit)
+                    # Option 1: Just below current price (exchange requirement)
+                    tp_option1 = (
+                        current_market_price * 0.995
+                    )  # 0.5% below current price
+                    # Option 2: Minimum required from entry (risk management limit)
+                    tp_option2 = entry_price * (1 - min_tp_pct)
 
+                    # For SHORT, higher TP is better (more profit) - but must be below current price
+                    # Take the maximum (best) that's still below current price
+                    if tp_option2 <= current_market_price:
+                        # Min required TP is valid (below current price) - use the higher one (better)
+                        adjusted_tp = max(tp_option1, tp_option2)
+                    else:
+                        # Min required TP is above current price - must use option 1 to meet exchange requirement
+                        adjusted_tp = tp_option1
                         self.logger.warning(
-                            f"⚠️  Take profit {take_profit:.4f} adjusted to {adjusted_tp:.4f} for LONG "
-                            f"(current price: {current_market_price:.4f}, entry: {entry_price:.4f})"
+                            f"⚠️  Min required TP {tp_option2:.4f} is above current price {current_market_price:.4f}. "
+                            f"Using {adjusted_tp:.4f} to meet exchange requirement (may be below min {min_tp_pct * 100:.2f}% from entry)"
                         )
-                        take_profit = adjusted_tp
+
+                    self.logger.warning(
+                        f"⚠️  Take profit {take_profit:.4f} adjusted to {adjusted_tp:.4f} for SHORT "
+                        f"(current price: {current_market_price:.4f}, entry: {entry_price:.4f})"
+                    )
+                    take_profit = adjusted_tp
+            else:  # long
+                # For LONG: SL must be BELOW current market price, TP must be ABOVE current market price
+                max_sl_pct = self.risk_manager.sl_max
+                min_tp_pct = self.risk_manager.tp_min
+
+                if stop_loss >= current_market_price:
+                    # SL needs adjustment - take the MOST FAVORABLE (higher = less risk)
+                    # Option 1: Just below current price (exchange requirement)
+                    sl_option1 = (
+                        current_market_price * 0.995
+                    )  # 0.5% below current price
+                    # Option 2: Maximum allowed from entry (risk management limit)
+                    sl_option2 = entry_price * (1 - max_sl_pct)
+
+                    # For LONG, higher SL is better (less risk) - but must be below current price
+                    # Take the maximum (best) that's still below current price
+                    if sl_option2 <= current_market_price:
+                        # Max allowed SL is valid (below current price) - use the higher one (better)
+                        adjusted_sl = max(sl_option1, sl_option2)
+                    else:
+                        # Max allowed SL is above current price - must use option 1 to meet exchange requirement
+                        adjusted_sl = sl_option1
+                        self.logger.warning(
+                            f"⚠️  Max allowed SL {sl_option2:.4f} is above current price {current_market_price:.4f}. "
+                            f"Using {adjusted_sl:.4f} to meet exchange requirement (may exceed max {max_sl_pct * 100:.2f}% from entry)"
+                        )
+
+                    self.logger.warning(
+                        f"⚠️  Stop loss {stop_loss:.4f} adjusted to {adjusted_sl:.4f} for LONG "
+                        f"(current price: {current_market_price:.4f}, entry: {entry_price:.4f})"
+                    )
+                    stop_loss = adjusted_sl
+
+                if take_profit <= current_market_price:
+                    # TP needs adjustment - take the MOST FAVORABLE (higher = more profit)
+                    # Option 1: Just above current price (exchange requirement)
+                    tp_option1 = (
+                        current_market_price * 1.005
+                    )  # 0.5% above current price
+                    # Option 2: Minimum required from entry (risk management limit)
+                    tp_option2 = entry_price * (1 + min_tp_pct)
+
+                    # For LONG, higher TP is better (more profit) - but must be above current price
+                    # Take the maximum (best) that's still above current price
+                    if tp_option2 >= current_market_price:
+                        # Min required TP is valid (above current price) - use the higher one (better)
+                        adjusted_tp = max(tp_option1, tp_option2)
+                    else:
+                        # Min required TP is below current price - must use option 1 to meet exchange requirement
+                        adjusted_tp = tp_option1
+                        self.logger.warning(
+                            f"⚠️  Min required TP {tp_option2:.4f} is below current price {current_market_price:.4f}. "
+                            f"Using {adjusted_tp:.4f} to meet exchange requirement (may be below min {min_tp_pct * 100:.2f}% from entry)"
+                        )
+
+                    self.logger.warning(
+                        f"⚠️  Take profit {take_profit:.4f} adjusted to {adjusted_tp:.4f} for LONG "
+                        f"(current price: {current_market_price:.4f}, entry: {entry_price:.4f})"
+                    )
+                    take_profit = adjusted_tp
 
                 # Ensure TP and SL are not too close to each other (minimum 0.5% difference)
                 if side.lower() == "short":
@@ -833,111 +867,12 @@ class OrderManager:
                         self.logger.warning(
                             f"⚠️  TP and SL too close for {symbol} LONG. Adjusting TP to {take_profit:.4f}"
                         )
-            else:
-                self.logger.warning(
-                    f"⚠️  Could not fetch current market price for {symbol}, proceeding with original TP/SL"
-                )
         except Exception as e:
             self.logger.warning(
                 f"⚠️  Error fetching current market price for {symbol}: {e}, proceeding with original TP/SL"
             )
 
-        # CLAMP SL/TP to required percentages from config BEFORE validation
-        # This ensures values are clamped to the strategy's required percentages (0.25% SL, 0.35% TP)
-        risk_config = self.config.get("risk_management", {})
-        sl_required_percent = risk_config.get("sl_required_percent", 0.0025)  # 0.25%
-        tp_required_percent = risk_config.get("tp_required_percent", 0.0035)  # 0.35%
-
-        # Calculate current percentages
-        if side.lower() == "long":
-            sl_pct = abs((entry_price - stop_loss) / entry_price)
-            tp_pct = abs((take_profit - entry_price) / entry_price)
-        else:  # short
-            sl_pct = abs((stop_loss - entry_price) / entry_price)
-            tp_pct = abs((entry_price - take_profit) / entry_price)
-
-        # Clamp SL to required percentage if it's too far or too close
-        # Use a small tolerance (0.0001%) to account for floating point precision
-        tolerance = 0.000001  # 0.0001% tolerance
-        sl_needs_clamping = False
-        clamp_reason = ""  # Initialize to avoid unbound variable
-
-        if sl_pct < sl_required_percent - tolerance:
-            # SL is too close to entry (too risky) - clamp it further away
-            sl_needs_clamping = True
-            clamp_reason = "too close"
-        elif sl_pct > sl_required_percent + tolerance:
-            # SL is too far from entry (too conservative) - clamp it closer
-            sl_needs_clamping = True
-            clamp_reason = "too far"
-
-        if sl_needs_clamping:
-            # Clamp to required percentage
-            if side.lower() == "long":
-                stop_loss = entry_price * (1 - sl_required_percent)
-            else:  # short
-                stop_loss = entry_price * (1 + sl_required_percent)
-
-            # Recalculate to verify it's within bounds
-            if side.lower() == "long":
-                sl_pct_after = abs((entry_price - stop_loss) / entry_price)
-            else:
-                sl_pct_after = abs((stop_loss - entry_price) / entry_price)
-
-            # If still not at required percentage due to floating point, adjust slightly
-            if abs(sl_pct_after - sl_required_percent) > tolerance:
-                if side.lower() == "long":
-                    stop_loss = entry_price * (
-                        1 - sl_required_percent * 0.9999
-                    )  # 0.01% buffer
-                else:
-                    stop_loss = entry_price * (1 + sl_required_percent * 0.9999)
-
-            self.logger.info(
-                f"🔧 Clamping SL for {symbol} ({side.upper()}): {sl_pct * 100:.4f}% → {sl_required_percent * 100:.2f}% "
-                f"({clamp_reason}, price: {stop_loss:.4f})"
-            )
-
-        # Clamp TP to required percentage if it's too far or too close
-        tp_needs_clamping = False
-        tp_clamp_reason = ""  # Initialize to avoid unbound variable
-
-        if tp_pct < tp_required_percent - tolerance:
-            # TP is too close to entry (too conservative) - clamp it further away
-            tp_needs_clamping = True
-            tp_clamp_reason = "too close"
-        elif tp_pct > tp_required_percent + tolerance:
-            # TP is too far from entry (too aggressive) - clamp it closer
-            tp_needs_clamping = True
-            tp_clamp_reason = "too far"
-
-        if tp_needs_clamping:
-            # Clamp to required percentage
-            if side.lower() == "long":
-                take_profit = entry_price * (1 + tp_required_percent)
-            else:  # short
-                take_profit = entry_price * (1 - tp_required_percent)
-
-            # Recalculate to verify it's within bounds
-            if side.lower() == "long":
-                tp_pct_after = abs((take_profit - entry_price) / entry_price)
-            else:
-                tp_pct_after = abs((entry_price - take_profit) / entry_price)
-
-            # If still not at required percentage due to floating point, adjust slightly
-            if abs(tp_pct_after - tp_required_percent) > tolerance:
-                if side.lower() == "long":
-                    take_profit = entry_price * (
-                        1 + tp_required_percent * 0.9999
-                    )  # 0.01% buffer
-                else:
-                    take_profit = entry_price * (1 - tp_required_percent * 0.9999)
-            self.logger.info(
-                f"🔧 Clamping TP for {symbol} ({side.upper()}): {tp_pct * 100:.4f}% → {tp_required_percent * 100:.2f}% "
-                f"({tp_clamp_reason}, price: {take_profit:.4f})"
-            )
-
-        # Validate risk parameters AFTER clamping
+        # Validate risk parameters
         # This ensures the final TP/SL values are within acceptable ranges
         is_valid, error_msg = self.risk_manager.validate_risk_parameters(
             entry_price, stop_loss, take_profit, side
@@ -1152,6 +1087,7 @@ class OrderManager:
 
         # Final validation: Ensure quantity is properly rounded to step size
         # This prevents "Quantity should be divisible by X" errors from exchange
+        # Use entry price for step size determination
         final_step_size = self._get_quantity_step_size(symbol, entry_price)
         final_quantity = position_data["size"]
 

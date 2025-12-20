@@ -378,6 +378,74 @@ class CoinDCXAPI:
             self.logger.debug(traceback.format_exc())
             return None
 
+    async def _get_ticker_rest(self, symbol: str) -> Optional[dict]:
+        """
+        Get fresh price data from recent trades API (fallback for confirmed signals).
+        Uses the most recent trade price as current market price.
+        """
+        try:
+            # Convert symbol to pair format
+            if not symbol.endswith("USDT"):
+                symbol = symbol + "USDT"
+
+            # Format for futures API (use underscore instead of dash)
+            api_symbol = symbol.replace("USDT", "_USDT")
+            pair = f"B-{api_symbol}"
+
+            # Use the public client for unauthenticated requests
+            public_client = await self._get_public_client()
+
+            # Use trades API - latest price is current market price
+            url = f"{self.base_url}/exchange/v1/derivatives/futures/data/trades"
+            params = {"pair": pair}
+
+            response = await public_client.get(url, params=params)
+
+            if response.status_code == 200:
+                data = response.json()
+
+                # Response is an array of recent trades
+                if isinstance(data, list) and len(data) > 0:
+                    # Get the most recent trade (first in array)
+                    latest_trade = data[0]
+                    latest_price = latest_trade.get("price")
+
+                    if latest_price is not None:
+                        try:
+                            price = float(latest_price)
+                            self.logger.info(
+                                f"Got latest trade price for {symbol}: {price} (from {len(data)} trades)"
+                            )
+                            return {
+                                "last_price": price,
+                                "pair": pair,
+                                "source": "trades_api_fresh",
+                            }
+                        except (ValueError, TypeError) as e:
+                            self.logger.warning(
+                                f"Invalid price format in trade data: {latest_price}"
+                            )
+                            return None
+                    else:
+                        self.logger.warning(
+                            f"No price found in latest trade for {symbol}"
+                        )
+                        return None
+                else:
+                    self.logger.warning(
+                        f"Trades API returned empty or invalid data for {symbol}: {type(data)}"
+                    )
+                    return None
+            else:
+                self.logger.warning(
+                    f"Trades API returned status {response.status_code} for {symbol}"
+                )
+                return None
+
+        except Exception as e:
+            self.logger.warning(f"Error fetching fresh trades data for {symbol}: {e}")
+            return None
+
     async def get_klines(
         self,
         pair: str,
