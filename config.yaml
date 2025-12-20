@@ -4,15 +4,12 @@ trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
   max_open_positions: 10  # Maximum concurrent positions
-  cycle_interval: 60  # Seconds between trading cycles
+  cycle_interval: 5  # Seconds between trading cycles
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
   max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
   fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
 
-  # ASYNC-ONLY TRADING: Discovery configuration
-  discovery_interval_cycles: 5  # Run discovery scan every N cycles (5 = every 50 seconds)
-  max_discovery_symbols: 15  # Maximum symbols to check during discovery (lightweight scan)
 
 risk_management:
   stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
@@ -616,11 +613,11 @@ strategy:
     # Reversal confirmation settings - wait for candles to confirm reversal before entering
     reversal_confirmation:
       enabled: true  # Enable/disable reversal confirmation
-      lookback_candles: 2  # Number of recent candles to analyze for reversal
-      min_consecutive_candles: 2  # Minimum consecutive red/green candles needed for confirmation
+      lookback_candles: 1  # Number of recent candles to analyze for reversal
+      min_consecutive_candles: 1  # Minimum consecutive red/green candles needed for confirmation
       min_candle_body_percent: 0.001  # Minimum candle body size as % of current price (0.001 = 0.1%)
-      strong_candle_multiplier: 3.0  # Candle body must be X times average to be considered strong
-      strong_volume_multiplier: 3.0  # Volume must be X times average to be considered strong
+      strong_candle_multiplier: 2.0  # Candle body must be X times average to be considered strong
+      strong_volume_multiplier: 2.0  # Volume must be X times average to be considered strong
 
       # Reversal monitoring window
       enable_reversal_monitoring: true  # Enable background monitoring for reversal confirmation
@@ -630,11 +627,11 @@ strategy:
     # Continuation confirmation settings - wait for candles to confirm trend continuation
     continuation_confirmation:
       enabled: true  # Enable/disable continuation confirmation
-      lookback_candles: 3  # Number of recent candles to analyze for continuation
-      min_consecutive_candles: 2  # Minimum consecutive red/green candles needed for confirmation
+      lookback_candles: 1  # Number of recent candles to analyze for continuation
+      min_consecutive_candles: 1  # Minimum consecutive red/green candles needed for confirmation
       min_candle_body_percent: 0.001  # Minimum candle body size as % of current price (0.001 = 0.1%)
-      strong_candle_multiplier: 3.0  # Candle body must be X times average to be considered strong
-      strong_volume_multiplier: 3.0  # Volume must be X times average to be considered strong
+      strong_candle_multiplier: 2.0  # Candle body must be X times average to be considered strong
+      strong_volume_multiplier: 2.0  # Volume must be X times average to be considered strong
 
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)
@@ -644,6 +641,14 @@ execution:
 
 exchange:
   base_url: "https://api.coindcx.com"
+
+websocket:
+  enabled: true  # Enable real-time websocket price feeds
+  batch_size: 100  # Number of websocket connections to start per batch
+  max_concurrent_connections: 250  # Maximum concurrent websocket connections
+  connection_timeout: 30  # Timeout for websocket connections (seconds)
+  ping_interval: 25  # Interval to ping websocket connections (seconds)
+  cache_timeout: 30.0  # How long to cache websocket price data (seconds)
 
 logging:
   level: "INFO"  # DEBUG, INFO, WARNING, ERROR

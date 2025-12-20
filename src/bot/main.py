@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Dict, List, Optional
 import yaml
 import pandas as pd
+import socketio
+import hmac
+import hashlib
+import json
 from dotenv import load_dotenv
 
 # Add src to path
@@ -114,8 +118,40 @@ class TradingBot:
         self.symbols = self._get_symbols()
         self.cycle_interval = self.trading_config.get("cycle_interval", 60)  # seconds
 
+        # Websocket configuration
+        self.websocket_config = self.config.get("websocket", {})
+        self.websocket_enabled = self.websocket_config.get("enabled", True)
+        self.websocket_batch_size = self.websocket_config.get("batch_size", 50)
+        self.websocket_max_concurrent = self.websocket_config.get(
+            "max_concurrent_connections", 10
+        )
+        self.websocket_cache_timeout = self.websocket_config.get("cache_timeout", 30.0)
+
         # Reversal monitoring task
         self.reversal_monitoring_task = None
+
+        # Websocket clients for real-time price data
+        self.websocket_clients = {}
+        self.websocket_ping_task = None
+
+        # Websocket connection details
+        self.websocket_endpoint = "wss://stream.coindcx.com"
+        self.websocket_key = "6a0d9ce56a025ecbb8649cdf4030a8805f9e5bb94d617b42"
+        self.websocket_secret = (
+            "7004b1434a58bdda189eb5aca21b410da31335c6479ea94b70779b78183bf9ec"
+        )
+        self.websocket_secret_bytes = bytes(self.websocket_secret, encoding="utf-8")
+        self.websocket_channel = "coindcx"
+        body = {"channel": self.websocket_channel}
+        json_body = json.dumps(body, separators=(",", ":"))
+        self.websocket_signature = hmac.new(
+            self.websocket_secret_bytes, json_body.encode(), hashlib.sha256
+        ).hexdigest()
+
+        # Initialize price cache with configured timeout
+        from bot.core.price_cache import get_price_cache
+
+        self.price_cache = get_price_cache(self.websocket_cache_timeout)
 
         self.logger.info("🤖 Trading bot initialized (FUTURES TRADING ONLY)")
         self.logger.info(f"   Mode: {self.trading_config.get('mode', 'paper')}")
@@ -123,8 +159,182 @@ class TradingBot:
         self.logger.info(f"   Symbols: {len(self.symbols)}")
         self.logger.info("   Strategy: Aggressive 5-Minute Scalping")
 
+        if self.websocket_enabled:
+            self.logger.info("   Price Data: Real-time websocket connections")
+            self.logger.info(f"   Websocket Batch Size: {self.websocket_batch_size}")
+            self.logger.info(
+                f"   Max Concurrent Connections: {self.websocket_max_concurrent}"
+            )
+        else:
+            self.logger.info("   Price Data: REST API only (websockets disabled)")
+
         # Store initial balance (will be fetched in run())
         self.initial_balance = None
+
+    async def _create_symbol_websocket(self, symbol: str):
+        """Create a separate websocket client for a specific symbol"""
+        # Use the shared price cache instance
+        price_cache = self.price_cache
+
+        # Create new client instance for this symbol
+        sio = socketio.AsyncClient()
+
+        @sio.event
+        async def connect():
+            try:
+                # Join authenticated channel
+                await sio.emit(
+                    "join",
+                    {
+                        "channelName": "coindcx",
+                        "authSignature": self.websocket_signature,
+                        "apiKey": self.websocket_key,
+                    },
+                )
+
+                # Convert symbol to websocket format and subscribe
+                websocket_symbol = symbol.replace("USDT", "_USDT")
+                channel = f"B-{websocket_symbol}@prices-futures"
+                await sio.emit("join", {"channelName": channel})
+                self.logger.info(f"📡 {symbol} subscribed to: {channel}")
+
+            except Exception as e:
+                self.logger.error(f"❌ Error subscribing {symbol}: {e}")
+
+        @sio.event
+        async def disconnect():
+            self.logger.info(f"❌ {symbol} websocket disconnected!")
+
+        @sio.event
+        async def connect_error(data):
+            self.logger.error(f"❌ {symbol} connection error: {data}")
+
+        @sio.on("price-change")  # pyright: ignore[reportOptionalCall]
+        async def on_price_change(response):
+            try:
+                # Parse price data - we know exactly which symbol this is!
+                if "data" in response:
+                    data_str = response["data"]
+                    if isinstance(data_str, str):
+                        data = json.loads(data_str)
+                    else:
+                        data = data_str
+
+                    timestamp = data.get("T")
+                    price_str = data.get("p")
+
+                    if timestamp and price_str:
+                        price = float(price_str)
+                        # Update cache with known symbol (no identification needed!)
+                        price_cache.update_price(symbol, price)
+                        # Only log significant price changes to reduce noise
+                        self.logger.debug(f"💰 {symbol}: ${price:.4f}")
+
+            except Exception as e:
+                self.logger.error(f"❌ Error processing {symbol} price update: {e}")
+
+        # Connect the websocket
+        try:
+            await sio.connect(self.websocket_endpoint, transports="websocket")
+            return sio
+        except Exception as e:
+            self.logger.error(f"❌ Failed to connect {symbol} websocket: {e}")
+            return None
+
+    async def _start_websocket_clients(self):
+        """Start separate websocket clients for all symbols in configurable batches"""
+        if not self.websocket_enabled:
+            self.logger.info("🔌 Websocket connections disabled in config")
+            return 0
+
+        total_symbols = len(self.symbols)
+        batch_size = self.websocket_batch_size
+        max_concurrent = self.websocket_max_concurrent
+
+        self.logger.info(
+            f"🚀 Starting websocket clients for all {total_symbols} symbols in batches of {batch_size}"
+        )
+
+        successful_connections = 0
+
+        # Process symbols in batches
+        for batch_start in range(0, total_symbols, batch_size):
+            batch_end = min(batch_start + batch_size, total_symbols)
+            batch_symbols = self.symbols[batch_start:batch_end]
+
+            self.logger.info(
+                f"📦 Processing batch {batch_start // batch_size + 1}: symbols {batch_start + 1}-{batch_end}"
+            )
+
+            # Start clients in this batch with rate limiting
+            semaphore = asyncio.Semaphore(max_concurrent)
+
+            async def start_client_with_limit(symbol):
+                async with semaphore:
+                    client = await self._create_symbol_websocket(symbol)
+                    if client:
+                        self.websocket_clients[symbol] = client
+                        return True
+                    return False
+
+            # Create tasks for this batch
+            tasks = [start_client_with_limit(symbol) for symbol in batch_symbols]
+
+            # Execute batch with small delays between groups to avoid overwhelming
+            batch_results = []
+            for i in range(0, len(tasks), max_concurrent):
+                batch_tasks = tasks[i : i + max_concurrent]
+                results = await asyncio.gather(*batch_tasks, return_exceptions=True)
+                batch_results.extend(results)
+
+                # Small delay between concurrent groups
+                if i + max_concurrent < len(tasks):
+                    await asyncio.sleep(0.2)
+
+            # Process results
+            batch_successful = 0
+            for symbol, result in zip(batch_symbols, batch_results):
+                if isinstance(result, Exception):
+                    self.logger.error(
+                        f"❌ Failed to create client for {symbol}: {result}"
+                    )
+                elif result:
+                    batch_successful += 1
+                    successful_connections += 1
+
+            self.logger.info(
+                f"✅ Batch completed: {batch_successful}/{len(batch_symbols)} connections"
+            )
+
+            # Delay between batches to allow system to stabilize
+            if batch_end < total_symbols:
+                await asyncio.sleep(1.0)
+
+        self.logger.info(
+            f"🎉 Websocket startup complete: {successful_connections}/{total_symbols} successful connections"
+        )
+
+        # Summary
+        failed_connections = total_symbols - successful_connections
+        if failed_connections > 0:
+            self.logger.warning(
+                f"⚠️ {failed_connections} symbols will use REST API for price data"
+            )
+        else:
+            self.logger.info("🎯 All symbols now have real-time websocket price feeds!")
+
+        return successful_connections
+
+    async def _ping_websocket_clients(self):
+        """Keep all websocket connections alive"""
+        while True:
+            await asyncio.sleep(25)
+            for symbol, client in self.websocket_clients.items():
+                try:
+                    if client and client.connected:
+                        await client.emit("ping", {"data": "Ping message"})
+                except Exception as e:
+                    self.logger.error(f"❌ Error pinging {symbol}: {e}")
 
     async def _log_detailed_trade_info(
         self, signal: Dict, account_balance: float
@@ -1033,6 +1243,21 @@ class TradingBot:
             )
             self.logger.info("🔄 Started background reversal monitoring task")
 
+        # Start websocket clients for real-time price data
+        self.logger.info("🔌 Initializing websocket price feeds...")
+        successful_ws_connections = await self._start_websocket_clients()
+
+        if successful_ws_connections > 0:
+            # Start ping task to keep websocket connections alive
+            self.websocket_ping_task = asyncio.create_task(
+                self._ping_websocket_clients()
+            )
+            self.logger.info("🔄 Started websocket connection maintenance")
+        else:
+            self.logger.warning(
+                "⚠️  No websocket connections established - falling back to REST API only"
+            )
+
         try:
             while True:
                 await self.run_cycle()
@@ -1057,6 +1282,29 @@ class TradingBot:
                 except asyncio.CancelledError:
                     pass
                 self.logger.info("🔄 Reversal monitoring task cancelled")
+
+            # Cancel websocket ping task
+            if self.websocket_ping_task and not self.websocket_ping_task.done():
+                self.websocket_ping_task.cancel()
+                try:
+                    await self.websocket_ping_task
+                except asyncio.CancelledError:
+                    pass
+                self.logger.info("🔌 Websocket ping task cancelled")
+
+            # Disconnect all websocket clients
+            if self.websocket_clients:
+                self.logger.info("🔌 Disconnecting websocket clients...")
+                disconnect_tasks = []
+                for symbol, client in self.websocket_clients.items():
+                    if client:
+                        disconnect_tasks.append(client.disconnect())
+
+                if disconnect_tasks:
+                    await asyncio.gather(*disconnect_tasks, return_exceptions=True)
+                    self.logger.info(
+                        f"🔌 Disconnected {len(self.websocket_clients)} websocket clients"
+                    )
 
             await self.api.close()
             self.logger.info("👋 Bot shutdown complete")

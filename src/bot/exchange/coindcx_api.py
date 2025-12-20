@@ -21,6 +21,7 @@ import json
 import websockets
 from typing import List, Optional, Callable
 import pandas as pd
+from ..core.price_cache import get_price_cache
 
 
 class CoinDCXAPI:
@@ -326,11 +327,9 @@ class CoinDCXAPI:
     async def get_ticker(self, pair: str) -> Optional[dict]:
         """
         Get ticker data for a pair (real-time last price).
-        Uses CoinDCX public orderbook API to get the current market price (best bid/ask).
+        Uses websocket price cache only - no REST API fallbacks.
 
-        API: GET https://public.coindcx.com/market_data/orderbook?pair=B-BNB_USDT
-        Response format: {'timestamp': ..., 'asks': {'price': 'qty', ...}, 'bids': {'price': 'qty', ...}}
-        Current price = (best_bid + best_ask) / 2 or best_ask for sell orders
+        Returns cached price from websocket if available, otherwise None.
         """
         try:
             # Convert symbol to pair format if needed
@@ -345,130 +344,33 @@ class CoinDCXAPI:
                     )
                     return None
 
-            # Use public orderbook endpoint to get current market price
-            # This gives us the best bid/ask prices (most accurate current price)
-            public_base_url = "https://public.coindcx.com"
-            url = f"{public_base_url}/market_data/orderbook"
-            params = {"pair": pair}
+            # Extract symbol from pair for cache lookup
+            # Remove prefix (B-, I-, KC-) and suffix (@prices-futures) if present
+            symbol = pair
+            if symbol.startswith(("B-", "I-", "KC-")):
+                symbol = symbol.split("-", 1)[1]
+            if "@" in symbol:
+                symbol = symbol.split("@")[0]
 
-            client = await self._get_client()
-            response = await client.request("GET", url, params=params)
-            response.raise_for_status()
-            orderbook = response.json()
+            # Get price from websocket cache only
+            price_cache = get_price_cache()
+            cached_price = price_cache.get_price(symbol)
 
-            # Response format: {'timestamp': ..., 'asks': {'price': 'qty', ...}, 'bids': {'price': 'qty', ...}}
-            if orderbook and isinstance(orderbook, dict):
-                asks = orderbook.get("asks", {})
-                bids = orderbook.get("bids", {})
-
-                if asks and bids:
-                    # Get best ask (lowest sell price) and best bid (highest buy price)
-                    # Convert string keys to float and sort
-                    ask_prices = sorted([float(p) for p in asks.keys()])
-                    bid_prices = sorted([float(p) for p in bids.keys()], reverse=True)
-
-                    if ask_prices and bid_prices:
-                        best_ask = ask_prices[0]  # Lowest ask (sell price)
-                        best_bid = bid_prices[0]  # Highest bid (buy price)
-
-                        # Use mid-price (average of best bid and ask) as current price
-                        current_price = (best_ask + best_bid) / 2.0
-
-                        self.logger.debug(
-                            f"Orderbook for {pair}: Best bid={best_bid:.4f}, Best ask={best_ask:.4f}, "
-                            f"Mid price={current_price:.4f}"
-                        )
-
-                        return {
-                            "last_price": current_price,
-                            "pair": pair,
-                            "best_bid": best_bid,
-                            "best_ask": best_ask,
-                        }
-                    else:
-                        self.logger.warning(
-                            f"Empty asks or bids in orderbook for {pair}"
-                        )
-                else:
-                    self.logger.warning(
-                        f"Missing asks or bids in orderbook for {pair}: {orderbook}"
-                    )
+            if cached_price is not None:
+                self.logger.debug(
+                    f"Using cached price for {symbol}: {cached_price:.6f} (from websocket)"
+                )
+                return {
+                    "last_price": cached_price,
+                    "pair": pair,
+                    "source": "websocket_cache",
+                }
             else:
-                self.logger.warning(
-                    f"Invalid orderbook response for {pair}: {orderbook}"
-                )
-
-            # Fallback 1: Try trade_history endpoint
-            try:
-                url = f"{public_base_url}/market_data/trade_history"
-                params = {"pair": pair, "limit": 1}
-                response = await client.request("GET", url, params=params)
-                response.raise_for_status()
-                trades = response.json()
-
-                if trades and isinstance(trades, list) and len(trades) > 0:
-                    latest_trade = trades[0]
-                    if isinstance(latest_trade, dict):
-                        price = latest_trade.get("p")
-                        if price is not None:
-                            self.logger.debug(
-                                f"Using trade_history price for {pair}: {price}"
-                            )
-                            return {"last_price": float(price), "pair": pair}
-            except Exception as trade_error:
                 self.logger.debug(
-                    f"Trade history fallback failed for {pair}: {trade_error}"
+                    f"No cached price available for {symbol} - websocket not connected or no data"
                 )
+                return None
 
-            # Fallback 2: Use latest candlestick close price (for markets with empty orderbook but existing market)
-            try:
-                # Get the most recent candlestick (last 1 minute)
-                klines = await self.get_klines(pair, "1m", limit=1)
-                if (
-                    klines is not None
-                    and not klines.empty
-                    and "close" in klines.columns
-                ):
-                    latest_close = float(klines.iloc[-1]["close"])
-                    # Log warning only once per symbol (use debug for subsequent calls to reduce noise)
-                    if not hasattr(self, "_liquidity_warnings"):
-                        self._liquidity_warnings = set()
-
-                    if pair not in self._liquidity_warnings:
-                        self.logger.warning(
-                            f"⚠️  Orderbook empty for {pair}, using latest candlestick close price: {latest_close:.6f} "
-                            f"(Market exists but has no liquidity - orders may not execute immediately)"
-                        )
-                        self._liquidity_warnings.add(pair)
-                    else:
-                        self.logger.debug(
-                            f"Orderbook empty for {pair}, using candlestick price: {latest_close:.6f}"
-                        )
-
-                    return {
-                        "last_price": latest_close,
-                        "pair": pair,
-                        "source": "candlestick_fallback",
-                        "liquidity_warning": True,
-                    }
-            except Exception as kline_error:
-                self.logger.debug(
-                    f"Candlestick fallback failed for {pair}: {kline_error}"
-                )
-
-            # Fallback 3: Try traditional ticker endpoint (may not work for futures)
-            try:
-                response = await self._make_request(
-                    "GET", "/exchange/ticker", params={"pair": pair}
-                )
-                if response and "last_price" in response:
-                    return response
-            except Exception as fallback_error:
-                self.logger.debug(
-                    f"Fallback ticker endpoint also failed for {pair}: {fallback_error}"
-                )
-
-            return None
         except Exception as e:
             self.logger.warning(f"Error fetching ticker for {pair}: {e}")
             import traceback
