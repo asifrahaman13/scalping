@@ -105,6 +105,39 @@ class VolumeProfile:
                 lvns.append(price)
         return lvns
 
+    def _calculate_balance_duration(
+        self, window_df: pd.DataFrame, val_low: float, val_high: float
+    ) -> int:
+        """
+        Calculate how many consecutive candles the market has been in balance
+        (close price within value area).
+
+        Args:
+            window_df: DataFrame with price data
+            val_low: Value area low
+            val_high: Value area high
+
+        Returns:
+            Number of consecutive candles where close was within value area
+        """
+        if window_df is None or len(window_df) == 0:
+            return 0
+
+        balance_count = 0
+
+        # Iterate backwards from most recent candle
+        for i in range(len(window_df) - 1, -1, -1):
+            close_price = window_df.iloc[i]["close"]
+
+            # Check if this candle is in balance
+            if val_low <= close_price <= val_high:
+                balance_count += 1
+            else:
+                # Stop counting when we hit the first out-of-balance candle
+                break
+
+        return balance_count
+
     def compute(self, df: pd.DataFrame) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Compute volume profile stats for the latest window of data.
@@ -129,6 +162,9 @@ class VolumeProfile:
         val_low, val_high = self._value_area(hist, edges)
         lvns = self._lvns(hist, edges)
 
+        # Calculate balance duration (consecutive candles within value area)
+        balance_candles = self._calculate_balance_duration(window_df, val_low, val_high)
+
         out = {
             "poc": poc_price,
             "value_area_low": val_low,
@@ -137,10 +173,12 @@ class VolumeProfile:
             "hist": hist,
             "edges": edges,
             "window": self.window,
+            "balance_candles": balance_candles,
         }
         self.logger.debug(
             f"[PROFILE] window={self.window} bins={self.bins} "
-            f"poc={poc_price:.4f} va=[{val_low:.4f}, {val_high:.4f}] lvns={len(lvns)}"
+            f"poc={poc_price:.4f} va=[{val_low:.4f}, {val_high:.4f}] lvns={len(lvns)} "
+            f"balance_candles={balance_candles}"
         )
         return out
 

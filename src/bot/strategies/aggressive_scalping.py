@@ -581,11 +581,7 @@ class AggressiveScalpingStrategy:
             initiative = volume_expansion or range_expansion
 
             # Check minimum balance duration (avoid micro ranges)
-            # TODO: Implement proper balance duration tracking in volume_profile.py
-            # For now, assume sufficient balance (will be enhanced later)
-            balance_duration = profile.get(
-                "balance_candles", 50
-            )  # Default to sufficient
+            balance_duration = profile.get("balance_candles", 0)
             sufficient_balance = (
                 balance_duration >= 10
             )  # At least 10 candles in balance
@@ -648,11 +644,7 @@ class AggressiveScalpingStrategy:
             initiative = volume_expansion or range_expansion
 
             # Check minimum balance duration (avoid micro ranges)
-            # TODO: Implement proper balance duration tracking in volume_profile.py
-            # For now, assume sufficient balance (will be enhanced later)
-            balance_duration = profile.get(
-                "balance_candles", 50
-            )  # Default to sufficient
+            balance_duration = profile.get("balance_candles", 0)
             sufficient_balance = (
                 balance_duration >= 10
             )  # At least 10 candles in balance
