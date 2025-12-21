@@ -139,9 +139,6 @@ class TradingBot:
         self.candle_cache: Dict[str, pd.DataFrame] = {}
         self.last_candle_timestamp: Dict[str, int] = {}
 
-        # Reversal monitoring task
-        self.reversal_monitoring_task = None
-
         # Websocket clients for real-time price data
         self.websocket_clients = {}
         self.websocket_ping_task = None
@@ -555,7 +552,10 @@ class TradingBot:
                 pass
 
     async def _log_confirmed_signal_info(
-        self, signal: Dict, monitoring_data: Dict, account_balance: float
+        self,
+        signal: Dict,
+        monitoring_data: Optional[Dict] = None,
+        account_balance: float = 0.0,
     ) -> None:
         """Log confirmed signal information to an Excel file for analysis."""
         import os
@@ -627,9 +627,11 @@ class TradingBot:
                 "Pattern_Type": [signal.get("pattern_type", "N/A")],
                 "Pattern_Reason": [signal.get("pattern_reason", "N/A")],
                 "Monitoring_Duration_Minutes": [
-                    monitoring_data.get("monitoring_duration_minutes", 0)
+                    (monitoring_data or {}).get("monitoring_duration_minutes", 0)
                 ],
-                "Start_Monitoring_Time": [monitoring_data.get("start_time", "N/A")],
+                "Start_Monitoring_Time": [
+                    (monitoring_data or {}).get("start_time", "N/A")
+                ],
                 "Confirmation_Time": [datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
             }
 
@@ -761,7 +763,7 @@ class TradingBot:
                     f.write(f"Pattern Type: {signal.get('pattern_type', 'N/A')}\n")
                     f.write(f"Pattern Reason: {signal.get('pattern_reason', 'N/A')}\n")
                     f.write(
-                        f"Monitoring Duration: {monitoring_data.get('monitoring_duration_minutes', 0)} minutes\n"
+                        f"Monitoring Duration: {(monitoring_data or {}).get('monitoring_duration_minutes', 0)} minutes\n"
                     )
                     f.write(f"Error creating Excel: {e}\n")
                 self.logger.info(
@@ -1316,67 +1318,6 @@ class TradingBot:
         # Check existing positions
         await self._check_positions()
 
-        # Check for confirmed signals from async reversal monitoring
-        confirmed_signals = await self.strategy.check_monitored_symbols_async()
-        if confirmed_signals:
-            self.logger.info(
-                f"🎯 MAIN LOOP: Processing {len(confirmed_signals)} confirmed signals from async monitoring"
-            )
-
-        for signal in confirmed_signals:
-            try:
-                self.logger.info(
-                    f"🎯🎯🎯🎯🎯🎯🎯🎯 CONFIRMED SIGNAL from async monitoring: {signal['symbol']} {signal['side'].upper()} "
-                    f"@ {signal['entry_price']:.4f} (confidence: {signal['confidence']:.2f})"
-                )
-
-                # Get account balance for signal logging
-                balance = await self._get_account_balance()
-                self.logger.info(f"💰 Account balance for signal: {balance:.2f}")
-
-                # Log confirmed signal details to Excel for analysis
-                monitoring_data = self.strategy.monitored_symbols.get(
-                    signal["symbol"], {}
-                )
-                await self._log_confirmed_signal_info(signal, monitoring_data, balance)
-
-                # Extract signal details
-                symbol = signal["symbol"]
-                side = signal["side"]
-                entry_price = signal["entry_price"]
-                stop_loss = signal["stop_loss"]
-                take_profit = signal["take_profit"]
-
-                # Log detailed trade information to file
-                await self._log_detailed_trade_info(signal, balance)
-
-                # Log trade details
-                self.logger.info(
-                    f"📋 Executing ASYNC signal: {symbol} {side.upper()} "
-                    f"@ {entry_price:.4f} SL={stop_loss:.4f} TP={take_profit:.4f}"
-                )
-
-                # Execute trade
-                result = await self.order_manager.execute_trade(
-                    symbol=symbol,
-                    side=side,
-                    entry_price=entry_price,
-                    stop_loss=stop_loss,
-                    take_profit=take_profit,
-                    account_balance=balance,
-                )
-
-                if result:
-                    self.logger.info(f"✅ ASYNC trade executed successfully: {result}")
-                else:
-                    self.logger.warning(
-                        "⚠️ ASYNC trade execution returned None/empty result"
-                    )
-            except Exception as e:
-                self.logger.error(
-                    f"❌ Error executing confirmed signal for {signal['symbol']}: {e}"
-                )
-
         # Process all symbols in parallel batches
         max_concurrent = self.config.get("trading", {}).get(
             "max_concurrent_symbols", 20
@@ -1570,18 +1511,6 @@ class TradingBot:
             else:
                 self.logger.warning("📝 Continuing in paper mode with default balance")
 
-        # Start reversal monitoring task
-        reversal_config = (
-            self.config.get("strategy", {})
-            .get("aggressive_scalping", {})
-            .get("reversal_confirmation", {})
-        )
-        if reversal_config.get("enable_reversal_monitoring", True):
-            self.reversal_monitoring_task = asyncio.create_task(
-                self.strategy.run_async_monitoring()
-            )
-            self.logger.info("🔄 Started background reversal monitoring task")
-
         # Start websocket clients for real-time price data
         self.logger.info("🔌 Initializing websocket price feeds...")
         successful_ws_connections = await self._start_websocket_clients()
@@ -1623,18 +1552,6 @@ class TradingBot:
 
             self.logger.error(traceback.format_exc())
         finally:
-            # Cancel reversal monitoring task
-            if (
-                self.reversal_monitoring_task
-                and not self.reversal_monitoring_task.done()
-            ):
-                self.reversal_monitoring_task.cancel()
-                try:
-                    await self.reversal_monitoring_task
-                except asyncio.CancelledError:
-                    pass
-                self.logger.info("🔄 Reversal monitoring task cancelled")
-
             # Cancel websocket ping task
             if self.websocket_ping_task and not self.websocket_ping_task.done():
                 self.websocket_ping_task.cancel()

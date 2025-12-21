@@ -607,6 +607,11 @@ strategy:
     vwap_min_distance_percent: 0.02  # Minimum percentage distance between VWAP and current price (1% = 0.01)
 
     # Fabian Scalping: Direct entry after market analysis - no confirmation needed
+    max_vwap_slope: 0.0004  # Maximum VWAP slope before rejecting mean reversion (0.04%)
+    max_lvn_distance: 0.002  # Maximum distance from LVN to current price for validity (0.2%)
+    atr_period: 14  # Period for ATR calculation (number of candles)
+    atr_stop_multiplier: 0.8  # ATR multiplier for stop loss calculation (0.8 = 80% of ATR)
+    time_stop_minutes: 5  # Cancel unfilled orders after X minutes
 
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)
@@ -626,7 +631,7 @@ websocket:
   cache_timeout: 30.0  # How long to cache websocket price data (seconds)
 
 logging:
-  level: "DEBUG"  # DEBUG, INFO, WARNING, ERROR
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
   file: "logs/bot.log"
 
 

@@ -19,7 +19,7 @@ Key Rules:
 
 import pandas as pd
 from typing import Dict, Optional
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 import logging
 
 from bot.indicators.volume_profile import VolumeProfile
@@ -59,6 +59,32 @@ class AggressiveScalpingStrategy:
         )
 
         # Fabian Scalping: No reversal/continuation confirmation needed
+
+        # Stub method for compatibility (not used in Fabian approach)
+        self.data_fetcher_callback = None
+
+        # VWAP slope check for mean reversion validity
+        self.max_vwap_slope = strategy_config.get(
+            "max_vwap_slope", 0.0004
+        )  # Maximum slope before rejecting (0.04%)
+
+        # LVN quality filters
+        self.max_lvn_distance = strategy_config.get(
+            "max_lvn_distance", 0.002
+        )  # Max distance from LVN for validity (0.2%)
+
+        # ATR calculation parameters
+        self.atr_period = strategy_config.get(
+            "atr_period", 14
+        )  # Period for ATR calculation (number of candles)
+        self.atr_stop_multiplier = strategy_config.get(
+            "atr_stop_multiplier", 0.8
+        )  # ATR multiplier for stops (0.8 = 80%)
+
+        # Time-based failure
+        self.time_stop_minutes = strategy_config.get(
+            "time_stop_minutes", 5
+        )  # Cancel unfilled orders after X minutes
 
         # Timeframe config
         self.analysis_timeframe = strategy_config.get(
@@ -198,24 +224,47 @@ class AggressiveScalpingStrategy:
         direction = None
         is_imbalanced = is_out_of_balance  # Use the actual imbalance check
 
-        # SIMPLE VWAP-BASED DIRECTION: Check VWAP vs current price with minimum distance requirement
+        # VWAP-BASED DIRECTION: Check VWAP slope and distance for mean reversion validity
 
         if "vwap" in df_1m.columns and not df_1m.empty:
             current_vwap = df_1m.iloc[-1]["vwap"]
             vwap_distance_pct = abs(current_vwap - current_price) / current_price
 
-            # Check if VWAP distance meets minimum requirement
-            if vwap_distance_pct >= self.vwap_min_distance_percent:
-                if current_vwap > current_price:
-                    direction = "long"  # VWAP significantly above price = bullish (buy)
-                elif current_vwap < current_price:
-                    direction = (
-                        "short"  # VWAP significantly below price = bearish (sell)
+            # FIX #1: Check VWAP slope deceleration before setting direction
+            # Reject if VWAP is still trending strongly (would cause bad mean reversion trades)
+            vwap_slope = 0.0
+            if len(df_1m) >= 10:
+                vwap_series = df_1m["vwap"].tail(10)
+                vwap_slope = (
+                    vwap_series.iloc[-1] - vwap_series.iloc[0]
+                ) / vwap_series.iloc[0]
+
+                # If VWAP slope is too steep, reject mean reversion (trending market)
+                if abs(vwap_slope) > self.max_vwap_slope:
+                    self.logger.debug(
+                        f"[{self.__class__.__name__}] VWAP slope {vwap_slope:.6f} too steep "
+                        f"(max: {self.max_vwap_slope:.6f}) - rejecting mean reversion"
                     )
+                    direction = None  # Explicitly reject
+                    is_imbalanced = (
+                        False  # Market is trending, not imbalanced for mean reversion
+                    )
+                else:
+                    # VWAP slope is acceptable, proceed with distance check
+                    if vwap_distance_pct >= self.vwap_min_distance_percent:
+                        if current_vwap > current_price:
+                            direction = "long"  # Mean reversion to VWAP
+                        elif current_vwap < current_price:
+                            direction = "short"  # Mean reversion to VWAP
+                    else:
+                        self.logger.debug(
+                            f"[{self.__class__.__name__}] VWAP distance {vwap_distance_pct:.4f} "
+                            f"below minimum {self.vwap_min_distance_percent:.4f}"
+                        )
             else:
+                # Not enough VWAP data for slope calculation
                 self.logger.debug(
-                    f"[{self.__class__.__name__}] VWAP distance {vwap_distance_pct:.4f} "
-                    f"below minimum {self.vwap_min_distance_percent:.4f}"
+                    f"[{self.__class__.__name__}] Insufficient VWAP data for slope check"
                 )
         # If VWAP distance doesn't meet requirement or VWAP not available, no direction (neutral)
 
@@ -265,8 +314,26 @@ class AggressiveScalpingStrategy:
         val_low = profile.get("value_area_low", current_price)
         val_high = profile.get("value_area_high", current_price)
 
-        # Find swing points
-        swings = self.order_flow.find_swing_points(df_5m, lookback=20)
+        # Note: Swing points no longer used - replaced with ATR-based stops
+
+        # Calculate ATR for stop loss positioning
+        if len(df_5m) >= self.atr_period:
+            # Simple ATR calculation
+            df_5m_copy = df_5m.copy()
+            df_5m_copy["high_low"] = df_5m_copy["high"] - df_5m_copy["low"]
+            df_5m_copy["high_close"] = abs(
+                df_5m_copy["high"] - df_5m_copy["close"].shift(1)
+            )
+            df_5m_copy["low_close"] = abs(
+                df_5m_copy["low"] - df_5m_copy["close"].shift(1)
+            )
+            df_5m_copy["true_range"] = df_5m_copy[
+                ["high_low", "high_close", "low_close"]
+            ].max(axis=1)
+            atr = df_5m_copy["true_range"].rolling(self.atr_period).mean().iloc[-1]  # pyright: ignore[reportAttributeAccessIssue]
+        else:
+            # Fallback ATR calculation
+            atr = abs(df_5m["high"].iloc[-1] - df_5m["low"].iloc[-1]) * 0.5
 
         # Determine entry location based on direction
         entry_price = None
@@ -276,20 +343,29 @@ class AggressiveScalpingStrategy:
         if direction == "long":
             # For long: enter near LVN or value area low
             if lvns:
-                # Use LVN closest to current price but below
-                valid_lvns = [lvn for lvn in lvns if lvn < current_price]
-                if valid_lvns:
-                    entry_price = max(valid_lvns)
-                else:
-                    entry_price = val_low
-            else:
-                entry_price = val_low
+                # FIX #3: LVN quality filter - only use high-quality LVNs
+                # Filter LVNs that are not too far from current price and haven't been invalidated
+                quality_lvns = [
+                    lvn
+                    for lvn in lvns
+                    if abs(lvn - current_price) / current_price <= self.max_lvn_distance
+                ]
 
-            # Stop loss: below the entry (use swing low or 0.5% below)
-            if swings["swing_lows"]:
-                stop_loss = min(swings["swing_lows"])
+                if quality_lvns:
+                    # Use LVN closest to current price but below it
+                    valid_lvns = [lvn for lvn in quality_lvns if lvn < current_price]
+                    if valid_lvns:
+                        entry_price = max(valid_lvns)  # Closest LVN below current price
+                    else:
+                        entry_price = val_low  # Fallback to value area
+                else:
+                    entry_price = val_low  # No quality LVNs found
             else:
-                stop_loss = entry_price * 0.995  # 0.5% below
+                entry_price = val_low  # No LVNs at all
+
+            # FIX #4: ATR-based stop loss instead of swing extremes
+            # Better: stop_loss = entry_price - atr * multiplier
+            stop_loss = entry_price - (atr * self.atr_stop_multiplier)
 
             # Ensure SL doesn't exceed maximum
             max_sl_price = entry_price * (1 - self.sl_max_percent)
@@ -339,20 +415,29 @@ class AggressiveScalpingStrategy:
         elif direction == "short":
             # For short: enter near LVN or value area high
             if lvns:
-                # Use LVN closest to current price but above
-                valid_lvns = [lvn for lvn in lvns if lvn > current_price]
-                if valid_lvns:
-                    entry_price = min(valid_lvns)
-                else:
-                    entry_price = val_high
-            else:
-                entry_price = val_high
+                # FIX #3: LVN quality filter - only use high-quality LVNs
+                # Filter LVNs that are not too far from current price and haven't been invalidated
+                quality_lvns = [
+                    lvn
+                    for lvn in lvns
+                    if abs(lvn - current_price) / current_price <= self.max_lvn_distance
+                ]
 
-            # Stop loss: above the entry (use swing high or 0.5% above)
-            if swings["swing_highs"]:
-                stop_loss = max(swings["swing_highs"])
+                if quality_lvns:
+                    # Use LVN closest to current price but above it
+                    valid_lvns = [lvn for lvn in quality_lvns if lvn > current_price]
+                    if valid_lvns:
+                        entry_price = min(valid_lvns)  # Closest LVN above current price
+                    else:
+                        entry_price = val_high  # Fallback to value area
+                else:
+                    entry_price = val_high  # No quality LVNs found
             else:
-                stop_loss = entry_price * 1.005  # 0.5% above
+                entry_price = val_high  # No LVNs at all
+
+            # FIX #4: ATR-based stop loss instead of swing extremes
+            # Better: stop_loss = entry_price + atr * multiplier
+            stop_loss = entry_price + (atr * self.atr_stop_multiplier)
 
             # Ensure SL doesn't exceed maximum
             min_sl_price = entry_price * (1 + self.sl_max_percent)
@@ -490,6 +575,14 @@ class AggressiveScalpingStrategy:
             "confidence": confidence,
         }
 
+    def set_data_fetcher(self, callback):
+        """
+        Stub method for compatibility with main bot initialization.
+        Not used in Fabian scalping approach.
+        """
+        # Store for compatibility but don't use
+        self.data_fetcher_callback = callback
+
     def generate_signal(
         self,
         symbol: str,
@@ -553,6 +646,48 @@ class AggressiveScalpingStrategy:
             f"[{symbol}] ✅ Market IMBALANCED - Direction: {direction.upper()}"
         )
 
+        # FIX #5: Use breakout detection as a DISABLE signal, not entry signal
+        # If breakout is detected, cancel mean reversion (conflicts with trending market)
+        breakout_check = self.detect_breakout(df_5m, direction)
+        if breakout_check["has_breakout"]:
+            self.logger.info(
+                f"[{symbol}] ❌ BREAKOUT DETECTED - Cancelling mean reversion signal "
+                f"(reason: {breakout_check.get('reason', 'breakout detected')})"
+            )
+            return None  # Disable mean reversion when breakout occurs
+
+        # FIX #6: Order Flow as FINAL GATE - Check aggression exhaustion
+        # For Fabian trading, we need to see aggression slowing/absorption
+        session = self._get_current_session(timestamp)
+        aggression = self.order_flow.detect_aggression(
+            df_1m, session=session, lookback=20
+        )
+
+        # Check if opposing aggression is exhausted (key Fabian signal)
+        if direction == "long":
+            # For LONG: Need aggressive SELLING to have stalled/absorbed
+            # Recent candles should show less sell aggression than earlier ones
+            if aggression["sell_count"] > 0 and aggression["sell_aggression"]:
+                self.logger.debug(
+                    f"[{symbol}] ❌ LONG: Sell aggression still active "
+                    f"(sell_count: {aggression['sell_count']}, level: {aggression['aggression_level']:.1f})"
+                )
+                return None
+        else:  # short
+            # For SHORT: Need aggressive BUYING to have slowed/absorbed
+            # Recent candles should show less buy aggression than earlier ones
+            if aggression["buy_count"] > 0 and aggression["buy_aggression"]:
+                self.logger.debug(
+                    f"[{symbol}] ❌ SHORT: Buy aggression still active "
+                    f"(buy_count: {aggression['buy_count']}, level: {aggression['aggression_level']:.1f})"
+                )
+                return None
+
+        self.logger.info(
+            f"[{symbol}] ✅ ORDER FLOW GATE PASSED - {direction.upper()} aggression exhausted "
+            f"(level: {aggression['aggression_level']:.1f}, big_orders: {len(aggression['big_orders'])})"
+        )
+
         # 🎯 Fabian Scalping: Direct entry after market analysis passes
         # No reversal confirmation, no async monitoring - place limit order immediately
 
@@ -568,6 +703,7 @@ class AggressiveScalpingStrategy:
             return None
 
         # Create signal data for limit order placement
+        signal_timestamp = datetime.now()
         signal_data = {
             "symbol": symbol,
             "side": direction,  # Use "side" to match _execute_signal expectations
@@ -580,7 +716,11 @@ class AggressiveScalpingStrategy:
             "location": location,
             "session": self._get_current_session(timestamp),
             "signal_type": "fabian_limit",
-            "timestamp": datetime.now(),
+            "timestamp": signal_timestamp,
+            # FIX #6: Time-based failure prevention
+            "time_stop_minutes": self.time_stop_minutes,  # For order manager to cancel unfilled orders
+            "expiry_timestamp": signal_timestamp
+            + timedelta(minutes=self.time_stop_minutes),
         }
 
         self.logger.info(
