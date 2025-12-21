@@ -149,6 +149,8 @@ class TradingBot:
         # Websocket clients for real-time price data
         self.websocket_clients = {}
         self.websocket_ping_task = None
+        self.websocket_reconnection_task = None
+        self.websocket_reconnection_attempts = {}  # Track reconnection attempts per symbol
 
         # Websocket connection details
         self.websocket_endpoint = "wss://stream.coindcx.com"
@@ -233,7 +235,16 @@ class TradingBot:
 
         @sio.event
         async def disconnect():
-            self.logger.info(f"❌ {symbol} websocket disconnected!")
+            self.logger.warning(
+                f"❌ {symbol} websocket disconnected! Attempting reconnection..."
+            )
+
+            # Remove from active clients
+            if symbol in self.websocket_clients:
+                del self.websocket_clients[symbol]
+
+            # Schedule reconnection attempt
+            asyncio.create_task(self._reconnect_symbol_websocket(symbol))
 
         @sio.event
         async def connect_error(data):
@@ -500,6 +511,74 @@ class TradingBot:
                         await client.emit("ping", {"data": "Ping message"})
                 except Exception as e:
                     self.logger.error(f"❌ Error pinging {symbol}: {e}")
+
+    async def _reconnect_symbol_websocket(self, symbol: str, max_attempts: int = 5):
+        """Attempt to reconnect a specific symbol's websocket with exponential backoff"""
+        if symbol not in self.websocket_reconnection_attempts:
+            self.websocket_reconnection_attempts[symbol] = 0
+
+        attempt = self.websocket_reconnection_attempts[symbol]
+
+        if attempt >= max_attempts:
+            self.logger.error(
+                f"❌ Max reconnection attempts ({max_attempts}) reached for {symbol}"
+            )
+            return
+
+        attempt += 1
+        self.websocket_reconnection_attempts[symbol] = attempt
+
+        # Exponential backoff: 1s, 2s, 4s, 8s, 16s
+        delay = 2 ** (attempt - 1)
+
+        self.logger.info(
+            f"🔄 Reconnecting {symbol} websocket in {delay}s (attempt {attempt}/{max_attempts})"
+        )
+        await asyncio.sleep(delay)
+
+        try:
+            # Try to create new connection
+            client = await self._create_symbol_websocket(symbol)
+            if client and client.connected:
+                self.websocket_clients[symbol] = client
+                self.websocket_reconnection_attempts[symbol] = 0  # Reset on success
+                self.logger.info(f"✅ Successfully reconnected {symbol} websocket")
+            else:
+                # If connection failed, try again
+                asyncio.create_task(
+                    self._reconnect_symbol_websocket(symbol, max_attempts)
+                )
+        except Exception as e:
+            self.logger.error(f"❌ Reconnection failed for {symbol}: {e}")
+            # Try again
+            asyncio.create_task(self._reconnect_symbol_websocket(symbol, max_attempts))
+
+    async def _monitor_websocket_health(self):
+        """Monitor websocket connections and reconnect failed ones"""
+        while True:
+            await asyncio.sleep(60)  # Check every minute
+
+            disconnected_symbols = []
+
+            # Check all expected symbols
+            for symbol in self.symbols:
+                client = self.websocket_clients.get(symbol)
+                if not client or not client.connected:
+                    if symbol not in disconnected_symbols:
+                        disconnected_symbols.append(symbol)
+
+            # Reconnect disconnected symbols
+            for symbol in disconnected_symbols:
+                if symbol not in self.websocket_clients:
+                    self.logger.warning(
+                        f"🔍 {symbol} websocket missing - initiating reconnection"
+                    )
+                    asyncio.create_task(self._reconnect_symbol_websocket(symbol))
+                elif not self.websocket_clients[symbol].connected:
+                    self.logger.warning(
+                        f"🔍 {symbol} websocket disconnected - initiating reconnection"
+                    )
+                    asyncio.create_task(self._reconnect_symbol_websocket(symbol))
 
     async def _log_detailed_trade_info(
         self, signal: Dict, account_balance: float
@@ -1467,6 +1546,7 @@ class TradingBot:
             ticker = await self.api.get_ticker(symbol)
             if ticker and "last_price" in ticker:
                 current_price = float(ticker["last_price"])
+                entry_price = current_price  # FIX: Set entry_price for validation
 
                 # Calculate SL/TP as percentages from current price
                 if side.lower() == "long":
@@ -1935,7 +2015,14 @@ class TradingBot:
             self.websocket_ping_task = asyncio.create_task(
                 self._ping_websocket_clients()
             )
-            self.logger.info("🔄 Started websocket connection maintenance")
+
+            # Start health monitoring task for automatic reconnection
+            self.websocket_reconnection_task = asyncio.create_task(
+                self._monitor_websocket_health()
+            )
+            self.logger.info(
+                "🔄 Started websocket connection maintenance & health monitoring"
+            )
         else:
             self.logger.warning(
                 "⚠️  No websocket connections established - falling back to REST API only"
@@ -1977,6 +2064,18 @@ class TradingBot:
                 except asyncio.CancelledError:
                     pass
                 self.logger.info("🔌 Websocket ping task cancelled")
+
+            # Cancel websocket health monitoring task
+            if (
+                self.websocket_reconnection_task
+                and not self.websocket_reconnection_task.done()
+            ):
+                self.websocket_reconnection_task.cancel()
+                try:
+                    await self.websocket_reconnection_task
+                except asyncio.CancelledError:
+                    pass
+                self.logger.info("🔌 Websocket health monitoring task cancelled")
 
             # Disconnect all websocket clients
             if self.websocket_clients:
