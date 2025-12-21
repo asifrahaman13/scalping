@@ -54,15 +54,35 @@ class CoinDCXAPI:
         self.is_connected = False
 
     async def _get_client(self) -> httpx.AsyncClient:
-        """Get or create httpx async client for authenticated requests."""
+        """Get or create ultra-fast httpx async client for authenticated requests."""
         if self.client is None or self.client.is_closed:
-            self.client = httpx.AsyncClient(timeout=90.0)
+            # Ultra-fast configuration with connection pooling
+            limits = httpx.Limits(
+                max_keepalive_connections=50,  # Keep connections alive
+                max_connections=100,           # Total concurrent connections
+                keepalive_expiry=30.0         # Keep alive duration
+            )
+            self.client = httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, connect=5.0),  # Faster timeouts
+                limits=limits,
+                follow_redirects=True
+            )
         return self.client
 
     async def _get_public_client(self) -> httpx.AsyncClient:
-        """Get or create separate httpx async client for public API (no auth)."""
+        """Get or create ultra-fast httpx async client for public API (no auth)."""
         if self.public_client is None or self.public_client.is_closed:
-            self.public_client = httpx.AsyncClient(timeout=30.0)
+            # Ultra-fast configuration for public endpoints
+            limits = httpx.Limits(
+                max_keepalive_connections=100,  # Higher for public data
+                max_connections=200,            # Higher concurrency for public
+                keepalive_expiry=60.0          # Longer keep-alive for public
+            )
+            self.public_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(5.0, connect=2.0),   # Even faster for public
+                limits=limits,
+                follow_redirects=True
+            )
         return self.public_client
 
     async def close(self):

@@ -36,9 +36,11 @@ Fixed Issues:
 
 import pandas as pd
 import numpy as np
-from typing import Dict, Optional
+from typing import Dict, Optional, Any, Tuple
 from datetime import datetime, time, timezone
 import logging
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 from bot.indicators.volume_profile import VolumeProfile
 from bot.indicators.order_flow import OrderFlowAnalyzer
@@ -175,6 +177,81 @@ class AggressiveScalpingStrategy:
         self.new_york_close = time(23, 59)  # 4:00 PM EST = 8:00 PM UTC
         self.london_open = time(0, 0)  # 8:00 AM GMT = 8:00 AM UTC
         self.london_close = time(11, 59)  # 4:30 PM GMT = 4:30 PM UTC
+
+        # ============================================================================
+        # ULTRA-FAST OPTIMIZATIONS
+        # ============================================================================
+        # Thread pool for CPU-intensive calculations (volume profiles, indicators)
+        import os
+        cpu_count = os.cpu_count() or 8  # Handle None case with higher default
+        max_workers = cpu_count  # Use maximum available CPU cores
+        self._thread_pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="fabian-calc")
+
+        # Calculation cache for expensive operations
+        self._calculation_cache: Dict[str, Any] = {}
+
+        # Async semaphore for controlled concurrency
+        self._calc_semaphore = asyncio.Semaphore(350)  # Allow 8 concurrent calculations
+
+        self.logger.info("🚀 Ultra-fast optimizations enabled: thread pools, caching, async concurrency")
+
+    async def _calculate_volume_profile_async(self, df: pd.DataFrame, symbol: str) -> Optional[Dict[str, Any]]:
+        """Ultra-fast volume profile calculation using thread pool."""
+        async with self._calc_semaphore:
+            cache_key = f"vp_{symbol}_{len(df)}"
+            if cache_key in self._calculation_cache:
+                cached = self._calculation_cache[cache_key]
+                return cached if isinstance(cached, dict) else None
+
+            loop = asyncio.get_event_loop()
+            profile = await loop.run_in_executor(
+                self._thread_pool,
+                self.volume_profile.compute,
+                df
+            )
+            self._calculation_cache[cache_key] = profile
+            return profile if isinstance(profile, dict) else None
+
+    async def _calculate_indicators_async(self, df_5m: pd.DataFrame, df_1m: pd.DataFrame, symbol: str) -> Tuple[float, float]:
+        """Ultra-fast parallel indicator calculation."""
+        async with self._calc_semaphore:
+            cache_key = f"ind_{symbol}_{len(df_5m)}_{len(df_1m)}"
+            if cache_key in self._calculation_cache:
+                cached = self._calculation_cache[cache_key]
+                if isinstance(cached, tuple) and len(cached) == 2:
+                    return cached
+
+            # Calculate indicators in parallel using thread pool
+            loop = asyncio.get_event_loop()
+
+            # Volume and range expansion calculations
+            tasks = [
+                loop.run_in_executor(self._thread_pool, self._calc_range_expansion, df_5m),
+                loop.run_in_executor(self._thread_pool, self._calc_volume_expansion, df_5m, df_1m),
+            ]
+
+            results = await asyncio.gather(*tasks)
+            indicators = (float(results[0]), float(results[1]))
+            self._calculation_cache[cache_key] = indicators
+            return indicators
+
+    def _calc_range_expansion(self, df_5m: pd.DataFrame) -> float:
+        """Fast range expansion calculation."""
+        if len(df_5m) < 10:
+            return 0.0
+        recent = df_5m.tail(5)
+        older = df_5m.iloc[-10:-5]
+        recent_range = (recent["high"] - recent["low"]).mean()
+        older_range = (older["high"] - older["low"]).mean()
+        return (recent_range / older_range - 1.0) if older_range > 0 else 0.0
+
+    def _calc_volume_expansion(self, df_5m: pd.DataFrame, df_1m: pd.DataFrame) -> float:
+        """Fast volume expansion calculation."""
+        if len(df_5m) < 10:
+            return 0.0
+        recent_vol = df_5m.tail(5)["volume"].mean()
+        older_vol = df_5m.iloc[-10:-5]["volume"].mean()
+        return (recent_vol / older_vol - 1.0) if older_vol > 0 else 0.0
 
     def _get_current_session(self, timestamp: Optional[datetime] = None) -> str:
         """Determine current trading session.

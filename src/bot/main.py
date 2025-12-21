@@ -1807,48 +1807,57 @@ class TradingBot:
             except Exception as e:
                 self.logger.error(f"Error in cycle for {symbol}: {e}")
 
-        # Process symbols in batches to avoid overwhelming the API
+        # Process symbols in optimized batches for maximum performance
         total_symbols = len(self.symbols)
-        total_batches = (total_symbols + max_concurrent - 1) // max_concurrent
+        max_concurrent = max_concurrent  # Already optimized batch size
 
-        for i in range(0, len(self.symbols), max_concurrent):
-            batch = self.symbols[i : i + max_concurrent]
-            batch_num = i // max_concurrent + 1
-            self.logger.info(
-                f"🔄 Processing batch {batch_num}/{total_batches}: {len(batch)} symbols "
-                f"({i + 1}-{min(i + max_concurrent, total_symbols)} of {total_symbols})"
-            )
+        # Create semaphore for fine-grained concurrency control
+        semaphore = asyncio.Semaphore(max_concurrent * 2)  # Allow more concurrent tasks
 
-            # Time the batch processing
-            import time
+        async def process_symbol_with_semaphore(symbol: str):
+            """Process single symbol with semaphore control for optimal concurrency."""
+            async with semaphore:
+                try:
+                    return await process_and_execute(symbol)
+                except Exception as e:
+                    self.logger.error(f"❌ Error processing {symbol}: {e}")
+                    return None
 
-            batch_start_time = time.time()
+        # Process ALL symbols concurrently with semaphore control (no batches for max speed)
+        self.logger.info(
+            f"🚀 Processing ALL {total_symbols} symbols concurrently with semaphore control "
+            f"(max concurrency: {max_concurrent * 2})"
+        )
 
-            # Process batch in parallel
-            results = await asyncio.gather(
-                *[process_and_execute(symbol) for symbol in batch],
-                return_exceptions=True,
-            )
+        import time
+        start_time = time.time()
 
-            batch_duration = time.time() - batch_start_time
+        # Ultra-fast concurrent processing
+        results = await asyncio.gather(
+            *[process_symbol_with_semaphore(symbol) for symbol in self.symbols],
+            return_exceptions=True,
+        )
 
-            # Count successful signals in this batch
-            signals_in_batch = sum(
-                1
-                for result in results
-                if result is not None and not isinstance(result, Exception)
-            )
-            self.logger.info(
-                f"✅ Batch {batch_num}/{total_batches} completed in {batch_duration:.1f}s: "
-                f"{signals_in_batch} signals from {len(batch)} symbols ({signals_in_batch / len(batch) * 100:.1f}% success rate)"
-            )
+        total_duration = time.time() - start_time
 
-            # Small delay between batches to respect API rate limits
-            if i + max_concurrent < len(self.symbols):
-                await asyncio.sleep(0.5)
+        # Count successful signals
+        successful_signals = sum(
+            1 for result in results
+            if result is not None and not isinstance(result, Exception)
+        )
+
+        # Ultra-fast processing uses 1 concurrent batch
+        total_batches = 1
 
         self.logger.info(
-            f"✅ Trading cycle completed - processed {total_symbols} symbols in {total_batches} batches"
+            f"⚡ ULTRA-FAST PROCESSING COMPLETE in {total_duration:.2f}s: "
+            f"{successful_signals} signals from {total_symbols} symbols "
+            f"({successful_signals / total_symbols * 100:.2f}% success rate, "
+            f"{total_symbols / total_duration:.1f} symbols/sec)"
+        )
+
+        self.logger.info(
+            f"✅ Trading cycle completed - processed {total_symbols} symbols in {total_batches} concurrent batch"
         )
 
     async def run(self) -> None:
