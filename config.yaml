@@ -606,36 +606,11 @@ strategy:
     out_of_balance_buffer: 0.0015  # Buffer for out-of-balance detection (0.15% instead of 0.2%) - Lowered to get more trades
     vwap_min_distance_percent: 0.02  # Minimum percentage distance between VWAP and current price (1% = 0.01)
 
-    # Strategy type settings
-    enable_reversal_strategy: true  # Enable/disable reversal-based trading entirely
-    enable_continuation_strategy: false  # Enable/disable continuation-based trading entirely
-
-    # Reversal confirmation settings - wait for candles to confirm reversal before entering
-    reversal_confirmation:
-      enabled: true  # Enable/disable reversal confirmation
-      lookback_candles: 1  # Number of recent candles to analyze for reversal
-      min_consecutive_candles: 1  # Minimum consecutive red/green candles needed for confirmation
-      min_candle_body_percent: 0.001  # Minimum candle body size as % of current price (0.001 = 0.1%)
-      strong_candle_multiplier: 2.0  # Candle body must be X times average to be considered strong
-      strong_volume_multiplier: 2.0  # Volume must be X times average to be considered strong
-
-      # Reversal monitoring window
-      enable_reversal_monitoring: true  # Enable background monitoring for reversal confirmation
-      reversal_monitoring_minutes: 10  # Minutes to monitor for reversal confirmation after initial signal
-      reversal_check_interval_seconds: 5  # How often to check for reversal confirmation (seconds)
-
-    # Continuation confirmation settings - wait for candles to confirm trend continuation
-    continuation_confirmation:
-      enabled: true  # Enable/disable continuation confirmation
-      lookback_candles: 1  # Number of recent candles to analyze for continuation
-      min_consecutive_candles: 1  # Minimum consecutive red/green candles needed for confirmation
-      min_candle_body_percent: 0.001  # Minimum candle body size as % of current price (0.001 = 0.1%)
-      strong_candle_multiplier: 2.0  # Candle body must be X times average to be considered strong
-      strong_volume_multiplier: 2.0  # Volume must be X times average to be considered strong
+    # Fabian Scalping: Direct entry after market analysis - no confirmation needed
 
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)
-  order_type: "MARKET"  # "MARKET" or "LIMIT"
+  order_type: "LIMIT"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
   limit_price_max_buffer_pct: 0.002  # 0.2% maximum buffer for limit orders
 
