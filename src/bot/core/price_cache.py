@@ -61,8 +61,9 @@ class PriceCache:
             timestamp = time.time()
             self._price_cache[symbol] = (price, timestamp)
 
-            if self.logger.isEnabledFor(logging.DEBUG):
-                self.logger.debug(f"Updated price for {symbol}: {price:.6f}")
+            # Commented out to reduce log noise - price updates happen very frequently
+            # if self.logger.isEnabledFor(logging.DEBUG):
+            #     self.logger.debug(f"Updated price for {symbol}: {price:.6f}")
 
             # Persist price updates to CSV
             self._persist_price_to_csv(symbol, price, timestamp)

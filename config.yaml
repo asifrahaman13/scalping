@@ -4,7 +4,7 @@ trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
   max_open_positions: 10  # Maximum concurrent positions
-  cycle_interval: 30  # Seconds between trading cycles (increased to reduce frequency)
+  cycle_interval: 1  # Seconds between trading cycles (increased to reduce frequency)
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
   max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
@@ -607,7 +607,7 @@ strategy:
     value_area_ratio: 0.65  # Volume profile value area ratio (balanced: wide enough for balance duration, narrow enough for imbalance detection)
     entry_zone_buffer_pct: 0.001  # Entry zone buffer as percentage (0.1%)
     small_candle_threshold: 0.7  # Small candle threshold vs average range (70%)
-    require_micro_conditions: true  # Require micro-conditions for entry
+    require_micro_conditions: false  # Require micro-conditions for entry
     fabian_mode: "strict"  # "lightweight" or "strict" - strict enables advanced Fabian logic
     london_filter: 20  # Minimum contract size for London session - Lowered from 20 to get more trades
     new_york_filter: 30  # Minimum contract size for New York session - Lowered from 30 to get more trades

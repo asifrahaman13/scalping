@@ -1594,11 +1594,12 @@ class AggressiveScalpingStrategy:
         if direction == "long":
             # For long entry, look for strong bid support (buying absorption)
             # Check if there are large bid orders near entry price that would absorb selling
+            avg_ask_size = ask_volume / len(asks) if len(asks) > 0 else 0
             large_bids_near_entry = sum(
                 size
                 for price, size in bids
                 if entry_zone_low <= price <= entry_zone_high
-                and size > ask_volume / len(asks) * 2
+                and (len(asks) == 0 or size > avg_ask_size * 2)
             )
             absorption_signal = (
                 large_bids_near_entry > bid_volume * 0.3
@@ -1608,11 +1609,12 @@ class AggressiveScalpingStrategy:
         else:  # short
             # For short entry, look for strong ask support (selling absorption)
             # Check if there are large ask orders near entry price that would absorb buying
+            avg_bid_size = bid_volume / len(bids) if len(bids) > 0 else 0
             large_asks_near_entry = sum(
                 size
                 for price, size in asks
                 if entry_zone_low <= price <= entry_zone_high
-                and size > bid_volume / len(bids) * 2
+                and (len(bids) == 0 or size > avg_bid_size * 2)
             )
             absorption_signal = (
                 large_asks_near_entry > ask_volume * 0.3

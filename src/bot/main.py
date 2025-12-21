@@ -266,7 +266,8 @@ class TradingBot:
                             symbol not in self._last_log_time
                             or current_time - self._last_log_time[symbol] > 30
                         ):  # Log once per 30 seconds per symbol
-                            self.logger.debug(f"💰 {symbol}: ${price:.4f}")
+                            # Commented out to reduce log noise - even throttled price logs are too frequent
+                            # self.logger.debug(f"💰 {symbol}: ${price:.4f}")
                             self._last_log_time[symbol] = current_time
 
             except Exception as e:
@@ -1052,10 +1053,11 @@ class TradingBot:
                             latest_timestamp_ms = latest_timestamp_ns // 1000000
                             self.last_candle_timestamp[cache_key] = latest_timestamp_ms
 
-                        self.logger.debug(
-                            f"📊 {symbol} {interval}: Sliding window updated with {len(new_df)} new candles "
-                            f"(total: {len(combined_df)}, removed oldest to maintain {limit})"
-                        )
+                        # Commented out to reduce log noise - sliding window updates happen frequently
+                        # self.logger.debug(
+                        #     f"📊 {symbol} {interval}: Sliding window updated with {len(new_df)} new candles "
+                        #     f"(total: {len(combined_df)}, removed oldest to maintain {limit})"
+                        # )
                         return combined_df.copy()
                     else:
                         # No new candles, return cached data
@@ -1072,9 +1074,10 @@ class TradingBot:
                     self.last_candle_timestamp.pop(cache_key, None)
 
             # First time or cache miss: fetch full historical data
-            self.logger.debug(
-                f"📊 {symbol} {interval}: Initial fetch of {limit} candles"
-            )
+            # Commented out to reduce log noise - initial candle fetches happen for every symbol
+            # self.logger.debug(
+            #     f"📊 {symbol} {interval}: Initial fetch of {limit} candles"
+            # )
             df = await self.api.get_klines(symbol, interval, limit=limit)  # pyright: ignore[reportArgumentType]
             if df is None or df.empty:
                 return None
