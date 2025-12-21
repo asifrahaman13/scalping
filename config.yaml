@@ -12,31 +12,41 @@ trading:
 
 
 risk_management:
-  stop_loss_percent: 0.01  # 0.5% stop loss (aggressive scalping)
-  take_profit_percent: 0.01  # 1.7% take profit
-  risk_reward_ratio: 0.2  # Minimum risk-reward ratio
-  sl_min_percent: 0.0035  # Minimum stop loss (0.5%) - ALIGNED with sl_required_percent for consistency
-  sl_max_percent: 0.035  # Maximum stop loss (1.5%)
-  tp_min_percent: 0.0035  # Minimum take profit (0.5%) - ALIGNED with tp_required_percent
-  tp_max_percent: 0.035  # Maximum take profit (3%)
-  rr_min_ratio: 0.5  # Minimum acceptable risk-reward ratio (Fabian typical minimum)
-  rr_max_ratio: 1.2  # Maximum preferred risk-reward ratio (Fabian typical maximum)
+  # ============================================================================
+  # RISK MANAGER PARAMETERS (Used by RiskManager for trade validation)
+  # ============================================================================
+  # stop_loss_percent: 0.01    # [RiskManager] Base SL % for risk calculations (1%)
+  # take_profit_percent: 0.01  # [RiskManager] Base TP % for risk calculations (1%)
+  # risk_reward_ratio: 0.2     # [RiskManager] Minimum RR ratio for trade approval (0.2:1)
 
-
-
-
-  # Stop-loss uses ATR to avoid micro-stopouts
-  # NOTE: These are fallback limits - ATR-based calculation takes priority
-  # For 1m execution, need slightly wider stops to avoid noise
-  stop_loss_min: 0.0035                # 0.5% minimum (reduced for tighter scalping stops)
-  stop_loss_max: 0.025               # 2.5% max safety cap (slightly increased for volatility)
-
-  # Take-profit should scale with volatility
-  # NOTE: These are fallback limits - ATR-based calculation takes priority
-  # For 1m scalping, tighter TP max to avoid unrealistic targets
-  take_profit_min: 0.0035              # 0.7% minimum (reduced for tighter scalping targets)
-  take_profit_max: 0.03               # 5.0% max safety cap (reduced from 15% for realistic scalping)
+  # # ============================================================================
+  # # STRATEGY PARAMETERS (Used by AggressiveScalpingStrategy for SL/TP calculation)
+  # # ============================================================================
+  # sl_min_percent: 0.0035     # [Strategy] Minimum SL clamping limit (0.35%)
+  # sl_max_percent: 0.035      # [Strategy] Maximum SL clamping limit (3.5%)
+  # tp_min_percent: 0.0035     # [Strategy] Minimum TP threshold/fallback (0.35%)
+  # tp_max_percent: 0.035      # [Strategy] Maximum TP clamping limit (3.5%)
+  # rr_min_ratio: 0.5          # [Strategy] RR warning threshold (soft filter, Fabian approach)
+  # rr_max_ratio: 1.2          # [Strategy] RR soft cap (guideline, not enforced)
   
+
+
+  # =========================
+  # RISK MANAGER (GUARDRAILS AND MORE VALID FOR FAST SCLAPING)
+  # =========================
+  stop_loss_percent: 0.004     # 0.4% HARD ceiling (safety only)
+  take_profit_percent: 0.004   # 0.4% reference, not forced
+  risk_reward_ratio: 0.15      # Fabian accepts low RR if winrate is high
+
+  # =========================
+  # STRATEGY (STRUCTURE-BASED)
+  # =========================
+  sl_min_percent: 0.0015       # 0.15% (true Fabian stop)
+  sl_max_percent: 0.006        # 0.6% absolute max
+  tp_min_percent: 0.002        # 0.2% first push
+  tp_max_percent: 0.01         # 1% only for runners
+  rr_min_ratio: 0.3            # warning only
+  rr_max_ratio: 1.0            # guideline, not enforced
 
 
 

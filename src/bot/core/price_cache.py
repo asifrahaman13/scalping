@@ -107,7 +107,7 @@ class PriceCache:
         try:
             import os
 
-            csv_file = "price_updates.csv"
+            csv_file = "logs/price_updates.csv"
 
             # Read existing CSV data into memory
             existing_data = {}
@@ -161,7 +161,7 @@ class PriceCache:
         try:
             import os
 
-            csv_file = "order_book_updates.csv"
+            csv_file = "logs/order_book_updates.csv"
 
             # Read existing CSV data into memory
             existing_data = {}
@@ -437,7 +437,7 @@ class PriceCache:
             trade_data: Trade data {'timestamp': int, 'price': float, 'quantity': float, 'symbol': str}
         """
         try:
-            csv_file = "trade_updates.csv"
+            csv_file = "logs/trade_updates.csv"
 
             # Format trade data for CSV (convert milliseconds to seconds)
             timestamp_seconds = (
