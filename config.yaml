@@ -4,7 +4,7 @@ trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
   max_open_positions: 10  # Maximum concurrent positions
-  cycle_interval: 5  # Seconds between trading cycles
+  cycle_interval: 15  # Seconds between trading cycles
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
   max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
@@ -19,6 +19,8 @@ risk_management:
   sl_max_percent: 0.035  # Maximum stop loss (1.5%)
   tp_min_percent: 0.0035  # Minimum take profit (0.5%) - ALIGNED with tp_required_percent
   tp_max_percent: 0.035  # Maximum take profit (3%)
+  rr_min_ratio: 0.5  # Minimum acceptable risk-reward ratio (Fabian typical minimum)
+  rr_max_ratio: 1.2  # Maximum preferred risk-reward ratio (Fabian typical maximum)
 
 
 
@@ -589,7 +591,7 @@ market:
 strategy:
   aggressive_scalping:
     enabled: true
-    min_confidence: 0.8  # Minimum confidence threshold (0-1) 
+    min_confidence: 0.8  # Minimum confidence threshold (0-1)
     analysis_timeframe: "5m"  # Timeframe for breakout detection
     execution_timeframe: "1m"  # Timeframe for entry timing
     profile_timeframe: "5m"  # Timeframe for volume profile computation (configurable)
@@ -598,9 +600,13 @@ strategy:
     historical_candles: 240  # Number of historical candles to fetch for analysis
     incremental_candles: 5  # Number of latest candles to fetch in subsequent cycles
     max_concurrent_fetches: 10  # Maximum concurrent API calls per symbol (to avoid rate limits)
+    volume_expansion_multiplier: 1.2  # Volume expansion threshold for breakout detection
+    breakout_size_multiplier: 1.2  # Range expansion threshold for breakout detection
+    entry_zone_buffer_pct: 0.001  # Entry zone buffer as percentage (0.1%)
+    small_candle_threshold: 0.7  # Small candle threshold vs average range (70%)
+    require_micro_conditions: true  # Require micro-conditions for entry
     london_filter: 20  # Minimum contract size for London session - Lowered from 20 to get more trades
     new_york_filter: 30  # Minimum contract size for New York session - Lowered from 30 to get more trades
-    breakout_size_multiplier: 1.4  # Candle size multiplier for breakout detection - Lowered from 1.2 to get more trades
     breakout_volume_multiplier: 1.5  # Volume multiplier for breakout detection - Lowered from 1.2 to get more trades
     out_of_balance_buffer: 0.0015  # Buffer for out-of-balance detection (0.15% instead of 0.2%) - Lowered to get more trades
     vwap_min_distance_percent: 0.02  # Minimum percentage distance between VWAP and current price (1% = 0.01)
@@ -625,7 +631,7 @@ websocket:
   cache_timeout: 30.0  # How long to cache websocket price data (seconds)
 
 logging:
-  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+  level: "DEBUG"  # DEBUG, INFO, WARNING, ERROR
   file: "logs/bot.log"
 
 
