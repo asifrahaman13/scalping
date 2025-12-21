@@ -5,7 +5,7 @@ Reduces network usage by replacing REST API calls with cached websocket data.
 
 import time
 from datetime import datetime
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple, List, Any
 from threading import Lock
 import logging
 
@@ -31,6 +31,14 @@ class PriceCache:
         # Thread-safe storage for price data
         # Format: {symbol: (price, timestamp)}
         self._price_cache: Dict[str, Tuple[float, float]] = {}
+
+        # Thread-safe storage for order book data
+        # Format: {symbol: (order_book_data, timestamp)}
+        # order_book_data: {'bids': [[price, size], ...], 'asks': [[price, size], ...]}
+        self._order_book_cache: Dict[
+            str, Tuple[Dict[str, List[List[float]]], float]
+        ] = {}
+
         self._lock = Lock()
 
         self.logger.info(f"PriceCache initialized with {cache_timeout}s timeout")
@@ -52,6 +60,31 @@ class PriceCache:
 
             # Persist price updates to CSV
             self._persist_price_to_csv(symbol, price, timestamp)
+
+    def update_order_book(
+        self, symbol: str, order_book: Dict[str, List[List[float]]]
+    ) -> None:
+        """
+        Update order book data for a symbol and persist to CSV.
+
+        Args:
+            symbol: Trading symbol (e.g., "BTCUSDT")
+            order_book: Order book data {'bids': [[price, size], ...], 'asks': [[price, size], ...]}
+        """
+        with self._lock:
+            timestamp = time.time()
+            self._order_book_cache[symbol] = (order_book, timestamp)
+
+            # Persist order book updates to CSV
+            self._persist_order_book_to_csv(symbol, order_book, timestamp)
+
+            # Commented out to reduce log noise - order book updates happen frequently
+            # if self.logger.isEnabledFor(logging.DEBUG):
+            #     self.logger.debug(
+            #         f"📊 Updated order book for {symbol}: "
+            #         f"{len(order_book.get('bids', []))} bids, "
+            #         f"{len(order_book.get('asks', []))} asks"
+            #     )
 
     def _persist_price_to_csv(
         self, symbol: str, price: float, timestamp: float
@@ -101,11 +134,78 @@ class PriceCache:
                 for sym in sorted(existing_data.keys()):
                     f.write(existing_data[sym] + "\n")
 
-            if self.logger.isEnabledFor(logging.DEBUG):
-                self.logger.debug(f"Persisted price update for {symbol} to CSV")
+            # if self.logger.isEnabledFor(logging.DEBUG):
+            #     self.logger.debug(f"Persisted price update for {symbol} to CSV")
 
         except Exception as e:
             self.logger.error(f"Error persisting price to CSV for {symbol}: {e}")
+
+    def _persist_order_book_to_csv(
+        self, symbol: str, order_book: Dict[str, List[List[float]]], timestamp: float
+    ) -> None:
+        """
+        Persist order book update to CSV file with efficient updates.
+
+        Args:
+            symbol: Trading symbol
+            order_book: Order book data {'bids': [[price, size], ...], 'asks': [[price, size], ...]}
+            timestamp: Unix timestamp
+        """
+        try:
+            import os
+
+            csv_file = "order_book_updates.csv"
+
+            # Read existing CSV data into memory
+            existing_data = {}
+            if os.path.exists(csv_file):
+                try:
+                    with open(csv_file, "r", newline="", encoding="utf-8") as f:
+                        lines = f.readlines()
+                        for line in lines[1:]:  # Skip header
+                            if line.strip():
+                                parts = line.strip().split(
+                                    ",", 4
+                                )  # Split on first 4 commas only
+                                if len(parts) >= 5:
+                                    sym = parts[1]
+                                    existing_data[sym] = line.strip()
+                    # self.logger.debug(
+                    #     f"📊 Loaded {len(existing_data)} existing order book entries from CSV"
+                    # )
+                except Exception as e:
+                    self.logger.warning(f"Error reading existing order book CSV: {e}")
+                    existing_data = {}
+
+            # Format order book data as JSON strings
+            bids_json = str(order_book.get("bids", [])).replace(
+                ",", ";"
+            )  # Replace commas to avoid CSV issues
+            asks_json = str(order_book.get("asks", [])).replace(",", ";")
+
+            # Create new CSV line
+            formatted_time = datetime.fromtimestamp(timestamp).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+            new_line = f"{formatted_time},{symbol},{len(order_book.get('bids', []))},{len(order_book.get('asks', []))},{bids_json},{asks_json}"
+
+            # Update or add the symbol's data
+            existing_data[symbol] = new_line
+
+            # Write all data back to CSV
+            with open(csv_file, "w", newline="", encoding="utf-8") as f:
+                # Write header
+                f.write("time,symbol,bid_count,ask_count,bids,asks\n")
+
+                # Write all symbol data (sorted for consistency)
+                for sym in sorted(existing_data.keys()):
+                    f.write(existing_data[sym] + "\n")
+
+            # if self.logger.isEnabledFor(logging.DEBUG):
+            #     self.logger.debug(f"📊 Persisted order book update for {symbol} to CSV")
+
+        except Exception as e:
+            self.logger.error(f"Error persisting order book to CSV for {symbol}: {e}")
 
     def get_price(self, symbol: str) -> Optional[float]:
         """
@@ -238,6 +338,63 @@ class PriceCache:
                 "stale_entries": stale_count,
                 "cache_timeout": self.cache_timeout,
             }
+
+    def get_order_book(self, symbol: str) -> Optional[Dict[str, List[List[float]]]]:
+        """
+        Get cached order book data for a symbol.
+
+        Args:
+            symbol: Trading symbol
+
+        Returns:
+            Order book data if available and fresh, otherwise None
+        """
+        with self._lock:
+            if symbol not in self._order_book_cache:
+                return None
+
+            order_book, timestamp = self._order_book_cache[symbol]
+
+            # Check if data is still fresh
+            if time.time() - timestamp > self.cache_timeout:
+                if self.logger.isEnabledFor(logging.DEBUG):
+                    self.logger.debug(
+                        f"📊 Stale order book data for {symbol} - removing"
+                    )
+                del self._order_book_cache[symbol]
+                return None
+
+            return order_book
+
+    def get_order_book_stats(self) -> Dict[str, Any]:  # pyright: ignore[reportGeneralTypeIssues]
+        """
+        Get statistics about cached order book data.
+
+        Returns:
+            Dict with cache statistics
+        """
+        with self._lock:
+            current_time = time.time()
+            total_symbols = len(self._order_book_cache)
+            fresh_symbols = 0
+            stale_symbols = 0
+
+            for symbol, (_, timestamp) in self._order_book_cache.items():
+                if current_time - timestamp <= self.cache_timeout:
+                    fresh_symbols += 1
+                else:
+                    stale_symbols += 1
+
+            fresh_percentage = (
+                (fresh_symbols / total_symbols * 100) if total_symbols > 0 else 0
+            )
+
+        return {
+            "total_symbols": total_symbols,
+            "fresh_symbols": fresh_symbols,
+            "stale_symbols": stale_symbols,
+            "fresh_percentage": fresh_percentage,
+        }
 
 
 # Global price cache instance

@@ -985,9 +985,36 @@ class AggressiveScalpingStrategy:
         # Step 3: Confirm with order-flow aggression (Fabian requirement)
         session = self._get_current_session(timestamp)
         self.logger.debug(f"[{symbol}] 📅 SESSION: {session} at {timestamp}")
-        aggression = self.order_flow.detect_aggression(
-            df_1m, session=session, lookback=10
-        )
+
+        # Get real order book data (no fallback to volume approximation)
+        from ..core.price_cache import get_price_cache
+
+        price_cache = get_price_cache()
+        order_book = price_cache.get_order_book(symbol)
+
+        if order_book:
+            # Use real order book data for superior analysis
+            self.logger.debug(
+                f"[{symbol}] 📊 Using REAL order book data for aggression detection"
+            )
+            aggression = self.order_flow.detect_aggression_with_order_book(
+                order_book, session=session
+            )
+        else:
+            # No order book data available from any source
+            self.logger.debug(
+                f"[{symbol}] ❌ No order book data available - cannot detect aggression"
+            )
+            aggression = {
+                "has_aggression": False,
+                "buy_aggression": False,
+                "sell_aggression": False,
+                "aggression_level": 0,
+                "big_orders": [],
+                "buy_count": 0,
+                "sell_count": 0,
+                "order_book_imbalance": 0,
+            }
 
         # DEBUG: Log aggression detection results
         self.logger.debug(
@@ -1030,10 +1057,23 @@ class AggressiveScalpingStrategy:
             return None
 
         # Failure condition 2: Order flow flipped against direction
-        # Check if recent aggression is now against our direction
-        recent_aggression = self.order_flow.detect_aggression(
-            df_1m, session=session, lookback=3
-        )
+        # Check if recent order book aggression is now against our direction
+        from ..core.price_cache import get_price_cache
+
+        price_cache = get_price_cache()
+        current_order_book = price_cache.get_order_book(symbol)
+
+        if current_order_book:
+            recent_aggression = self.order_flow.detect_aggression_with_order_book(
+                current_order_book, session=session
+            )
+        else:
+            # No order book data - assume no aggression (can't detect flip)
+            recent_aggression = {
+                "has_aggression": False,
+                "buy_aggression": False,
+                "sell_aggression": False,
+            }
         order_flow_flipped = False
 
         if direction == "long" and recent_aggression.get("sell_aggression", False):
@@ -1065,7 +1105,7 @@ class AggressiveScalpingStrategy:
         if self.fabian_mode == "strict":
             # STRICT MODE: Advanced entry timing validation
             if not self._strict_entry_timing_validation(
-                df_5m, df_1m, location["entry_price"], direction, market_state
+                symbol, df_5m, df_1m, location["entry_price"], direction, market_state
             ):
                 self.logger.debug(
                     f"[{symbol}] ❌ STRICT MODE: Entry timing failed advanced validation"
@@ -1288,7 +1328,8 @@ class AggressiveScalpingStrategy:
             > df_5m.iloc[-11:-1]["volume"].mean() * strict_volume_multiplier
         )
 
-        if not (volume_expansion and range_expansion):
+        # Fabian logic: If both volume and range expansion are false, return False. If one is true, then move on to the next check.
+        if volume_expansion is False and range_expansion is False:
             self.logger.debug(
                 f"[STRICT] ❌ Insufficient initiative: volume={volume_expansion}, range={range_expansion}"
             )
@@ -1432,6 +1473,7 @@ class AggressiveScalpingStrategy:
 
     def _strict_entry_timing_validation(
         self,
+        symbol: str,
         df_5m: pd.DataFrame,
         df_1m: pd.DataFrame,
         entry_price: float,
@@ -1452,7 +1494,7 @@ class AggressiveScalpingStrategy:
 
         # 1. REQUIRE STRONG ABSORPTION - candle that absorbs selling/buying pressure
         absorption_detected = self._detect_strong_absorption(
-            df_1m, entry_price, direction
+            symbol, entry_price, direction
         )
         if not absorption_detected:
             self.logger.debug("[STRICT ENTRY] ❌ No strong absorption detected")
@@ -1498,40 +1540,59 @@ class AggressiveScalpingStrategy:
         return True
 
     def _detect_strong_absorption(
-        self, df_1m: pd.DataFrame, entry_price: float, direction: str
+        self, symbol: str, entry_price: float, direction: str
     ) -> bool:
-        """Detect strong absorption where market absorbs opposing pressure."""
-        latest = df_1m.iloc[-1]
+        """Detect strong absorption where market absorbs opposing pressure using order book data."""
+        from ..core.price_cache import get_price_cache
+
+        price_cache = get_price_cache()
+        order_book = price_cache.get_order_book(symbol)
+
+        if not order_book:
+            self.logger.debug(f"[{symbol}] No order book data for absorption detection")
+            return False
+
         entry_zone_low = entry_price * (1 - self.entry_zone_buffer_pct)
         entry_zone_high = entry_price * (1 + self.entry_zone_buffer_pct)
 
-        # Check if candle opens in entry zone
-        opens_in_zone = entry_zone_low <= latest["open"] <= entry_zone_high
+        # Get top 10 levels for analysis
+        bids = order_book["bids"][:10]  # [[price, size], ...]
+        asks = order_book["asks"][:10]  # [[price, size], ...]
 
-        if not opens_in_zone:
-            return False
+        # Calculate order book imbalance
+        bid_volume = sum(size for _, size in bids)
+        ask_volume = sum(size for _, size in asks)
+        total_volume = bid_volume + ask_volume
+        imbalance = (bid_volume - ask_volume) / total_volume if total_volume > 0 else 0
 
-        # FABIAN FIX: Use wick analysis for absorption, not just body closes
-        body_size = abs(latest["close"] - latest["open"])
-        recent_avg_volume = df_1m.iloc[-6:-1]["volume"].mean()
-        volume_spike = latest["volume"] > recent_avg_volume * 1.5
-
+        # Check for absorption patterns based on direction
         if direction == "long":
-            # Long entry absorption: significant lower wick shows selling absorbed
-            lower_wick = (
-                latest["open"] - latest["low"] if latest["open"] > latest["low"] else 0
+            # For long entry, look for strong bid support (buying absorption)
+            # Check if there are large bid orders near entry price that would absorb selling
+            large_bids_near_entry = sum(
+                size
+                for price, size in bids
+                if entry_zone_low <= price <= entry_zone_high
+                and size > ask_volume / len(asks) * 2
             )
-            wick_absorption = lower_wick > body_size * 1.5  # Wick much larger than body
-            return wick_absorption and volume_spike
-        else:
-            # Short entry absorption: significant upper wick shows buying absorbed
-            upper_wick = (
-                latest["high"] - latest["open"]
-                if latest["open"] < latest["high"]
-                else 0
+            absorption_signal = (
+                large_bids_near_entry > bid_volume * 0.3
+            )  # 30% of bid volume is large orders
+            return absorption_signal and imbalance > 0.1  # Some buying pressure
+
+        else:  # short
+            # For short entry, look for strong ask support (selling absorption)
+            # Check if there are large ask orders near entry price that would absorb buying
+            large_asks_near_entry = sum(
+                size
+                for price, size in asks
+                if entry_zone_low <= price <= entry_zone_high
+                and size > bid_volume / len(bids) * 2
             )
-            wick_absorption = upper_wick > body_size * 1.5  # Wick much larger than body
-            return wick_absorption and volume_spike
+            absorption_signal = (
+                large_asks_near_entry > ask_volume * 0.3
+            )  # 30% of ask volume is large orders
+            return absorption_signal and imbalance < -0.1  # Some selling pressure
 
     def _detect_momentum_shift(
         self, df_1m: pd.DataFrame, direction: str

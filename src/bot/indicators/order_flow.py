@@ -31,135 +31,104 @@ class OrderFlowAnalyzer:
         self.new_york_filter = new_york_filter
         self.logger = logger or logging.getLogger(__name__)
 
-    def detect_aggression(
+    def detect_aggression_with_order_book(
         self,
-        df: pd.DataFrame,
+        order_book: Dict[str, List[List[float]]],
         session: str = "new_york",
-        lookback: int = 20,
+        min_order_size: Optional[float] = None,
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
-        Detect aggression (big orders) in recent candles.
-
-        Since we don't have actual order flow data, we approximate using:
-        - Large volume spikes (session-specific thresholds)
-        - Strong price movements with volume
-        - Volume-price divergence analysis
-
-        Session-specific thresholds:
-        - London: Uses london_filter (default 15) = 1.5x average volume
-        - New York: Uses new_york_filter (default 25) = 2.5x average volume
-
-        New York session requires larger volume spikes (stricter) than London.
+        Detect real aggression from order book data (when available).
 
         Args:
-            df: DataFrame with OHLCV data
-            session: Trading session ('london' or 'new_york')
-            lookback: Number of candles to analyze
+            order_book: Real order book {'bids': [[price, size], ...], 'asks': [[price, size], ...]}
+            session: Trading session for thresholds
+            min_order_size: Minimum order size to consider (overrides session defaults)
 
         Returns:
-            Dict with aggression signals and detected big orders
+            Dict with real order flow analysis
         """
-        if len(df) < lookback:
+        if not order_book or "bids" not in order_book or "asks" not in order_book:
             return {
                 "has_aggression": False,
                 "buy_aggression": False,
                 "sell_aggression": False,
                 "aggression_level": 0,
                 "big_orders": [],
+                "buy_count": 0,
+                "sell_count": 0,
+                "order_book_imbalance": 0,
             }
 
-        # Use recent candles
-        recent_df = df.tail(lookback).copy()
-
-        # Calculate volume metrics
-        avg_volume = recent_df["volume"].mean()
-
-        # Use session-specific filter to determine volume threshold
-        # London filter (15) = more lenient, New York filter (25) = stricter
-        # Convert filter values to volume multipliers (normalized to base of 20 = 2.0x)
-        if session == "london":
-            filter_value = self.london_filter
-        elif session == "new_york":
-            filter_value = self.new_york_filter
-        else:
-            # Default to New York if unknown session
-            filter_value = self.new_york_filter
-
-        # Calculate multiplier: filter_value / 20 * 2.0
-        # London (15): 15/20 * 2.0 = 1.5x avg_volume (more lenient)
-        # New York (25): 25/20 * 2.0 = 2.5x avg_volume (stricter)
-        volume_multiplier = (filter_value / 20.0) * 2.0
-        volume_threshold = avg_volume * volume_multiplier
-
-        if self.logger:
-            self.logger.debug(
-                f"[ORDER_FLOW] Session: {session}, Filter: {filter_value}, "
-                f"Volume threshold: {volume_multiplier:.2f}x avg ({volume_threshold:.2f})"
+        # Use session-specific or provided minimum order size
+        if min_order_size is None:
+            min_order_size = (
+                self.london_filter if session == "london" else self.new_york_filter
             )
 
-        # Calculate price movement strength
-        recent_df["price_change"] = abs(recent_df["close"] - recent_df["open"])
-        recent_df["price_change_pct"] = (
-            recent_df["price_change"] / recent_df["open"] * 100
-        )
-        recent_df["volume_price_ratio"] = recent_df["volume"] / (
-            recent_df["price_change"] + 0.0001
+        bids = order_book["bids"]  # [[price, size], ...]
+        asks = order_book["asks"]  # [[price, size], ...]
+
+        # Calculate total bid/ask volume at top levels
+        bid_volume = sum(size for _, size in bids[:5])  # Top 5 bid levels
+        ask_volume = sum(size for _, size in asks[:5])  # Top 5 ask levels
+
+        # Order book imbalance (-1 to 1, positive = more buying pressure)
+        total_volume = bid_volume + ask_volume
+        order_book_imbalance = (
+            (bid_volume - ask_volume) / total_volume if total_volume > 0 else 0
         )
 
-        # Detect big orders (aggression)
+        # Detect large orders (real aggression)
         big_orders = []
-        buy_aggression_count = 0
-        sell_aggression_count = 0
+        buy_big_orders = 0
+        sell_big_orders = 0
 
-        for idx, row in recent_df.iterrows():
-            # Check if volume spike indicates big order
-            is_big_order = row["volume"] >= volume_threshold
+        # Check large bids (potential buy aggression)
+        for price, size in bids[:10]:  # Top 10 levels
+            if size >= min_order_size:
+                big_orders.append(
+                    {
+                        "price": price,
+                        "size": size,
+                        "side": "buy",
+                        "strength": min(size / min_order_size, 5.0),
+                    }
+                )
+                buy_big_orders += 1
 
-            if is_big_order:
-                # Determine direction based on candle
-                if row["close"] > row["open"]:
-                    # Bullish candle with big volume = buy aggression
-                    buy_aggression_count += 1
-                    big_orders.append(
-                        {
-                            "timestamp": idx,
-                            "price": row["close"],
-                            "volume": row["volume"],
-                            "side": "buy",
-                            "strength": min(row["volume"] / avg_volume, 5.0),
-                        }
-                    )
-                elif row["close"] < row["open"]:
-                    # Bearish candle with big volume = sell aggression
-                    sell_aggression_count += 1
-                    big_orders.append(
-                        {
-                            "timestamp": idx,
-                            "price": row["close"],
-                            "volume": row["volume"],
-                            "side": "sell",
-                            "strength": min(row["volume"] / avg_volume, 5.0),
-                        }
-                    )
+        # Check large asks (potential sell aggression)
+        for price, size in asks[:10]:  # Top 10 levels
+            if size >= min_order_size:
+                big_orders.append(
+                    {
+                        "price": price,
+                        "size": size,
+                        "side": "sell",
+                        "strength": min(size / min_order_size, 5.0),
+                    }
+                )
+                sell_big_orders += 1
 
         # Determine overall aggression
         has_aggression = len(big_orders) > 0
-        buy_aggression = buy_aggression_count > sell_aggression_count
-        sell_aggression = sell_aggression_count > buy_aggression_count
+        buy_aggression = buy_big_orders > sell_big_orders
+        sell_aggression = sell_big_orders > buy_big_orders
 
-        # Calculate aggression level (0-100)
-        aggression_level = min(
-            (len(big_orders) / lookback) * 100, 100
-        )  # Percentage of candles with big orders
+        # Calculate aggression level
+        aggression_level = min(len(big_orders) * 10, 100)  # Scale to 0-100
 
         return {
             "has_aggression": has_aggression,
             "buy_aggression": buy_aggression,
             "sell_aggression": sell_aggression,
             "aggression_level": aggression_level,
-            "big_orders": big_orders[-5:],  # Last 5 big orders
-            "buy_count": buy_aggression_count,
-            "sell_count": sell_aggression_count,
+            "big_orders": big_orders[:5],  # Top 5 biggest orders
+            "buy_count": buy_big_orders,
+            "sell_count": sell_big_orders,
+            "order_book_imbalance": order_book_imbalance,
+            "bid_volume_top5": bid_volume,
+            "ask_volume_top5": ask_volume,
         }
 
     def detect_imbalance(self, df: pd.DataFrame, lookback: int = 50) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]

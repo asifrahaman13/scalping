@@ -208,11 +208,20 @@ class TradingBot:
                     },
                 )
 
-                # Convert symbol to websocket format and subscribe
+                # Convert symbol to websocket format
                 websocket_symbol = symbol.replace("USDT", "_USDT")
+
+                # Subscribe to price feeds
                 channel = f"B-{websocket_symbol}@prices-futures"
                 await sio.emit("join", {"channelName": channel})
                 self.logger.info(f"📡 {symbol} subscribed to: {channel}")
+
+                # Also subscribe to order book feeds for order flow analysis
+                order_book_channel = f"B-{websocket_symbol}@orderbook@50-futures"
+                await sio.emit("join", {"channelName": order_book_channel})
+                self.logger.debug(
+                    f"📊 {symbol} subscribed to order book: {order_book_channel}"
+                )
 
             except Exception as e:
                 self.logger.error(f"❌ Error subscribing {symbol}: {e}")
@@ -257,6 +266,79 @@ class TradingBot:
 
             except Exception as e:
                 self.logger.error(f"❌ Error processing {symbol} price update: {e}")
+
+        @sio.on("depth-update")  # pyright: ignore[reportOptionalCall]
+        async def on_order_book_update(response):
+            try:
+                if "data" not in response:
+                    return
+
+                # Parse the data - it might be a string that needs JSON parsing
+                data_str = response["data"]
+                # self.logger.debug(
+                #     f"Raw data_str type: {type(data_str)}, content: {data_str[:200]}..."
+                # )
+
+                if isinstance(data_str, str):
+                    try:
+                        data = json.loads(data_str)
+                        # self.logger.debug(
+                        #     f"Parsed data type: {type(data)}, keys: {list(data.keys()) if isinstance(data, dict) else 'not dict'}"
+                        # )
+                    except json.JSONDecodeError as e:
+                        self.logger.error(
+                            f"Failed to parse JSON: {e}, data: {data_str[:500]}"
+                        )
+                        return
+                else:
+                    data = data_str
+
+                # CoinDCX depth-update format:
+                # {"ts":1766336267607,"vs":148588009,"asks":{"0.5304":"7462",...},"bids":{"0.5303":"5764",...},"type":"depth-update","pts":1766336267607,"E":1766336267537,"pr":"futures","s":"LDOUSDT"}
+
+                if not isinstance(data, dict):
+                    self.logger.error(
+                        f"Data is not a dict after parsing: {type(data)}, content: {data}"
+                    )
+                    return
+
+                if "asks" not in data or "bids" not in data or "s" not in data:
+                    self.logger.warning(
+                        f"Missing asks/bids/symbol in depth data: {data}"
+                    )
+                    return
+
+                # Extract symbol from the data
+                symbol = data["s"]
+
+                # Convert asks and bids from dict format to list of [price, size] pairs
+                asks = [
+                    [float(price), float(size)]
+                    for price, size in data.get("asks", {}).items()
+                ]
+                bids = [
+                    [float(price), float(size)]
+                    for price, size in data.get("bids", {}).items()
+                ]
+
+                # Sort asks ascending (lowest price first), bids descending (highest price first)
+                asks.sort(key=lambda x: x[0])
+                bids.sort(key=lambda x: x[0], reverse=True)
+
+                order_book = {"asks": asks, "bids": bids}
+
+                # Cache and persist to CSV
+                price_cache.update_order_book(symbol, order_book)
+
+                # self.logger.debug(
+                #     f"📊 Order book update for {symbol}: {len(bids)} bids, {len(asks)} asks"
+                # )
+
+            except Exception as e:
+                self.logger.error(f"❌ Error processing order book update: {e}")
+                import traceback
+
+                self.logger.error(f"Traceback: {traceback.format_exc()}")
 
         # Connect the websocket
         try:

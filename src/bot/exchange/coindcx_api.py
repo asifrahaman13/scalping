@@ -695,6 +695,62 @@ class CoinDCXAPI:
                 self.logger.error(f"Error fetching balance: {e}")
             return {}
 
+    async def get_order_book(
+        self, symbol: str, depth: int = 20
+    ) -> Optional[Dict[str, List[List[float]]]]:
+        """
+        Get order book (depth) data for a symbol via REST API.
+
+        Args:
+            symbol: Trading symbol (e.g., "BTCUSDT")
+            depth: Number of price levels to retrieve (default 20)
+
+        Returns:
+            Order book data with 'bids' and 'asks' as [[price, size], ...]
+            or None if failed
+        """
+        try:
+            # Convert symbol to CoinDCX pair format
+            pair = await self._convert_symbol_to_pair(symbol)
+            if not pair:
+                self.logger.warning(
+                    f"Could not convert symbol {symbol} to pair for order book"
+                )
+                return None
+
+            # CoinDCX order book endpoint
+            url = f"{self.base_url}/market_data/orderbook"
+            params = {"pair": pair, "limit": depth}
+
+            client = await self._get_client()
+            response = await client.get(url, params=params)
+            response.raise_for_status()
+            data = response.json()
+
+            if not data or "bids" not in data or "asks" not in data:
+                self.logger.warning(f"Invalid order book response for {symbol}: {data}")
+                return None
+
+            # Convert CoinDCX format to standard format
+            # CoinDCX returns: {"bids": [["price", "size"], ...], "asks": [["price", "size"], ...]}
+            bids = [[float(price), float(size)] for price, size in data["bids"]]
+            asks = [[float(price), float(size)] for price, size in data["asks"]]
+
+            # Sort properly (asks ascending, bids descending)
+            asks.sort(key=lambda x: x[0])
+            bids.sort(key=lambda x: x[0], reverse=True)
+
+            order_book = {"bids": bids, "asks": asks}
+
+            self.logger.debug(
+                f"📊 Fetched order book for {symbol}: {len(bids)} bids, {len(asks)} asks"
+            )
+            return order_book
+
+        except Exception as e:
+            self.logger.error(f"❌ Error fetching order book for {symbol}: {e}")
+            return None
+
     async def get_futures_wallet_details(self) -> dict:
         """
         Get futures wallet details.
