@@ -25,6 +25,7 @@ import logging
 
 from bot.indicators.volume_profile import VolumeProfile
 from bot.indicators.order_flow import OrderFlowAnalyzer
+from bot.core.price_cache import get_price_cache
 
 
 class AggressiveScalpingStrategy:
@@ -149,6 +150,7 @@ class AggressiveScalpingStrategy:
         risk_config = config.get("risk_management", {})
         self.tp_min_percent = risk_config.get("tp_min_percent", 0.01)  # 1% minimum
         self.tp_max_percent = risk_config.get("tp_max_percent", 0.05)  # 5% maximum
+        self.sl_min_percent = risk_config.get("sl_min_percent", 0.0035)  # 0.35% minimum
         self.sl_max_percent = risk_config.get("sl_max_percent", 0.01)  # 1% maximum
         self.risk_reward_ratio = risk_config.get(
             "risk_reward_ratio", 2.0
@@ -311,181 +313,73 @@ class AggressiveScalpingStrategy:
 
     def find_entry_location(
         self,
+        symbol: str,
         df_5m: pd.DataFrame,
         direction: str,
         profile: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
         df_profile: Optional[pd.DataFrame] = None,
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
-        Find entry location using volume profile (LVNs, swing points).
+        Calculate SL/TP using only current market price and fixed percentage distances.
+        No volume profile analysis - keeps it simple and focused on current price.
 
         Args:
-            df_5m: 5-minute candles (for swing points)
+            symbol: Trading symbol
+            df_5m: 5-minute candles (not used in simplified version)
             direction: 'long' or 'short'
-            profile: Volume profile data
-            df_profile: Optional profile timeframe candles (if None, uses df_5m)
+            profile: Volume profile data (not used in simplified version)
+            df_profile: Optional profile timeframe candles (not used in simplified version)
 
         Returns:
             Dict with entry location details
         """
-        if not profile:
-            return {
-                "entry_price": None,
-                "stop_loss": None,
-                "take_profit": None,
-                "lvns": [],
-            }
+        # 🎯 Get current market price (entry price)
+        price_cache = get_price_cache()
+        current_price = price_cache.get_price(symbol)
 
-        # Use profile timeframe for current price if available
-        profile_df = df_profile if df_profile is not None else df_5m
-        current_price = profile_df.iloc[-1]["close"]
-        lvns = profile.get("lvns", [])
-        poc = profile.get("poc", current_price)
-        val_low = profile.get("value_area_low", current_price)
-        val_high = profile.get("value_area_high", current_price)
+        if current_price is None:
+            # Fallback to latest candle close if websocket price unavailable
+            current_price = df_5m.iloc[-1]["close"]
+            self.logger.warning(
+                f"[{symbol}] Using candle close {current_price:.4f} as entry price (websocket price unavailable)"
+            )
+        else:
+            self.logger.debug(
+                f"[{symbol}] Using live price {current_price:.4f} as entry price"
+            )
 
-        # Find swing points
-        swings = self.order_flow.find_swing_points(df_5m, lookback=20)
+        # Entry price = current market price (where order will execute)
+        entry_price = current_price
 
-        # Determine entry location based on direction
-        entry_price = None
-        stop_loss = None
-        take_profit = None
-
+        # Calculate SL/TP using fixed percentage distances from current price
         if direction == "long":
-            # For long: enter near LVN or value area low
-            if lvns:
-                # Use LVN closest to current price but below
-                valid_lvns = [lvn for lvn in lvns if lvn < current_price]
-                if valid_lvns:
-                    entry_price = max(valid_lvns)
-                else:
-                    entry_price = val_low
-            else:
-                entry_price = val_low
+            # Stop Loss: Fixed percentage below current price
+            stop_loss = current_price * (1 - self.sl_min_percent)
 
-            # Stop loss: below the entry (use swing low or 0.5% below)
-            if swings["swing_lows"]:
-                stop_loss = min(swings["swing_lows"])
-            else:
-                stop_loss = entry_price * 0.995  # 0.5% below
-
-            # Ensure SL doesn't exceed maximum
-            max_sl_price = entry_price * (1 - self.sl_max_percent)
-            if stop_loss < max_sl_price:
-                stop_loss = max_sl_price
-
-            # Take profit: Previous POC or value area high
-            # Ensure TP is always above entry price and meets minimum requirement
-            if poc > entry_price:
-                take_profit = poc
-            elif val_high > entry_price:
-                take_profit = val_high
-            else:
-                # Fallback: use minimum TP above entry
-                take_profit = entry_price * (1 + self.tp_min_percent)
-
-            # CRITICAL FIX: For long trades, TP must be ABOVE entry price
-            # If volume profile gives TP below entry, override with minimum required
-            if take_profit <= entry_price:
-                take_profit = entry_price * (1 + self.tp_min_percent)
-
-            # Ensure TP meets minimum requirement (at least tp_min_percent above entry)
-            min_tp_price = entry_price * (1 + self.tp_min_percent)
-            if take_profit < min_tp_price:
-                take_profit = min_tp_price
-
-            # Ensure TP doesn't exceed maximum
-            max_tp_price = entry_price * (1 + self.tp_max_percent)
-            if take_profit > max_tp_price:
-                take_profit = max_tp_price
-
-            # CRITICAL: Ensure minimum risk-reward ratio is met
-            sl_distance = entry_price - stop_loss  # positive for long
-            required_tp_distance = sl_distance * self.risk_reward_ratio
-            min_tp_price_for_rr = entry_price + required_tp_distance
-
-            if take_profit < min_tp_price_for_rr:
-                self.logger.debug(
-                    f"[{direction.upper()}] Adjusting TP from {take_profit:.6f} to {min_tp_price_for_rr:.6f} "
-                    f"to meet RR ratio {self.risk_reward_ratio:.1f} (SL distance: {sl_distance:.6f})"
-                )
-                take_profit = min_tp_price_for_rr
-                # Ensure we don't exceed maximum TP even after RR adjustment
-                if take_profit > max_tp_price:
-                    take_profit = max_tp_price
+            # Take Profit: Fixed percentage above current price
+            take_profit = current_price * (1 + self.tp_min_percent)
 
         elif direction == "short":
-            # For short: enter near LVN or value area high
-            if lvns:
-                # Use LVN closest to current price but above
-                valid_lvns = [lvn for lvn in lvns if lvn > current_price]
-                if valid_lvns:
-                    entry_price = min(valid_lvns)
-                else:
-                    entry_price = val_high
-            else:
-                entry_price = val_high
+            # Stop Loss: Fixed percentage above current price
+            stop_loss = current_price * (1 + self.sl_min_percent)
 
-            # Stop loss: above the entry (use swing high or 0.5% above)
-            if swings["swing_highs"]:
-                stop_loss = max(swings["swing_highs"])
-            else:
-                stop_loss = entry_price * 1.005  # 0.5% above
+            # Take Profit: Fixed percentage below current price
+            take_profit = current_price * (1 - self.tp_min_percent)
 
-            # Ensure SL doesn't exceed maximum
-            min_sl_price = entry_price * (1 + self.sl_max_percent)
-            if stop_loss > min_sl_price:
-                stop_loss = min_sl_price
+        else:
+            self.logger.error(f"[{symbol}] Invalid direction: {direction}")
+            return {"entry_price": None, "stop_loss": None, "take_profit": None}
 
-            # Take profit: Previous POC or value area low
-            # Ensure TP is always below entry price and meets minimum requirement
-            if poc < entry_price:
-                take_profit = poc
-            elif val_low < entry_price:
-                take_profit = val_low
-            else:
-                # Fallback: use minimum TP below entry
-                take_profit = entry_price * (1 - self.tp_min_percent)
-
-            # CRITICAL FIX: For short trades, TP must be BELOW entry price
-            # If volume profile gives TP above entry, override with minimum required
-            if take_profit >= entry_price:
-                take_profit = entry_price * (1 - self.tp_min_percent)
-
-            # Ensure TP meets minimum requirement (at least tp_min_percent below entry)
-            # For short: TP must be at least tp_min_percent BELOW entry
-            min_tp_price = entry_price * (1 - self.tp_min_percent)
-            if take_profit > min_tp_price:
-                take_profit = min_tp_price
-
-            # Ensure TP doesn't exceed maximum (but can't be too far below)
-            max_tp_price = entry_price * (1 - self.tp_max_percent)
-            if take_profit < max_tp_price:
-                take_profit = max_tp_price
-
-            # CRITICAL: Ensure minimum risk-reward ratio is met
-            sl_distance = stop_loss - entry_price  # positive for short
-            required_tp_distance = sl_distance * self.risk_reward_ratio
-            max_tp_price_for_rr = entry_price - required_tp_distance
-
-            if take_profit > max_tp_price_for_rr:
-                self.logger.debug(
-                    f"[{direction.upper()}] Adjusting TP from {take_profit:.6f} to {max_tp_price_for_rr:.6f} "
-                    f"to meet RR ratio {self.risk_reward_ratio:.1f} (SL distance: {sl_distance:.6f})"
-                )
-                take_profit = max_tp_price_for_rr
-                # Ensure we don't go below maximum TP distance even after RR adjustment
-                if take_profit < max_tp_price:
-                    take_profit = max_tp_price
+        self.logger.debug(
+            f"[{symbol}] {direction.upper()} - Entry: {entry_price:.4f}, "
+            f"SL: {stop_loss:.4f}, TP: {take_profit:.4f}"
+        )
 
         return {
             "entry_price": entry_price,
             "stop_loss": stop_loss,
             "take_profit": take_profit,
-            "lvns": lvns,
-            "poc": poc,
-            "value_area": (val_low, val_high),
+            "current_price": current_price,
         }
 
     def detect_breakout(self, df_5m: pd.DataFrame, direction: str) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
@@ -1647,6 +1541,7 @@ class AggressiveScalpingStrategy:
                     # Find entry location (if not already done)
                     if not signal_data.get("location"):
                         location = self.find_entry_location(
+                            symbol,
                             df_5m,
                             direction,
                             signal_data["market_state"]["profile"],
@@ -1669,6 +1564,7 @@ class AggressiveScalpingStrategy:
                     if not location or not location.get("entry_price"):
                         # Find entry location if not already done
                         location = self.find_entry_location(
+                            symbol,
                             df_5m,
                             direction,
                             signal_data["market_state"]["profile"],
@@ -1772,7 +1668,7 @@ class AggressiveScalpingStrategy:
 
                 # Find entry location before monitoring
                 location = self.find_entry_location(
-                    df_5m, direction, market_state["profile"], df_profile
+                    symbol, df_5m, direction, market_state["profile"], df_profile
                 )
 
                 # Prepare signal data for monitoring
@@ -1812,7 +1708,7 @@ class AggressiveScalpingStrategy:
 
                 # Find entry location
                 location = self.find_entry_location(
-                    df_5m, direction, market_state["profile"], df_profile
+                    symbol, df_5m, direction, market_state["profile"], df_profile
                 )
 
                 if not location["entry_price"]:
@@ -1844,7 +1740,7 @@ class AggressiveScalpingStrategy:
 
             # Find entry location
             location = self.find_entry_location(
-                df_5m, direction, market_state["profile"], df_profile
+                symbol, df_5m, direction, market_state["profile"], df_profile
             )
 
             if not location["entry_price"]:
