@@ -1105,7 +1105,7 @@ class AggressiveScalpingStrategy:
         if self.fabian_mode == "strict":
             # STRICT MODE: Advanced entry timing validation
             if not self._strict_entry_timing_validation(
-                symbol, df_5m, df_1m, location["entry_price"], direction, market_state
+                symbol, df_1m, location["entry_price"], direction, market_state
             ):
                 self.logger.debug(
                     f"[{symbol}] ❌ STRICT MODE: Entry timing failed advanced validation"
@@ -1499,7 +1499,6 @@ class AggressiveScalpingStrategy:
     def _strict_entry_timing_validation(
         self,
         symbol: str,
-        df_5m: pd.DataFrame,
         df_1m: pd.DataFrame,
         entry_price: float,
         direction: str,
@@ -1517,37 +1516,8 @@ class AggressiveScalpingStrategy:
         if len(df_1m) < 10:
             return False
 
-        # 1. REQUIRE STRONG ABSORPTION - candle that absorbs selling/buying pressure
-        absorption_detected = self._detect_strong_absorption(
-            symbol, entry_price, direction
-        )
-        if not absorption_detected:
-            self.logger.debug("[STRICT ENTRY] ❌ No strong absorption detected")
-            return False
-
-        # 2. DELTA STALL OR REVERSAL - momentum slowing or changing direction
-        momentum_shift = self._detect_momentum_shift(df_1m, direction)
-        if not momentum_shift["stalled"]:
-            self.logger.debug(
-                f"[STRICT ENTRY] ❌ Momentum not stalled (strength: {momentum_shift['strength']:.2f})"
-            )
-            return False
-
-        # 3. FAILED AUCTION PATTERN - market tests level but fails to sustain move
-        failed_auction = self._detect_failed_auction(df_1m, entry_price, direction)
-        if not failed_auction:
-            self.logger.debug("[STRICT ENTRY] ❌ No failed auction pattern detected")
-            return False
-
-        # 4. TIMING QUALITY - prefer entries at optimal points in candle development
-        timing_quality = self._evaluate_entry_timing_quality(df_1m)
-        if timing_quality < 0.7:
-            self.logger.debug(
-                f"[STRICT ENTRY] ❌ Poor entry timing (quality: {timing_quality:.2f})"
-            )
-            return False
-
-        # 5. VOLUME PROFILE ALIGNMENT - entry should align with profile structure
+        # REQUIRED: VOLUME PROFILE ALIGNMENT (Fabian essential)
+        # Entry must align with volume profile structure
         profile_alignment = self._check_profile_alignment(
             entry_price, market_state["profile"], direction
         )
@@ -1557,12 +1527,46 @@ class AggressiveScalpingStrategy:
             )
             return False
 
-        self.logger.debug(
-            f"[STRICT ENTRY] ✅ Advanced entry validation passed "
-            f"(absorption={absorption_detected}, momentum_stall={momentum_shift['stalled']}, "
-            f"failed_auction={failed_auction}, timing={timing_quality:.2f})"
+        # FLEXIBLE BUCKET-BASED VALIDATION
+        # Instead of requiring ALL conditions, use bucket logic for better timing
+
+        # Context is already validated (breakout + order flow confirmed)
+        context_bucket = True
+
+        # Bucket A: Absorption OR Momentum Stall
+        absorption_detected = self._detect_strong_absorption(
+            symbol, entry_price, direction
         )
-        return True
+        momentum_shift = self._detect_momentum_shift(df_1m, direction)
+        bucket_A = absorption_detected or momentum_shift["stalled"]
+
+        # Bucket B: Failed Auction OR Rejection Wick
+        failed_auction = self._detect_failed_auction(df_1m, entry_price, direction)
+        rejection_wick_detected = self._detect_rejection_wick(
+            df_1m, entry_price, direction
+        )
+        bucket_B = failed_auction or rejection_wick_detected
+
+        # Require at least 2 out of 3 buckets to pass
+        bucket_score = sum([context_bucket, bucket_A, bucket_B])
+
+        self.logger.debug(
+            f"[STRICT ENTRY] Profile aligned ✅ + Bucket validation: context={context_bucket}, "
+            f"A(absorption={absorption_detected} OR momentum_stall={momentum_shift['stalled']})={bucket_A}, "
+            f"B(failed_auction={failed_auction} OR rejection_wick={rejection_wick_detected})={bucket_B} "
+            f"→ Score: {bucket_score}/3"
+        )
+
+        if bucket_score >= 2:
+            self.logger.debug(
+                "[STRICT ENTRY] ✅ Flexible validation passed - sufficient bucket score"
+            )
+            return True
+        else:
+            self.logger.debug(
+                "[STRICT ENTRY] ❌ Flexible validation failed - insufficient bucket score"
+            )
+            return False
 
     def _detect_strong_absorption(
         self, symbol: str, entry_price: float, direction: str
@@ -1620,6 +1624,52 @@ class AggressiveScalpingStrategy:
                 large_asks_near_entry > ask_volume * 0.3
             )  # 30% of ask volume is large orders
             return absorption_signal and imbalance < -0.1  # Some selling pressure
+
+    def _detect_rejection_wick(
+        self, df_1m: pd.DataFrame, entry_price: float, direction: str
+    ) -> bool:
+        """
+        Detect rejection wick at entry level - shows price rejection.
+
+        Args:
+            df_1m: 1-minute candles
+            entry_price: Entry price level
+            direction: 'long' or 'short'
+
+        Returns:
+            True if rejection wick detected
+        """
+        if len(df_1m) < 3:
+            return False
+
+        # Check recent candles for wick rejection at entry level
+        recent_candles = df_1m.tail(3)
+
+        for _, candle in recent_candles.iterrows():
+            # Check if price touched entry level
+            price_touched_entry = candle["low"] <= entry_price <= candle["high"]
+
+            if price_touched_entry:
+                # Calculate wick sizes
+                body_size = abs(float(candle["close"]) - float(candle["open"]))
+                upper_wick = float(candle["high"]) - max(
+                    float(candle["open"]), float(candle["close"])
+                )
+                lower_wick = min(float(candle["open"]), float(candle["close"])) - float(
+                    candle["low"]
+                )
+
+                # For SHORT entries, look for upper wick rejection (buying rejection)
+                if direction == "short" and upper_wick > body_size * 2.0:
+                    # Upper wick much larger than body = selling rejection
+                    return True
+
+                # For LONG entries, look for lower wick rejection (selling rejection)
+                elif direction == "long" and lower_wick > body_size * 2.0:
+                    # Lower wick much larger than body = buying rejection
+                    return True
+
+        return False
 
     def _detect_momentum_shift(
         self, df_1m: pd.DataFrame, direction: str
