@@ -977,13 +977,17 @@ class TradingBot:
                     )
 
                     if currency == "USDT":
-                        # Calculate USDT balance
-                        balance_str = item.get("balance", "0")
+                        # Calculate USDT balance - API 'balance' field contains available balance
+                        available_str = item.get("balance", "0")
                         locked_str = item.get("locked_balance", "0")
-                        total_balance = float(balance_str) if balance_str else 0.0
+                        available_balance = (
+                            float(available_str) if available_str else 0.0
+                        )
                         locked_balance = float(locked_str) if locked_str else 0.0
-                        available_balance = total_balance - locked_balance
+                        # Calculate total as available + locked
+                        total_balance = available_balance + locked_balance
 
+                        # Use available_balance field if present (overrides balance field)
                         available_balance_field = item.get("available_balance")
                         if available_balance_field is not None:
                             available_balance = (
@@ -991,18 +995,18 @@ class TradingBot:
                                 if available_balance_field
                                 else available_balance
                             )
+                            total_balance = available_balance + locked_balance
 
-                        balance = (
-                            available_balance
-                            if available_balance > 0
-                            else total_balance
-                        )
+                        # Final balance to use (available balance for trading)
+                        balance = available_balance
 
                         if balance > 0:
+                            available_balance = balance
                             self.logger.info(
-                                f"✅ Found USDT balance in FUTURES wallet: {balance:.2f} (Total: {total_balance:.2f}, Locked: {locked_balance:.2f})"
+                                f"✅ Found USDT balance in FUTURES wallet: "
+                                f"Available={available_balance:.2f}, Locked={locked_balance:.2f}, Total={total_balance:.2f}"
                             )
-                            return balance
+                            return available_balance
 
                 # Second pass: Look for INR only if no USDT found
                 for item in wallet:
@@ -1018,13 +1022,17 @@ class TradingBot:
                     )
 
                     if currency == "INR":
-                        # Calculate INR balance (will be converted to USDT later)
-                        balance_str = item.get("balance", "0")
+                        # Calculate INR balance (will be converted to USDT later) - API 'balance' field contains available balance
+                        available_str = item.get("balance", "0")
                         locked_str = item.get("locked_balance", "0")
-                        total_balance = float(balance_str) if balance_str else 0.0
+                        available_balance = (
+                            float(available_str) if available_str else 0.0
+                        )
                         locked_balance = float(locked_str) if locked_str else 0.0
-                        available_balance = total_balance - locked_balance
+                        # Calculate total as available + locked
+                        total_balance = available_balance + locked_balance
 
+                        # Use available_balance field if present (overrides balance field)
                         available_balance_field = item.get("available_balance")
                         if available_balance_field is not None:
                             available_balance = (
@@ -1032,18 +1040,18 @@ class TradingBot:
                                 if available_balance_field
                                 else available_balance
                             )
+                            total_balance = available_balance + locked_balance
 
-                        balance = (
-                            available_balance
-                            if available_balance > 0
-                            else total_balance
-                        )
+                        # Final balance to use (available balance for trading)
+                        balance = available_balance
 
                         if balance > 0:
+                            available_balance = balance
                             self.logger.info(
-                                f"✅ Found INR balance in FUTURES wallet: {balance:.2f} (Total: {total_balance:.2f}, Locked: {locked_balance:.2f}) - Will convert to USDT"
+                                f"✅ Found INR balance in FUTURES wallet: "
+                                f"Available={available_balance:.2f}, Locked={locked_balance:.2f}, Total={total_balance:.2f} - Will convert to USDT"
                             )
-                            return balance
+                            return available_balance
 
                 # Log all currencies found for debugging
                 currencies_found = []
@@ -1082,21 +1090,29 @@ class TradingBot:
                                 or ""
                             )
                             if currency == "USDT":
-                                total_balance = float(item.get("balance", 0) or 0)
+                                # API 'balance' field contains available balance
+                                available_balance = float(item.get("balance", 0) or 0)
                                 locked_balance = float(
                                     item.get("locked_balance", 0) or 0
                                 )
-                                available_balance = total_balance - locked_balance
-                                balance = (
-                                    float(item.get("available_balance", 0) or 0)
-                                    or available_balance
-                                    or total_balance
-                                    or float(item.get("available", 0) or 0)
-                                    or 0.0
-                                )
+                                # Calculate total as available + locked
+                                total_balance = available_balance + locked_balance
+
+                                # Use available_balance field if present
+                                available_field = item.get("available_balance")
+                                if available_field is not None:
+                                    available_balance = (
+                                        float(available_field)
+                                        if available_field
+                                        else available_balance
+                                    )
+                                    total_balance = available_balance + locked_balance
+
+                                balance = available_balance
                                 if balance > 0:
+                                    available_balance = balance
                                     self.logger.info(
-                                        f"✅ Found USDT balance in FUTURES wallet: {balance:.2f}"
+                                        f"✅ Found USDT balance in FUTURES wallet: Available={available_balance:.2f}"
                                     )
                                     return balance
 
@@ -1113,8 +1129,9 @@ class TradingBot:
                             currency = wallet.get(
                                 "currency", wallet.get("currency_short_name", "unknown")
                             )
+                            available_balance = balance
                             self.logger.info(
-                                f"✅ Found balance in FUTURES wallet ({balance_field}): {balance:.2f} {currency}"
+                                f"✅ Found balance in FUTURES wallet ({balance_field}): Available={available_balance:.2f} {currency}"
                             )
                             return balance
 
@@ -1124,31 +1141,51 @@ class TradingBot:
                         "currency_short_name", ""
                     )
                     if currency == "USDT":
-                        total_balance = float(wallet.get("balance", 0) or 0)
+                        # API 'balance' field contains available balance
+                        available_balance = float(wallet.get("balance", 0) or 0)
                         locked_balance = float(wallet.get("locked_balance", 0) or 0)
-                        available_balance = total_balance - locked_balance
-                        balance = float(
-                            wallet.get("available_balance", available_balance)
-                            or available_balance
-                            or 0
-                        )
+                        # Calculate total as available + locked
+                        total_balance = available_balance + locked_balance
+
+                        # Use available_balance field if present
+                        available_field = wallet.get("available_balance")
+                        if available_field is not None:
+                            available_balance = (
+                                float(available_field)
+                                if available_field
+                                else available_balance
+                            )
+                            total_balance = available_balance + locked_balance
+
+                        balance = available_balance
                         if balance > 0:
+                            available_balance = balance
                             self.logger.info(
-                                f"✅ Found USDT balance in FUTURES wallet: {balance:.2f}"
+                                f"✅ Found USDT balance in FUTURES wallet: Available={available_balance:.2f}"
                             )
                             return balance
                     elif currency == "INR":
-                        total_balance = float(wallet.get("balance", 0) or 0)
+                        # API 'balance' field contains available balance
+                        available_balance = float(wallet.get("balance", 0) or 0)
                         locked_balance = float(wallet.get("locked_balance", 0) or 0)
-                        available_balance = total_balance - locked_balance
-                        balance = float(
-                            wallet.get("available_balance", available_balance)
-                            or available_balance
-                            or 0
-                        )
+                        # Calculate total as available + locked
+                        total_balance = available_balance + locked_balance
+
+                        # Use available_balance field if present
+                        available_field = wallet.get("available_balance")
+                        if available_field is not None:
+                            available_balance = (
+                                float(available_field)
+                                if available_field
+                                else available_balance
+                            )
+                            total_balance = available_balance + locked_balance
+
+                        balance = available_balance
                         if balance > 0:
+                            available_balance = balance
                             self.logger.info(
-                                f"✅ Found INR balance in FUTURES wallet: {balance:.2f} - Will convert to USDT"
+                                f"✅ Found INR balance in FUTURES wallet: Available={available_balance:.2f} - Will convert to USDT"
                             )
                             return balance
 

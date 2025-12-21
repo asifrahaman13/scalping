@@ -1245,33 +1245,33 @@ class OrderManager:
         position["pnl_percent"] = pnl_pct
 
         # Close in live mode
-        if self.mode == "live" and not position.get("paper_trade", False):
-            try:
-                # Use dedicated exit endpoint if position_id is available
-                position_id = position.get("position_id")
-                if position_id:
-                    # Use the dedicated exit endpoint (closes entire position)
-                    await self.api.exit_position(position_id)
-                    self.logger.info(
-                        f"✅ Closed position {symbol} using exit endpoint (position_id: {position_id})"
-                    )
-                else:
-                    # Fallback: Use place_order with opposite side (if position_id not available)
-                    order_side = "sell" if side == "long" else "buy"
-                    await self.api.place_order(
-                        pair=symbol, side=order_side, order_type="MARKET", quantity=size
-                    )
-                    self.logger.info(
-                        f"✅ Closed position {symbol} using place_order (no position_id available)"
-                    )
-            except Exception as e:
-                self.logger.error(f"Error closing position {symbol}: {e}")
+        # if self.mode == "live" and not position.get("paper_trade", False):
+        #     try:
+        #         # Use dedicated exit endpoint if position_id is available
+        #         position_id = position.get("position_id")
+        #         if position_id:
+        #             # Use the dedicated exit endpoint (closes entire position)
+        #             await self.api.exit_position(position_id)
+        #             self.logger.info(
+        #                 f"✅ Closed position {symbol} using exit endpoint (position_id: {position_id})"
+        #             )
+        #         else:
+        #             # Fallback: Use place_order with opposite side (if position_id not available)
+        #             order_side = "sell" if side == "long" else "buy"
+        #             await self.api.place_order(
+        #                 pair=symbol, side=order_side, order_type="MARKET", quantity=size
+        #             )
+        #             self.logger.info(
+        #                 f"✅ Closed position {symbol} using place_order (no position_id available)"
+        #             )
+        #     except Exception as e:
+        #         self.logger.error(f"Error closing position {symbol}: {e}")
 
-        self.logger.info(
-            f"Position closed: {symbol} {side.upper()} "
-            f"Exit={exit_price:.4f} Reason={reason} "
-            f"P&L={pnl:.2f} USDT ({pnl_pct:.2f}%)"
-        )
+        # self.logger.info(
+        #     f"Position closed: {symbol} {side.upper()} "
+        #     f"Exit={exit_price:.4f} Reason={reason} "
+        #     f"P&L={pnl:.2f} USDT ({pnl_pct:.2f}%)"
+        # )
 
         return position
 

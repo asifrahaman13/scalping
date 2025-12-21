@@ -2,7 +2,7 @@ import json
 import asyncio
 import httpx
 import yaml
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Union
 
 
 async def fetch_symbol_data(client: httpx.AsyncClient, symbol: str) -> Dict[str, Any]:
@@ -30,15 +30,17 @@ async def fetch_symbol_data(client: httpx.AsyncClient, symbol: str) -> Dict[str,
         return {"symbol": symbol, "data": None, "error": str(e)}
 
 
-async def fetch_all_symbols(symbols: List[str]) -> List[Dict[str, Any]]:
+async def fetch_all_symbols(
+    symbols: List[str],
+) -> List[Union[Dict[str, Any], Exception]]:
     """Fetch market data for all symbols concurrently."""
     async with httpx.AsyncClient(
         timeout=30.0,
         limits=httpx.Limits(max_keepalive_connections=50, max_connections=50),
     ) as client:
         tasks = [fetch_symbol_data(client, symbol) for symbol in symbols]
-        results = await asyncio.gather(*tasks, return_exceptions=False)
-        return results
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        return results  # pyright: ignore[reportReturnType]
 
 
 async def main():
@@ -58,6 +60,10 @@ async def main():
     successful_fetches = 0
 
     for item in raw_results:
+        if isinstance(item, Exception):
+            print(f"⚠️  Exception during fetch: {item}")
+            continue
+
         symbol = item["symbol"]
         data = item["data"]
 
