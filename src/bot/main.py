@@ -223,6 +223,11 @@ class TradingBot:
                     f"📊 {symbol} subscribed to order book: {order_book_channel}"
                 )
 
+                # Subscribe to trade feeds for tick-level micro-conditions
+                trade_channel = f"B-{websocket_symbol}@trades-futures"
+                await sio.emit("join", {"channelName": trade_channel})
+                self.logger.debug(f"📈 {symbol} subscribed to trades: {trade_channel}")
+
             except Exception as e:
                 self.logger.error(f"❌ Error subscribing {symbol}: {e}")
 
@@ -336,6 +341,58 @@ class TradingBot:
 
             except Exception as e:
                 self.logger.error(f"❌ Error processing order book update: {e}")
+                import traceback
+
+                self.logger.error(f"Traceback: {traceback.format_exc()}")
+
+        @sio.on("new-trade")  # pyright: ignore[reportOptionalCall]
+        async def on_trade_update(response):
+            try:
+                if "data" not in response:
+                    return
+
+                # Parse the trade data
+                data_str = response["data"]
+                if isinstance(data_str, str):
+                    data = json.loads(data_str)
+                else:
+                    data = data_str
+
+                # CoinDCX trade format:
+                # {"T":1705516361108,"RT":1705516416271.6133,"p":"0.3473","q":"40","m":1,"s":"B-ID_USDT","pr":"f"}
+
+                if (
+                    not isinstance(data, dict)
+                    or "s" not in data
+                    or "p" not in data
+                    or "q" not in data
+                ):
+                    self.logger.warning(f"Invalid trade data: {data}")
+                    return
+
+                # Extract trade information
+                symbol = (
+                    data["s"].replace("B-", "").replace("_USDT", "USDT")
+                )  # Convert B-BTC_USDT to BTCUSDT
+                price = float(data["p"])
+                quantity = float(data["q"])
+                timestamp = int(data["T"])
+
+                trade_data = {
+                    "timestamp": timestamp,
+                    "price": price,
+                    "quantity": quantity,
+                    "symbol": symbol,
+                }
+
+                # Cache the trade data
+                price_cache.update_trade(symbol, trade_data)
+
+                # Commented out to reduce log noise - trade updates happen very frequently
+                # self.logger.debug(f"📈 Trade for {symbol}: {price} x {quantity}")
+
+            except Exception as e:
+                self.logger.error(f"❌ Error processing trade update: {e}")
                 import traceback
 
                 self.logger.error(f"Traceback: {traceback.format_exc()}")

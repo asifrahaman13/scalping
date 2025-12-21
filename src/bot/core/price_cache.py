@@ -4,6 +4,7 @@ Reduces network usage by replacing REST API calls with cached websocket data.
 """
 
 import time
+import os
 from datetime import datetime
 from typing import Dict, Optional, Tuple, List, Any
 from threading import Lock
@@ -38,6 +39,11 @@ class PriceCache:
         self._order_book_cache: Dict[
             str, Tuple[Dict[str, List[List[float]]], float]
         ] = {}
+
+        # Thread-safe storage for trade data
+        # Format: {symbol: [trade_data, trade_data, ...]}
+        # trade_data: {'timestamp': int, 'price': float, 'quantity': float, 'is_buy': bool}
+        self._trade_cache: Dict[str, List[Dict[str, Any]]] = {}
 
         self._lock = Lock()
 
@@ -395,6 +401,89 @@ class PriceCache:
             "stale_symbols": stale_symbols,
             "fresh_percentage": fresh_percentage,
         }
+
+    def update_trade(self, symbol: str, trade_data: Dict[str, Any]) -> None:
+        """
+        Update trade data for a symbol.
+
+        Args:
+            symbol: Trading symbol (e.g., "BTCUSDT")
+            trade_data: Trade data {'timestamp': int, 'price': float, 'quantity': float, 'is_buy': bool}
+        """
+        with self._lock:
+            if symbol not in self._trade_cache:
+                self._trade_cache[symbol] = []
+
+            # Add new trade to the list
+            self._trade_cache[symbol].append(trade_data)
+
+            # Keep only last 100 trades per symbol to prevent memory issues
+            if len(self._trade_cache[symbol]) > 100:
+                self._trade_cache[symbol] = self._trade_cache[symbol][-100:]
+
+            # Commented out to reduce log noise - trade updates happen frequently
+            # self.logger.debug(f"📈 Trade update for {symbol}: {trade_data}")
+
+            # Persist trade data to CSV
+            self._persist_trade_to_csv(symbol, trade_data)
+
+    def _persist_trade_to_csv(self, symbol: str, trade_data: Dict[str, Any]) -> None:
+        """
+        Persist trade data to CSV file (append mode for historical data).
+
+        Args:
+            symbol: Trading symbol
+            trade_data: Trade data {'timestamp': int, 'price': float, 'quantity': float, 'symbol': str}
+        """
+        try:
+            csv_file = "trade_updates.csv"
+
+            # Format trade data for CSV (convert milliseconds to seconds)
+            timestamp_seconds = (
+                trade_data["timestamp"] / 1000
+                if trade_data["timestamp"] > 1e10
+                else trade_data["timestamp"]
+            )
+            formatted_time = datetime.fromtimestamp(timestamp_seconds).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+
+            # Create CSV line
+            csv_line = (
+                f"{formatted_time},{symbol},{trade_data['price']:.6f},"
+                f"{trade_data['quantity']:.6f},{trade_data['timestamp']}\n"
+            )
+
+            # Append to CSV file (create if doesn't exist)
+            file_exists = os.path.exists(csv_file)
+            with open(csv_file, "a", newline="", encoding="utf-8") as f:
+                if not file_exists:
+                    # Write header if file is new
+                    f.write("time,symbol,price,quantity,timestamp\n")
+                f.write(csv_line)
+
+            # Commented out to reduce log noise - trade updates happen very frequently
+            # if self.logger.isEnabledFor(logging.DEBUG):
+            #     self.logger.debug(f"Persisted trade for {symbol} to CSV")
+
+        except Exception as e:
+            self.logger.error(f"Error persisting trade to CSV for {symbol}: {e}")
+
+    def get_recent_trades(self, symbol: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """
+        Get recent trades for a symbol.
+
+        Args:
+            symbol: Trading symbol
+            limit: Maximum number of recent trades to return
+
+        Returns:
+            List of recent trade data
+        """
+        with self._lock:
+            if symbol in self._trade_cache:
+                return self._trade_cache[symbol][-limit:]
+            return []
 
 
 # Global price cache instance

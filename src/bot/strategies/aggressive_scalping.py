@@ -1119,7 +1119,7 @@ class AggressiveScalpingStrategy:
         elif self.require_micro_conditions:
             # LIGHTWEIGHT MODE: Standard micro-conditions
             if not self._check_entry_micro_conditions(
-                df_5m, df_1m, location["entry_price"], direction
+                symbol, location["entry_price"], direction
             ):
                 self.logger.debug(
                     f"[{symbol}] ❌ MICRO CONDITIONS NOT MET: No absorption, pullback, or failed continuation at entry level"
@@ -1165,129 +1165,154 @@ class AggressiveScalpingStrategy:
 
     def _check_entry_micro_conditions(
         self,
-        df_5m: pd.DataFrame,
-        df_1m: pd.DataFrame,
+        symbol: str,
         entry_price: float,
         direction: str,
     ) -> bool:
         """
-        Check for Fabian micro-entry conditions using candle patterns.
+        Check for Fabian micro-entry conditions using REAL trade data.
 
-        Since we don't have tick/order book data, we approximate:
-        - Absorption: Candle opens near entry level, closes opposite direction
-        - Micro pullback: Small candle that tests entry level
-        - Failed continuation: Candle tries to continue breakout but reverses
+        Now using tick-level analysis instead of candle approximations:
+        - Absorption: Multiple trades at same price level (real absorption)
+        - Micro pullback: Price briefly moves against direction then resumes
+        - Failed continuation: Price fails to sustain breakout momentum
 
         Args:
-            df_5m: 5-minute candles for analysis
-            df_1m: 1-minute candles for precise timing
+            symbol: Trading symbol (e.g., "BTCUSDT")
             entry_price: The calculated entry price
             direction: 'long' or 'short'
 
         Returns:
             True if micro-conditions are met, False otherwise
         """
-        if len(df_1m) < 5:
-            return True  # Not enough data, allow entry
+        # Get recent trades for tick-level analysis
+        from ..core.price_cache import get_price_cache
 
-        # Use 1-minute candles for micro-analysis (last 5 candles)
-        recent_1m = df_1m.tail(5)
-        latest_1m = recent_1m.iloc[-1]
+        price_cache = get_price_cache()
+        recent_trades = price_cache.get_recent_trades(
+            symbol, limit=50
+        )  # Last 50 trades
+
+        if len(recent_trades) < 10:
+            # Not enough trade data, fall back to allowing entry
+            self.logger.debug(
+                f"[{symbol}] Not enough trade data for micro-analysis ({len(recent_trades)} trades), allowing entry"
+            )
+            return True
+
+        # Analyze recent trades for micro-conditions
+        latest_trades = recent_trades[-20:]  # Use last 20 trades for analysis
 
         # Define entry zone (small range around entry price)
         entry_zone_buffer = entry_price * self.entry_zone_buffer_pct
         entry_zone_low = entry_price - entry_zone_buffer
         entry_zone_high = entry_price + entry_zone_buffer
 
-        # Check 1: ABSORPTION - Candle opens in entry zone, closes opposite to breakout direction
-        if direction == "long":
-            # For long entry: Absorption candle opens near entry, closes DOWN (selling absorbed)
-            absorption = (
-                entry_zone_low <= latest_1m["open"] <= entry_zone_high
-                and latest_1m["close"] < latest_1m["open"]  # Closes lower
-                and latest_1m["volume"]
-                > recent_1m["volume"].iloc[:-1].mean() * 1.2  # Higher volume
-            )
-        else:  # short
-            # For short entry: Absorption candle opens near entry, closes UP (buying absorbed)
-            absorption = (
-                entry_zone_low <= latest_1m["open"] <= entry_zone_high
-                and latest_1m["close"] > latest_1m["open"]  # Closes higher
-                and latest_1m["volume"]
-                > recent_1m["volume"].iloc[:-1].mean() * 1.2  # Higher volume
-            )
+        # Check 1: TICK-LEVEL ABSORPTION - Multiple trades at same price level
+        absorption_trades = [
+            t for t in latest_trades if entry_zone_low <= t["price"] <= entry_zone_high
+        ]
+        absorption_volume = sum(t["quantity"] for t in absorption_trades)
 
-        if absorption:
-            self.logger.debug(
-                f"[{direction.upper()}] Absorption detected at entry level"
-            )
-            return True
-
-        # Check 2: MICRO PULLBACK - Small candle that tests entry level
-        candle_range = abs(latest_1m["high"] - latest_1m["low"])
-        avg_range = recent_1m["high"].iloc[:-1] - recent_1m["low"].iloc[:-1]
-        avg_range = abs(avg_range).mean()
-
-        is_small_candle = candle_range < avg_range * self.small_candle_threshold
-        tests_entry_level = (
-            (
-                latest_1m["low"] <= entry_price <= latest_1m["high"]
-            )  # Price touched entry
-            or abs(latest_1m["close"] - entry_price) / entry_price
-            < 0.002  # Within 0.2% of entry
+        # Calculate average trade size for comparison
+        all_trade_sizes = [t["quantity"] for t in latest_trades]
+        avg_trade_size = (
+            sum(all_trade_sizes) / len(all_trade_sizes) if all_trade_sizes else 0
         )
 
-        if is_small_candle and tests_entry_level:
+        # Absorption = multiple trades at entry level with above-average volume
+        has_absorption = (
+            len(absorption_trades) >= 3  # At least 3 trades at entry level
+            and absorption_volume > avg_trade_size * 2  # Above-average volume
+        )
+
+        if has_absorption:
             self.logger.debug(
-                f"[{direction.upper()}] Micro pullback detected at entry level"
+                f"[{symbol}] {direction.upper()} TICK ABSORPTION: {len(absorption_trades)} trades, "
+                f"{absorption_volume:.2f} volume at entry level"
             )
             return True
 
-        # Check 3: FAILED CONTINUATION - Candle tries to continue breakout but fails
-        prev_candle = recent_1m.iloc[-2]
+        # Check 2: MICRO PULLBACK - Price briefly moves against direction then resumes
+        if len(latest_trades) >= 5:
+            # Get price sequence from recent trades
+            recent_prices = [t["price"] for t in latest_trades[-10:]]
+            price_direction = 1 if direction == "long" else -1
 
-        if direction == "long":
-            # Failed long continuation: Previous candle was bullish, current reverses down
+            # Check for brief countermovement followed by resumption
+            mid_point = len(recent_prices) // 2
+            first_half = recent_prices[:mid_point]
+            second_half = recent_prices[mid_point:]
+
+            # Calculate average direction in each half
+            first_avg_dir = sum(
+                p2 - p1 for p1, p2 in zip(first_half[:-1], first_half[1:])
+            ) / len(first_half)
+            second_avg_dir = sum(
+                p2 - p1 for p1, p2 in zip(second_half[:-1], second_half[1:])
+            ) / len(second_half)
+
+            # Micro pullback: First half moves against direction, second half resumes
+            pullback_detected = (
+                first_avg_dir * price_direction < 0  # First half against direction
+                and second_avg_dir * price_direction > 0  # Second half with direction
+                and abs(first_avg_dir) > entry_price * 0.0001  # Meaningful movement
+            )
+
+            if pullback_detected:
+                self.logger.debug(
+                    f"[{symbol}] {direction.upper()} MICRO PULLBACK: Brief countermovement then resumption"
+                )
+                return True
+
+        # Check 3: FAILED CONTINUATION - Price tries to continue but fails (trap)
+        if len(latest_trades) >= 8:
+            # Split trades into two halves
+            mid_point = len(latest_trades) // 2
+            first_half = latest_trades[:mid_point]
+            second_half = latest_trades[mid_point:]
+
+            # Calculate price momentum in each half
+            first_momentum = sum(t["quantity"] for t in first_half)
+            second_momentum = sum(t["quantity"] for t in second_half)
+
+            # Calculate price direction change
+            first_avg_price = sum(t["price"] for t in first_half) / len(first_half)
+            second_avg_price = sum(t["price"] for t in second_half) / len(second_half)
+            price_change = second_avg_price - first_avg_price
+
+            # Failed continuation: Strong initial momentum followed by reversal
+            expected_direction = 1 if direction == "long" else -1
             failed_continuation = (
-                prev_candle["close"] > prev_candle["open"]  # Previous was bullish
-                and latest_1m["close"]
-                < prev_candle["close"]  # Current closes below previous
-                and latest_1m["close"] < latest_1m["open"]  # Current is bearish
-            )
-        else:  # short
-            # Failed short continuation: Previous candle was bearish, current reverses up
-            failed_continuation = (
-                prev_candle["close"] < prev_candle["open"]  # Previous was bearish
-                and latest_1m["close"]
-                > prev_candle["close"]  # Current closes above previous
-                and latest_1m["close"] > latest_1m["open"]  # Current is bullish
+                first_momentum > second_momentum * 1.5  # Strong initial volume
+                and price_change * expected_direction < 0  # But price reverses
+                and abs(price_change) > entry_price * 0.0002  # Meaningful reversal
             )
 
-        if failed_continuation:
-            self.logger.debug(
-                f"[{direction.upper()}] Failed continuation (trap) detected at entry level"
-            )
-            return True
+            if failed_continuation:
+                self.logger.debug(
+                    f"[{symbol}] {direction.upper()} FAILED CONTINUATION: Strong initial momentum, then reversal"
+                )
+                return True
 
-        # Check 4: SIMPLE ENTRY ZONE TOUCH - At minimum, price must have touched entry zone recently
-        # This is the most basic condition - ensures we're not entering randomly
-        touched_entry_zone = False
-        for _, candle in recent_1m.iterrows():
-            if candle["low"] <= entry_price <= candle["high"]:
-                touched_entry_zone = True
-                break
+        # Check 4: BASIC ENTRY ZONE TOUCH - Price must have traded near entry level recently
+        # This ensures we're entering at a relevant price level
+        touched_entry_zone = any(
+            entry_zone_low <= trade["price"] <= entry_zone_high
+            for trade in latest_trades[-10:]  # Check last 10 trades
+        )
 
         if not touched_entry_zone:
             self.logger.debug(
-                f"[{direction.upper()}] Price has not touched entry zone recently"
+                f"[{symbol}] {direction.upper()} No recent trades in entry zone ({entry_zone_low:.4f} - {entry_zone_high:.4f})"
             )
             return False
 
         # If we get here, basic touch condition is met but no strong micro-condition
-        # FABIAN DECISION: Allow entry as fallback (loose interpretation)
+        # TICK-LEVEL DECISION: Allow entry as fallback (loose interpretation)
         # Alternative: return False for strict interpretation
         self.logger.debug(
-            f"[{direction.upper()}] Basic entry zone touch only - allowing entry as fallback"
+            f"[{symbol}] {direction.upper()} Basic trade activity at entry level - allowing entry as fallback"
         )
 
         return True  # Allow entry as fallback (Fabian-loose)
