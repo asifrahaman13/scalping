@@ -5,6 +5,7 @@ Main bot orchestrator for aggressive 5-minute scalping strategy.
 import asyncio
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -126,6 +127,9 @@ class TradingBot:
         self.websocket_max_concurrent = self.websocket_config.get(
             "max_concurrent_connections", 10
         )
+
+        # Price logging rate limiter
+        self._last_log_time = {}
         self.websocket_cache_timeout = self.websocket_config.get("cache_timeout", 30.0)
 
         # Strategy configuration
@@ -240,7 +244,16 @@ class TradingBot:
                         # Update cache with known symbol (no identification needed!)
                         price_cache.update_price(symbol, price)
                         # Only log significant price changes to reduce noise
-                        self.logger.debug(f"💰 {symbol}: ${price:.4f}")
+                        # Reduce logging frequency to prevent log spam
+                        current_time = time.time()
+                        if not hasattr(self, "_last_log_time"):
+                            self._last_log_time = {}
+                        if (
+                            symbol not in self._last_log_time
+                            or current_time - self._last_log_time[symbol] > 30
+                        ):  # Log once per 30 seconds per symbol
+                            self.logger.debug(f"💰 {symbol}: ${price:.4f}")
+                            self._last_log_time[symbol] = current_time
 
             except Exception as e:
                 self.logger.error(f"❌ Error processing {symbol} price update: {e}")
@@ -1789,6 +1802,9 @@ class TradingBot:
         try:
             while True:
                 await self.run_cycle()
+                self.logger.debug(
+                    f"⏰ Waiting {self.cycle_interval}s until next cycle..."
+                )
                 await asyncio.sleep(self.cycle_interval)
 
         except KeyboardInterrupt:
