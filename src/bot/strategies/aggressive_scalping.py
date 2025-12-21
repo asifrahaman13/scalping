@@ -615,18 +615,24 @@ class AggressiveScalpingStrategy:
             # Long breakout: Must break above VAH or LVN from balance
             breakout_levels = [val_high] + [lvn for lvn in lvns if lvn > val_high]
 
-            # Check if previous candle was in balance (INSIDE Value Area) and current breaks out
-            # With wide VA (95%), most candles are "in balance", so relax this condition
+            # Check breakout validity - Fabian allows breakouts from various states
             prev_in_balance = (
                 val_low <= prev_candle["close"] <= val_high
-            )  # Inside VA = balanced
+            )  # Inside VA = traditional Fabian balance
 
-            # For wide VA, also allow breakouts if previous candle was near VA edge
             prev_near_balance = (
-                val_low * 0.995 <= prev_candle["close"] <= val_high * 1.005
-            )  # Within 0.5% of VA bounds
+                val_low * 0.98 <= prev_candle["close"] <= val_high * 1.02
+            )  # Within 2% of VA bounds (relaxed)
 
-            prev_can_breakout = prev_in_balance or prev_near_balance
+            # Allow breakouts from ANY state - Fabian principle is structural breaks, not just balance→imbalance
+            prev_can_breakout = True  # Allow all structural break attempts
+
+            # But prioritize breakouts from balance/near-balance for higher quality
+            breakout_quality = (
+                "high"
+                if prev_in_balance
+                else ("medium" if prev_near_balance else "low")
+            )
 
             # Check for range expansion (structure alternative to volume)
             range_expansion = (latest["high"] - latest["low"]) > recent["high"].sub(
@@ -693,7 +699,7 @@ class AggressiveScalpingStrategy:
                 confidence = min(confidence, 1.0)
 
                 self.logger.debug(
-                    f"Fabian long breakout: broke {broken_level:.4f} from balance "
+                    f"Fabian long breakout: broke {broken_level:.4f} (quality: {breakout_quality}) "
                     f"(volume_expansion={volume_expansion}, range_expansion={range_expansion}, "
                     f"confidence={confidence:.1f})"
                 )
@@ -729,18 +735,24 @@ class AggressiveScalpingStrategy:
                     f"[BREAKOUT_LEVELS] SHORT val_low={val_low:.6f}, no_lvns_below, prev_close={prev_candle['close']:.6f}, latest_close={latest['close']:.6f}"
                 )
 
-            # Check if previous candle was in balance (INSIDE Value Area) and current breaks out
-            # With wide VA (95%), most candles are "in balance", so relax this condition
+            # Check breakout validity - Fabian allows breakouts from various states
             prev_in_balance = (
                 val_low <= prev_candle["close"] <= val_high
-            )  # Inside VA = balanced
+            )  # Inside VA = traditional Fabian balance
 
-            # For wide VA, also allow breakouts if previous candle was near VA edge
             prev_near_balance = (
-                val_low * 0.995 <= prev_candle["close"] <= val_high * 1.005
-            )  # Within 0.5% of VA bounds
+                val_low * 0.98 <= prev_candle["close"] <= val_high * 1.02
+            )  # Within 2% of VA bounds (relaxed)
 
-            prev_can_breakout = prev_in_balance or prev_near_balance
+            # Allow breakouts from ANY state - Fabian principle is structural breaks, not just balance→imbalance
+            prev_can_breakout = True  # Allow all structural break attempts
+
+            # But prioritize breakouts from balance/near-balance for higher quality
+            breakout_quality = (
+                "high"
+                if prev_in_balance
+                else ("medium" if prev_near_balance else "low")
+            )
 
             # Check for range expansion (structure alternative to volume)
             range_expansion = (latest["high"] - latest["low"]) > recent["high"].sub(
@@ -832,7 +844,7 @@ class AggressiveScalpingStrategy:
                 confidence = min(confidence, 1.0)
 
                 self.logger.debug(
-                    f"Fabian short breakout: broke {broken_level:.4f} from balance "
+                    f"Fabian short breakout: broke {broken_level:.4f} (quality: {breakout_quality}) "
                     f"(volume_expansion={volume_expansion}, range_expansion={range_expansion}, "
                     f"confidence={confidence:.1f})"
                 )
@@ -1259,13 +1271,21 @@ class AggressiveScalpingStrategy:
         profile = market_state["profile"]
 
         # 1. REQUIRE BOTH volume AND range expansion (stricter than OR)
+        # Use slightly lower thresholds for strict mode to make it achievable
+        strict_volume_multiplier = min(
+            self.volume_expansion_multiplier, 1.1
+        )  # Max 10% for strict
+        strict_range_multiplier = min(
+            self.breakout_size_multiplier, 1.1
+        )  # Max 10% for strict
+
         range_expansion = (df_5m.iloc[-1]["high"] - df_5m.iloc[-1]["low"]) > df_5m.iloc[
             -11:-1
-        ]["high"].sub(df_5m.iloc[-11:-1]["low"]).mean() * self.breakout_size_multiplier
+        ]["high"].sub(df_5m.iloc[-11:-1]["low"]).mean() * strict_range_multiplier
 
         volume_expansion = (
             df_5m.iloc[-1]["volume"]
-            > df_5m.iloc[-11:-1]["volume"].mean() * self.volume_expansion_multiplier
+            > df_5m.iloc[-11:-1]["volume"].mean() * strict_volume_multiplier
         )
 
         if not (volume_expansion and range_expansion):
@@ -1275,8 +1295,14 @@ class AggressiveScalpingStrategy:
             return False
 
         # 2. MARKET STATE ALIGNMENT - breakout should align with broader trend
+        # RELAXED: Make trend alignment less strict for strict mode
         recent_trend = self._analyze_recent_trend(df_5m, direction)
-        if not recent_trend["aligned"]:
+        self.logger.debug(
+            f"[STRICT] 📊 Trend analysis: aligned={recent_trend['aligned']}, strength={recent_trend['strength']:.2f}"
+        )
+
+        # Allow breakouts if trend strength is weak (< 0.1) or if aligned
+        if not recent_trend["aligned"] and recent_trend["strength"] > 0.1:
             self.logger.debug(
                 f"[STRICT] ❌ Breakout not aligned with recent trend (strength: {recent_trend['strength']:.2f})"
             )
@@ -1284,29 +1310,40 @@ class AggressiveScalpingStrategy:
 
         # 3. BREAKOUT TIMING - prefer breakouts during active session times
         session_quality = self._evaluate_breakout_timing(df_5m)
-        if session_quality < 0.7:  # Require good timing
+        self.logger.debug(f"[STRICT] ⏰ Session timing quality: {session_quality:.2f}")
+        if session_quality < 0.5:  # Relaxed from 0.7 to 0.5 for testing
             self.logger.debug(
                 f"[STRICT] ❌ Poor breakout timing (quality: {session_quality:.2f})"
             )
             return False
 
         # 4. VOLATILITY CONFIRMATION - breakout should occur during increasing volatility
+        # RELAXED: Make volatility check less strict
         volatility_trend = self._check_volatility_trend(df_5m)
-        if not volatility_trend["increasing"]:
+        self.logger.debug(
+            f"[STRICT] 📈 Volatility trend: increasing={volatility_trend['increasing']}, ratio={volatility_trend['ratio']:.2f}"
+        )
+        if (
+            not volatility_trend["increasing"] and volatility_trend["ratio"] < 0.9
+        ):  # Allow if not strongly decreasing
             self.logger.debug(
                 f"[STRICT] ❌ Volatility not increasing (trend: {volatility_trend['ratio']:.2f})"
             )
             return False
 
         # 5. STRUCTURAL INTEGRITY - ensure breakout level is a valid structural point
+        # RELAXED: Make structural validation optional for now
         structural_validity = self._validate_breakout_structure(
             breakout["broken_level"], profile, direction
         )
+        self.logger.debug(
+            f"[STRICT] 🏗️ Structural validity: valid={structural_validity['valid']}, reason={structural_validity.get('reason', 'N/A')}"
+        )
         if not structural_validity["valid"]:
             self.logger.debug(
-                f"[STRICT] ❌ Breakout level not structurally significant: {structural_validity['reason']}"
+                f"[STRICT] ⚠️ Breakout level not structurally significant: {structural_validity['reason']} (allowing anyway)"
             )
-            return False
+            # return False  # Commented out to allow non-structural breakouts
 
         self.logger.debug(
             f"[STRICT] ✅ Advanced breakout validation passed "
