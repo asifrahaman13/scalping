@@ -1777,28 +1777,3 @@ class AggressiveScalpingStrategy:
             "aligned": aligned,
             "reason": f"Entry {min_distance_pct:.3%} from nearest significant level",
         }
-
-    def set_data_fetcher(self, callback):
-        """
-        Stub method for compatibility with main bot initialization.
-        Fabian scalping doesn't use async monitoring.
-        """
-        # Store for compatibility but don't use
-        self.data_fetcher_callback = callback
-
-    async def check_monitored_symbols_async(self):
-        """
-        Stub method for compatibility with main bot.
-        Fabian scalping generates signals directly, no async monitoring.
-        """
-        # Fabian strategy doesn't monitor symbols asynchronously
-        return []
-
-    async def run_async_monitoring(self):
-        """
-        Stub method for compatibility with main bot.
-        Fabian scalping doesn't run background monitoring tasks.
-        """
-        # Fabian strategy doesn't need background monitoring
-        # It generates signals directly in the main loop
-        pass
