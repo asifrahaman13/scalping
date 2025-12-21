@@ -309,7 +309,7 @@ class TPSLManager:
         """
         try:
             timeStamp = int(round(time.time() * 1000))
-            body = {"timestamp": timeStamp, "margin_currency_short_name": ["INR"]}
+            body = {"timestamp": timeStamp, "margin_currency_short_name": ["USDT"]}
 
             json_body = json.dumps(body, separators=(",", ":"))
             headers = self._get_headers(body)
@@ -677,10 +677,10 @@ class TPSLManager:
                 },
             }
 
-            # Add margin currency for 1x leverage (INR)
+            # Add margin currency for 1x leverage (USDT)
             leverage = self.config.get("market", {}).get("leverage", 1)
             if leverage == 1:
-                order_body["order"]["margin_currency_short_name"] = "INR"
+                order_body["order"]["margin_currency_short_name"] = "USDT"
 
             json_body = json.dumps(order_body, separators=(",", ":"))
             headers = self._get_headers(order_body)
@@ -782,9 +782,8 @@ class TPSLManager:
                 self.logger.error(f"Could not convert symbol {symbol} to pair format")
                 return False
 
-            # Determine margin currency (INR for 1x leverage, USDT otherwise)
-            # Based on API docs: Default is USDT, but INR is used for 1x leverage
-            margin_currency = "INR" if new_leverage == 1 else "USDT"
+            # Determine margin currency (USDT for all leverage levels since we're trading in USDT)
+            margin_currency = "USDT"
 
             # Prepare request body for update_leverage endpoint
             # CoinDCX API requires: timestamp (in SECONDS), leverage (string), margin_currency_short_name (mandatory)

@@ -12,8 +12,8 @@ trading:
 
 
 risk_management:
-  stop_loss_percent: 0.005  # 0.5% stop loss (aggressive scalping)
-  take_profit_percent: 0.017  # 1.7% take profit
+  stop_loss_percent: 0.01  # 0.5% stop loss (aggressive scalping)
+  take_profit_percent: 0.01  # 1.7% take profit
   risk_reward_ratio: 0.2  # Minimum risk-reward ratio
   sl_min_percent: 0.0035  # Minimum stop loss (0.5%) - ALIGNED with sl_required_percent for consistency
   sl_max_percent: 0.035  # Maximum stop loss (1.5%)
@@ -47,543 +47,542 @@ market:
   timeframe: "1m"  # Base timeframe (1 minute for scalping)
   leverage: 1  # Leverage for futures trading
   symbols:
-    - PYTHUSDT
-    - AVAILUSDT
-    - AIOZUSDT
-    - SHRAPUSDT
-    - XYOUSDT
-    - DMTRUSDT
-    - VVVUSDT
-    - BCUTUSDT
-    - ZCXUSDT
-    - SIGNUSDT
-    - RENUSDT
-    - BANUSDT
-    - MEWUSDT
-    - AERGOUSDT
-    - MAVIAUSDT
-    - XPRTUSDT
-    - EGOUSDT
-    - REACTUSDT
-    - TELUSDT
-    - PLUMEUSDT
-    - E4CUSDT
-    - SIDUSUSDT
-    - TOSHIUSDT
-    - CTCUSDT
-    - LYXUSDT
     - 0GUSDT
-    - OVRUSDT
-    - OTKUSDT
-    - XTMUSDT
-    - AKTUSDT
-    - CSPRUSDT
-    - BOBAUSDT
-    - AZEROUSDT
-    - HEARTUSDT
-    - BOSONUSDT
-    - HNTUSDT
-    - MUBARAKUSDT
-    - NAKAUSDT
-    - ALEXUSDT
-    - TOKENUSDT
-    - TRADEUSDT
-    - VAIUSDT
-    - ORBSUSDT
-    - EMYCUSDT
-    - HIPPOUSDT
-    - ZPAYUSDT
-    - TLOSUSDT
-    - ZEREBROUSDT
-    - XDBUSDT
-    - BAXUSDT
-    - TRUMPUSDT
-    - ISLMUSDT
-    - ORAIUSDT
-    - MNTUSDT
-    - BIGTIMEUSDT
-    - FARTCOINUSDT
-    - COOKIEUSDT
-    - ERGUSDT
-    - NIBIUSDT
-    - SCRTUSDT
-    - LAUSDT
-    - GRIFFAINUSDT
-    - PENUSDT
-    - SFIUSDT
-    - DAOUSDT
-    - MYROUSDT
-    - CGPTUSDT
-    - IPUSDT
-    - WMTXUSDT
-    - XRUSDT
-    - MAJORUSDT
-    - HYPERUSDT
-    - LVVAUSDT
-    - VELOUSDT
-    - WAVESUSDT
-    - XEMUSDT
-    - ATHUSDT
-    - MAHAUSDT
-    - VENOMUSDT
-    - DCUSDT
-    - HTXUSDT
-    - CCDUSDT
-    - SYLOUSDT
-    - ROUTEUSDT
-    - NYMUSDT
-    - VINUUSDT
-    - POPCATUSDT
-    - MASAUSDT
-    - XUSDT
-    - SXTUSDT
-    - USDDUSDT
-    - VRUSDT
-    - DEGENUSDT
-    - ARTFIUSDT
-    - SFUNDUSDT
-    - MOGUSDT
-    - SWEATUSDT
-    - GMEEUSDT
-    - XCNUSDT
-    - DRIFTUSDT
-    - VINEUSDT
-    - AEROUSDT
-    - VIRTUALUSDT
-    - DEFIUSDT
-    - PONKEUSDT
-    - BRETTUSDT
-    - WLFIUSDT
-    - HYPEUSDT
-    - SPXUSDT
-    - USELESSUSDT
-    - GIGAUSDT
-    - HONEYUSDT
-    - CUSDT
-    - MOODENGUSDT
-    - CHILLGUYUSDT
-    - USDPUSDT
-    - USTCUSDT
-    - XENUSDT
-    - WANUSDT
-    - WBTCUSDT
-    - SOPHUSDT
-    - HUMAUSDT
-    - CROUSDT
-    - ICPUSDT
-    - WINUSDT
-    - PRCLUSDT
-    - SYRUPUSDT
-    - FITFIUSDT
-    - RESOLVUSDT
-    - SPKUSDT
-    - YZYUSDT
-    - CFGUSDT
-    - CARVUSDT
-    - HUSDT
-    - NPCUSDT
-    - BLASTUSDT
-    - SIRENUSDT
-    - EQTYUSDT
-    - FORTUSDT
-    - ROOTUSDT
-    - LINEAUSDT
-    - MEMEFIUSDT
-    - ELIZAOSUSDT
-    - OASUSDT
-    - AIXBTUSDT
-    - BLUEUSDT
-    - MBXUSDT
-    - VETUSDT
-    - ONDOUSDT
-    - DCRUSDT
-    - C98USDT
-    - API3USDT
-    - ALPINEUSDT
-    - NXPCUSDT
-    - ONTUSDT
-    - LUNCUSDT
-    - QUICKUSDT
-    - STGUSDT
-    - ATAUSDT
-    - ZRXUSDT
-    - NTRNUSDT
-    - MIRAUSDT
-    - MORPHOUSDT
-    - BANDUSDT
-    - XNOUSDT
-    - DUSKUSDT
-    - LSKUSDT
-    - USDEUSDT
-    - USD1USDT
-    - KAIAUSDT
-    - FFUSDT
-    - XANUSDT
-    - AGLDUSDT
-    - BATUSDT
-    - OXTUSDT
-    - RDNTUSDT
-    - DASHUSDT
-    - FLOWUSDT
-    - LIGHTUSDT
-    - HFTUSDT
-    - IDUSDT
-    - LQTYUSDT
-    - ARPAUSDT
-    - SSVUSDT
-    - AEVOUSDT
-    - TRUUSDT
-    - GMXUSDT
-    - EPICUSDT
-    - GTCUSDT
-    - HEIUSDT
-    - SFPUSDT
-    - GNSUSDT
-    - JTOUSDT
-    - RPLUSDT
-    - AIPADUSDT
-    - BDXUSDT
-    - CYBERUSDT
-    - ICXUSDT
-    - DEXEUSDT
-    - TUSDT
-    - MANAUSDT
-    - MYRIAUSDT
-    - EDUUSDT
-    - JSTUSDT
-    - FLUXUSDT
-    - QIUSDT
-    - UPOUSDT
-    - WAXLUSDT
-    - ENJUSDT
-    - PONDUSDT
-    - PYRUSDT
-    - CWEBUSDT
-    - DEGOUSDT
-    - FXSUSDT
-    - KCSUSDT
-    - YGGUSDT
-    - QKCUSDT
-    - AVAUSDT
-    - XECUSDT
-    - EWTUSDT
-    - TRACUSDT
-    - OPULUSDT
-    - HYDRAUSDT
-    - NOMUSDT
-    - ZENUSDT
     - 1INCHUSDT
-    - SANDUSDT
-    - IOTAUSDT
-    - ASTRUSDT
-    - CETUSUSDT
-    - EVERUSDT
-    - CSIXUSDT
-    - GLMRUSDT
-    - VANRYUSDT
-    - MAGICUSDT
-    - CVXUSDT
-    - BABYUSDT
-    - PENDLEUSDT
-    - SAHARAUSDT
-    - OPUSDT
-    - WELLUSDT
-    - FORTHUSDT
-    - CATIUSDT
-    - FETUSDT
-    - FLAMEUSDT
-    - AUCTIONUSDT
-    - RUNEUSDT
-    - TAOUSDT
-    - BSWUSDT
-    - ALPHAUSDT
-    - SISUSDT
-    - SAFEUSDT
-    - ACXUSDT
-    - MEUSDT
-    - CAKEUSDT
-    - SYSUSDT
-    - HAEDALUSDT
-    - HOUSEUSDT
-    - CKBUSDT
-    - PUMPUSDT
-    - HIFIUSDT
-    - VOXELUSDT
-    - ZORAUSDT
-    - NEWTUSDT
-    - HOMEUSDT
-    - TREEUSDT
-    - SUPRAUSDT
-    - XCADUSDT
-    - LTCUSDT
-    - MERLUSDT
-    - GOATUSDT
-    - MAVUSDT
-    - LAYERUSDT
-    - SPAUSDT
-    - PZPUSDT
-    - SOMIUSDT
-    - SKYUSDT
-    - DYDXUSDT
-    - ORDIUSDT
-    - CXTUSDT
-    - BONEUSDT
-    - AVNTUSDT
-    - KASUSDT
-    - LMWRUSDT
-    - SNXUSDT
-    - BLURUSDT
-    - ERAUSDT
-    - GMTUSDT
-    - KAITOUSDT
-    - EGLDUSDT
-    - MELANIAUSDT
-    - MUBIUSDT
-    - MONUSDT
-    - ASTERUSDT
-    - BARDUSDT
-    - STBLUSDT
-    - NKNUSDT
-    - POLYXUSDT
-    - OGNUSDT
-    - KNCUSDT
-    - ILVUSDT
-    - QNTUSDT
-    - COWUSDT
-    - RONINUSDT
-    - IMXUSDT
-    - LUMIAUSDT
-    - REQUSDT
-    - NEOUSDT
-    - PHAUSDT
-    - UNIUSDT
-    - VTHOUSDT
-    - SEIUSDT
-    - DIAUSDT
-    - TFUELUSDT
-    - IOTXUSDT
-    - LDOUSDT
-    - TONUSDT
-    - ETNUSDT
-    - ETHFIUSDT
-    - KERNELUSDT
-    - CTSIUSDT
-    - ARKMUSDT
-    - CRVUSDT
-    - ETCUSDT
-    - GASUSDT
-    - FLRUSDT
-    - GUSDT
-    - ETHUSDT
-    - PERPUSDT
-    - ZKUSDT
-    - NILUSDT
-    - DATAUSDT
-    - NMRUSDT
-    - OSMOUSDT
-    - ENSUSDT
-    - ACHUSDT
-    - PUNDIXUSDT
-    - RSRUSDT
-    - TRBUSDT
-    - SHIBUSDT
-    - CHZUSDT
-    - USUALUSDT
-    - TRXUSDT
-    - XAIUSDT
-    - BCHUSDT
-    - SXPUSDT
-    - ENAUSDT
-    - SUSDT
-    - MASKUSDT
-    - RAYUSDT
-    - JUPUSDT
-    - LPTUSDT
-    - SUSHIUSDT
-    - JASMYUSDT
-    - DUSDT
-    - DOTUSDT
-    - TNSRUSDT
-    - HBARUSDT
-    - PROMUSDT
-    - TLMUSDT
-    - FLOKIUSDT
-    - SHELLUSDT
-    - PORTALUSDT
-    - SOLUSDT
-    - FTTUSDT
-    - KSMUSDT
-    - MOVEUSDT
-    - VANAUSDT
-    - NFTUSDT
-    - HIGHUSDT
-    - CFXUSDT
-    - BMTUSDT
-    - COTIUSDT
-    - PENGUUSDT
-    - TURBOUSDT
-    - MINAUSDT
-    - STXUSDT
-    - PEOPLEUSDT
-    - ALICEUSDT
-    - AUDIOUSDT
-    - TIAUSDT
-    - USDCUSDT
-    - ORCAUSDT
-    - BIOUSDT
-    - AQTUSDT
-    - UMAUSDT
-    - MBLUSDT
-    - BNBUSDT
-    - KAVAUSDT
-    - IOSTUSDT
-    - WOOUSDT
-    - SUNUSDT
-    - NEARUSDT
-    - COMPUSDT
-    - DENTUSDT
-    - DODOUSDT
-    - DGBUSDT
-    - SUIUSDT
-    - WIFUSDT
-    - WENUSDT
-    - WUSDT
-    - XTZUSDT
-    - SLPUSDT
-    - PAXGUSDT
-    - PARTIUSDT
-    - STRKUSDT
-    - APEUSDT
-    - XLMUSDT
-    - SOLVUSDT
-    - CVCUSDT
-    - GLMUSDT
-    - PNUTUSDT
-    - ALGOUSDT
-    - ONEUSDT
-    - ACSUSDT
-    - YFIUSDT
-    - BICOUSDT
-    - AVAXUSDT
-    - FILUSDT
-    - THETAUSDT
-    - BTCUSDT
-    - INJUSDT
-    - ADXUSDT
-    - AUSDT
-    - XPLUSDT
-    - REZUSDT
-    - AAVEUSDT
-    - SKLUSDT
-    - CHRUSDT
-    - GRTUSDT
-    - WLDUSDT
-    - TUSDUSDT
-    - ANKRUSDT
-    - ZROUSDT
-    - HMSTRUSDT
-    - MOVRUSDT
-    - STORJUSDT
-    - CATUSDT
-    - ADAUSDT
-    - METISUSDT
-    - POLUSDT
-    - EIGENUSDT
-    - LISTAUSDT
-    - BBUSDT
-    - ARBUSDT
-    - FIDAUSDT
-    - PIXELUSDT
-    - INITUSDT
-    - DOGSUSDT
-    - LRCUSDT
-    - VRAUSDT
-    - PEPEUSDT
-    - ARUSDT
-    - TWTUSDT
-    - XRPUSDT
-    - STRAXUSDT
-    - SCRUSDT
-    - BERAUSDT
-    - LINKUSDT
-    - ZECUSDT
-    - BONKUSDT
-    - NOTUSDT
-    - SYNUSDT
-    - MANTAUSDT
-    - WCTUSDT
-    - AMPUSDT
-    - RVNUSDT
-    - IOUSDT
-    - TOWNSUSDT
-    - OMUSDT
-    - RLCUSDT
-    - APTUSDT
-    - PROVEUSDT
-    - DOGEUSDT
-    - PUSHUSDT
-    - SUPERUSDT
-    - CELOUSDT
-    - RENDERUSDT
-    - ATOMUSDT
-    - CELRUSDT
-    - BANANAUSDT
-    - TSTUSDT
-    - BIFIUSDT
-    - LUNAUSDT
-    - MEMEUSDT
-    - ANIMEUSDT
-    - DYMUSDT
-    - SWAPUSDT
-    - PHILUSDT
-    - BSVUSDT
-    - CBKUSDT
-    - ROSEUSDT
-    - AXSUSDT
-    - XDCUSDT
-    - ALIUSDT
-    - ELONUSDT
-    - DEPUSDT
-    - MIGGLESUSDT
-    - SOLOUSDT
-    - ELAUSDT
-    - LIKEUSDT
-    - ZBCNUSDT
-    - COREUSDT
-    - MCRTUSDT
-    - RACAUSDT
-    - ZIGUSDT
-    - CRTSUSDT
-    - LWAUSDT
-    - PSTAKEUSDT
-    - ZENTUSDT
-    - XAUTUSDT
-    - MAPOUSDT
-    - SDUSDT
-    - EULUSDT
-    - UOSUSDT
-    - XMRUSDT
-    - BRISEUSDT
-    - GARIUSDT
-    - NXRAUSDT
-    - WEMIXUSDT
-    - GRASSUSDT
-    - MOCAUSDT
-    - HOLOUSDT
-    - TUTUSDT
     - A2ZUSDT
-    - RSS3USDT
-    - ALKIMIUSDT
-    - XRDUSDT
-    - HEMIUSDT
+    - AAVEUSDT
+    - ACHUSDT
+    - ACXUSDT
+    - ADAUSDT
+    - AEROUSDT
+    - AEVOUSDT
+    - AGLDUSDT
+    - AIXBTUSDT
+    - AKTUSDT
+    - ALGOUSDT
+    - ALICEUSDT
+    - ALPINEUSDT
+    - ANIMEUSDT
+    - APEUSDT
+    - API3USDT
+    - APTUSDT
+    - ARBUSDT
+    - ARKMUSDT
+    - ARPAUSDT
+    - ARUSDT
+    - ASTERUSDT
+    - ASTRUSDT
+    - ATAUSDT
+    - ATHUSDT
+    - ATOMUSDT
+    - AUCTIONUSDT
+    - AUSDT
+    - AVAUSDT
+    - AVAXUSDT
+    - AVNTUSDT
     - AWEUSDT
+    - AXSUSDT
+    - BABYUSDT
+    - BANANAUSDT
+    - BANDUSDT
+    - BANUSDT
+    - BARDUSDT
+    - BATUSDT
+    - BBUSDT
+    - BCHUSDT
+    - BERAUSDT
+    - BICOUSDT
+    - BIGTIMEUSDT
+    - BIOUSDT
+    - BLURUSDT
+    - BMTUSDT
+    - BNBUSDT
     - BOMEUSDT
-    - MLKUSDT
-    - DYPUSDT
-    - PYUSDUSDT
-    - MPLXUSDT
+    - BRETTUSDT
+    - BSVUSDT
+    - BTCUSDT
+    - C98USDT
+    - CAKEUSDT
+    - CATIUSDT
+    - CELOUSDT
+    - CETUSUSDT
+    - CFXUSDT
+    - CGPTUSDT
+    - CHILLGUYUSDT
+    - CHRUSDT
+    - CHZUSDT
+    - CKBUSDT
+    - COMPUSDT
+    - COOKIEUSDT
+    - COTIUSDT
+    - COWUSDT
+    - CRVUSDT
+    - CTSIUSDT
+    - CUSDT
+    - CYBERUSDT
+    - DASHUSDT
+    - DEGENUSDT
+    - DENTUSDT
+    - DEXEUSDT
+    - DIAUSDT
+    - DOGEUSDT
+    - DOGSUSDT
+    - DOTUSDT
+    - DRIFTUSDT
+    - DUSKUSDT
+    - DYDXUSDT
+    - DYMUSDT
+    - EDUUSDT
+    - EGLDUSDT
+    - EIGENUSDT
+    - ENAUSDT
+    - ENJUSDT
+    - ENSUSDT
+    - EPICUSDT
+    - ERAUSDT
+    - ETCUSDT
+    - ETHFIUSDT
+    - ETHUSDT
+    - EULUSDT
+    - FARTCOINUSDT
+    - FETUSDT
+    - FFUSDT
+    - FIDAUSDT
+    - FILUSDT
+    - FLOWUSDT
+    - FLUXUSDT
+    - FXSUSDT
+    - GASUSDT
+    - GLMUSDT
+    - GMTUSDT
+    - GMXUSDT
+    - GOATUSDT
+    - GRASSUSDT
+    - GRIFFAINUSDT
+    - GRTUSDT
+    - GTCUSDT
+    - GUSDT
+    - HAEDALUSDT
+    - HBARUSDT
+    - HEIUSDT
+    - HEMIUSDT
+    - HFTUSDT
+    - HIGHUSDT
+    - HIPPOUSDT
+    - HMSTRUSDT
+    - HOLOUSDT
+    - HOMEUSDT
+    - HUMAUSDT
+    - HYPERUSDT
+    - HYPEUSDT
+    - ICPUSDT
+    - ICXUSDT
+    - IDUSDT
+    - ILVUSDT
+    - IMXUSDT
+    - INITUSDT
+    - INJUSDT
+    - IOSTUSDT
+    - IOTAUSDT
+    - IOTXUSDT
+    - IOUSDT
+    - IPUSDT
+    - JASMYUSDT
+    - JSTUSDT
+    - JTOUSDT
+    - JUPUSDT
+    - KAIAUSDT
+    - KAITOUSDT
+    - KASUSDT
+    - KAVAUSDT
+    - KERNELUSDT
+    - KNCUSDT
+    - KSMUSDT
+    - LAUSDT
+    - LAYERUSDT
+    - LDOUSDT
+    - LINEAUSDT
+    - LINKUSDT
+    - LISTAUSDT
+    - LPTUSDT
+    - LQTYUSDT
+    - LRCUSDT
+    - LSKUSDT
+    - LTCUSDT
+    - LUMIAUSDT
+    - MAGICUSDT
+    - MANAUSDT
+    - MANTAUSDT
+    - MASKUSDT
+    - MAVIAUSDT
+    - MAVUSDT
+    - MELANIAUSDT
+    - MEMEUSDT
+    - METISUSDT
+    - MEUSDT
+    - MEWUSDT
+    - MINAUSDT
+    - MIRAUSDT
+    - MOCAUSDT
+    - MONUSDT
+    - MOODENGUSDT
+    - MORPHOUSDT
+    - MOVEUSDT
+    - MOVRUSDT
+    - MUBARAKUSDT
+    - NEARUSDT
+    - NEOUSDT
+    - NEWTUSDT
+    - NILUSDT
+    - NKNUSDT
+    - NMRUSDT
+    - NOMUSDT
+    - NOTUSDT
+    - NTRNUSDT
+    - NXPCUSDT
+    - OGNUSDT
+    - OMUSDT
+    - ONDOUSDT
+    - ONEUSDT
+    - ONTUSDT
+    - OPUSDT
+    - ORCAUSDT
+    - ORDIUSDT
+    - OXTUSDT
+    - PARTIUSDT
+    - PAXGUSDT
+    - PENDLEUSDT
+    - PENGUUSDT
+    - PEOPLEUSDT
+    - PHAUSDT
+    - PIXELUSDT
+    - PLUMEUSDT
+    - PNUTUSDT
+    - POLUSDT
+    - POLYXUSDT
+    - POPCATUSDT
+    - PORTALUSDT
+    - PROMUSDT
+    - PROVEUSDT
+    - PUMPUSDT
+    - PUNDIXUSDT
+    - PYTHUSDT
+    - QNTUSDT
+    - RDNTUSDT
+    - RENDERUSDT
+    - RESOLVUSDT
+    - REZUSDT
+    - RLCUSDT
+    - RONINUSDT
+    - ROSEUSDT
+    - RPLUSDT
+    - RSRUSDT
+    - RUNEUSDT
+    - RVNUSDT
+    - SAFEUSDT
+    - SAHARAUSDT
+    - SANDUSDT
+    - SCRTUSDT
+    - SCRUSDT
+    - SEIUSDT
+    - SFPUSDT
+    - SHELLUSDT
+    - SIGNUSDT
+    - SKLUSDT
+    - SKYUSDT
+    - SNXUSDT
+    - SOLUSDT
+    - SOLVUSDT
+    - SOMIUSDT
+    - SOPHUSDT
+    - SPKUSDT
+    - SPXUSDT
+    - SSVUSDT
+    - STGUSDT
+    - STORJUSDT
+    - STRKUSDT
+    - STXUSDT
+    - SUIUSDT
+    - SUNUSDT
+    - SUPERUSDT
+    - SUSDT
+    - SUSHIUSDT
+    - SXTUSDT
+    - SYNUSDT
+    - SYRUPUSDT
+    - SYSUSDT
+    - TAOUSDT
+    - THETAUSDT
+    - TIAUSDT
+    - TLMUSDT
+    - TNSRUSDT
+    - TONUSDT
+    - TOWNSUSDT
+    - TRBUSDT
+    - TREEUSDT
+    - TRUMPUSDT
+    - TRUUSDT
+    - TRXUSDT
+    - TUSDT
+    - TUTUSDT
+    - TWTUSDT
+    - UMAUSDT
+    - UNIUSDT
+    - USDCUSDT
+    - USTCUSDT
+    - USUALUSDT
+    - VANAUSDT
+    - VANRYUSDT
+    - VETUSDT
+    - VINEUSDT
+    - VIRTUALUSDT
+    - VTHOUSDT
+    - VVVUSDT
+    - WCTUSDT
+    - WIFUSDT
+    - WLDUSDT
+    - WLFIUSDT
+    - WOOUSDT
+    - WUSDT
+    - XAIUSDT
+    - XLMUSDT
+    - XMRUSDT
+    - XPLUSDT
+    - XRPUSDT
+    - XTZUSDT
+    - YFIUSDT
+    - YGGUSDT
+    - ZECUSDT
+    - ZENUSDT
+    - ZEREBROUSDT
     - ZETAUSDT
-
+    - ZKUSDT
+    - ZROUSDT
+    - ZRXUSDT
+  # - '# ACSUSDT'
+  # - '# ADXUSDT'
+  # - '# AERGOUSDT'
+  # - '# AIOZUSDT'
+  # - '# AIPADUSDT'
+  # - '# ALEXUSDT'
+  # - '# ALIUSDT'
+  # - '# ALKIMIUSDT'
+  # - '# ALPHAUSDT'
+  # - '# AMPUSDT'
+  # - '# ANKRUSDT'
+  # - '# AQTUSDT'
+  # - '# ARTFIUSDT'
+  # - '# AUDIOUSDT'
+  # - '# AVAILUSDT'
+  # - '# AZEROUSDT'
+  # - '# BAXUSDT'
+  # - '# BCUTUSDT'
+  # - '# BDXUSDT'
+  # - '# BIFIUSDT'
+  # - '# BLASTUSDT'
+  # - '# BLUEUSDT'
+  # - '# BOBAUSDT'
+  # - '# BONEUSDT'
+  # - '# BONKUSDT'
+  # - '# BOSONUSDT'
+  # - '# BRISEUSDT'
+  # - '# BSWUSDT'
+  # - '# CARVUSDT'
+  # - '# CATUSDT'
+  # - '# CBKUSDT'
+  # - '# CCDUSDT'
+  # - '# CELRUSDT'
+  # - '# CFGUSDT'
+  # - '# COREUSDT'
+  # - '# CROUSDT'
+  # - '# CRTSUSDT'
+  # - '# CSIXUSDT'
+  # - '# CSPRUSDT'
+  # - '# CTCUSDT'
+  # - '# CVCUSDT'
+  # - '# CVXUSDT'
+  # - '# CWEBUSDT'
+  # - '# CXTUSDT'
+  # - '# DAOUSDT'
+  # - '# DATAUSDT'
+  # - '# DCRUSDT'
+  # - '# DCUSDT'
+  # - '# DEFIUSDT'
+  # - '# DEGOUSDT'
+  # - '# DEPUSDT'
+  # - '# DGBUSDT'
+  # - '# DMTRUSDT'
+  # - '# DODOUSDT'
+  # - '# DUSDT'
+  # - '# DYPUSDT'
+  # - '# E4CUSDT'
+  # - '# EGOUSDT'
+  # - '# ELAUSDT'
+  # - '# ELIZAOSUSDT'
+  # - '# ELONUSDT'
+  # - '# EMYCUSDT'
+  # - '# EQTYUSDT'
+  # - '# ERGUSDT'
+  # - '# ETNUSDT'
+  # - '# EVERUSDT'
+  # - '# EWTUSDT'
+  # - '# FITFIUSDT'
+  # - '# FLAMEUSDT'
+  # - '# FLOKIUSDT'
+  # - '# FLRUSDT'
+  # - '# FORTHUSDT'
+  # - '# FORTUSDT'
+  # - '# FTTUSDT'
+  # - '# GARIUSDT'
+  # - '# GIGAUSDT'
+  # - '# GLMRUSDT'
+  # - '# GMEEUSDT'
+  # - '# GNSUSDT'
+  # - '# HEARTUSDT'
+  # - '# HIFIUSDT'
+  # - '# HNTUSDT'
+  # - '# HONEYUSDT'
+  # - '# HOUSEUSDT'
+  # - '# HTXUSDT'
+  # - '# HUSDT'
+  # - '# HYDRAUSDT'
+  # - '# ISLMUSDT'
+  # - '# KCSUSDT'
+  # - '# LIGHTUSDT'
+  # - '# LIKEUSDT'
+  # - '# LMWRUSDT'
+  # - '# LUNAUSDT'
+  # - '# LUNCUSDT'
+  # - '# LVVAUSDT'
+  # - '# LWAUSDT'
+  # - '# LYXUSDT'
+  # - '# MAHAUSDT'
+  # - '# MAJORUSDT'
+  # - '# MAPOUSDT'
+  # - '# MASAUSDT'
+  # - '# MBLUSDT'
+  # - '# MBXUSDT'
+  # - '# MCRTUSDT'
+  # - '# MEMEFIUSDT'
+  # - '# MERLUSDT'
+  # - '# MIGGLESUSDT'
+  # - '# MLKUSDT'
+  # - '# MNTUSDT'
+  # - '# MOGUSDT'
+  # - '# MPLXUSDT'
+  # - '# MUBIUSDT'
+  # - '# MYRIAUSDT'
+  # - '# MYROUSDT'
+  # - '# NAKAUSDT'
+  # - '# NFTUSDT'
+  # - '# NIBIUSDT'
+  # - '# NPCUSDT'
+  # - '# NXRAUSDT'
+  # - '# NYMUSDT'
+  # - '# OASUSDT'
+  # - '# OPULUSDT'
+  # - '# ORAIUSDT'
+  # - '# ORBSUSDT'
+  # - '# OSMOUSDT'
+  # - '# OTKUSDT'
+  # - '# OVRUSDT'
+  # - '# PENUSDT'
+  # - '# PEPEUSDT'
+  # - '# PERPUSDT'
+  # - '# PHILUSDT'
+  # - '# PONDUSDT'
+  # - '# PONKEUSDT'
+  # - '# PRCLUSDT'
+  # - '# PSTAKEUSDT'
+  # - '# PUSHUSDT'
+  # - '# PYRUSDT'
+  # - '# PYUSDUSDT'
+  # - '# PZPUSDT'
+  # - '# QIUSDT'
+  # - '# QKCUSDT'
+  # - '# QUICKUSDT'
+  # - '# RACAUSDT'
+  # - '# RAYUSDT'
+  # - '# REACTUSDT'
+  # - '# RENUSDT'
+  # - '# REQUSDT'
+  # - '# ROOTUSDT'
+  # - '# ROUTEUSDT'
+  # - '# RSS3USDT'
+  # - '# SDUSDT'
+  # - '# SFIUSDT'
+  # - '# SFUNDUSDT'
+  # - '# SHIBUSDT'
+  # - '# SHRAPUSDT'
+  # - '# SIDUSUSDT'
+  # - '# SIRENUSDT'
+  # - '# SISUSDT'
+  # - '# SLPUSDT'
+  # - '# SOLOUSDT'
+  # - '# SPAUSDT'
+  # - '# STBLUSDT'
+  # - '# STRAXUSDT'
+  # - '# SUPRAUSDT'
+  # - '# SWAPUSDT'
+  # - '# SWEATUSDT'
+  # - '# SXPUSDT'
+  # - '# SYLOUSDT'
+  # - '# TELUSDT'
+  # - '# TFUELUSDT'
+  # - '# TLOSUSDT'
+  # - '# TOKENUSDT'
+  # - '# TOSHIUSDT'
+  # - '# TRACUSDT'
+  # - '# TRADEUSDT'
+  # - '# TSTUSDT'
+  # - '# TURBOUSDT'
+  # - '# TUSDUSDT'
+  # - '# UOSUSDT'
+  # - '# UPOUSDT'
+  # - '# USD1USDT'
+  # - '# USDDUSDT'
+  # - '# USDEUSDT'
+  # - '# USDPUSDT'
+  # - '# USELESSUSDT'
+  # - '# VAIUSDT'
+  # - '# VELOUSDT'
+  # - '# VENOMUSDT'
+  # - '# VINUUSDT'
+  # - '# VOXELUSDT'
+  # - '# VRAUSDT'
+  # - '# VRUSDT'
+  # - '# WANUSDT'
+  # - '# WAVESUSDT'
+  # - '# WAXLUSDT'
+  # - '# WBTCUSDT'
+  # - '# WELLUSDT'
+  # - '# WEMIXUSDT'
+  # - '# WENUSDT'
+  # - '# WINUSDT'
+  # - '# WMTXUSDT'
+  # - '# XANUSDT'
+  # - '# XAUTUSDT'
+  # - '# XCADUSDT'
+  # - '# XCNUSDT'
+  # - '# XDBUSDT'
+  # - '# XDCUSDT'
+  # - '# XECUSDT'
+  # - '# XEMUSDT'
+  # - '# XENUSDT'
+  # - '# XNOUSDT'
+  # - '# XPRTUSDT'
+  # - '# XRDUSDT'
+  # - '# XRUSDT'
+  # - '# XTMUSDT'
+  # - '# XUSDT'
+  # - '# XYOUSDT'
+  # - '# YZYUSDT'
+  # - '# ZBCNUSDT'
+  # - '# ZCXUSDT'
+  # - '# ZENTUSDT'
+  # - '# ZIGUSDT'
+  # - '# ZORAUSDT'
+  # - '# ZPAYUSDT'
     
   min_trade_size: 5  # Minimum trade size in USDT
 
@@ -610,7 +609,7 @@ strategy:
 
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)
-  order_type: "LIMIT"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
+  order_type: "MARKET"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
   limit_price_max_buffer_pct: 0.002  # 0.2% maximum buffer for limit orders
 
@@ -626,7 +625,7 @@ websocket:
   cache_timeout: 30.0  # How long to cache websocket price data (seconds)
 
 logging:
-  level: "DEBUG"  # DEBUG, INFO, WARNING, ERROR
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
   file: "logs/bot.log"
 
 
@@ -668,7 +667,7 @@ trailing_stop:
 tp_sl_service:
   check_interval_seconds: 1  # How often to check and update positions (in seconds)
   test_mode: false  # TEST MODE: Randomly adjust TP/SL by test_adjustment_amount each cycle (for testing API)
-  test_adjustment_amount: 1.0  # Amount to adjust TP/SL in test mode (in INR or price units)
+  test_adjustment_amount: 1.0  # Amount to adjust TP/SL in test mode (in USDT or price units)
   # Limit order price adjustment (for pending limit orders)
   update_limit_orders: true  # Enable updating pending limit order prices when market moves
   limit_order_price_threshold_pct: 0.002  # Update limit order if price moves more than 0.2% from original limit price

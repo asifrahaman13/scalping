@@ -491,8 +491,7 @@ class TradingBot:
                 with pd.ExcelWriter(filename, engine="openpyxl") as writer:
                     df.to_excel(writer, sheet_name="Trade_Details", index=False)
 
-                    # Get workbook and worksheet for formatting
-                    workbook = writer.book
+                    # Get worksheet for formatting
                     worksheet = writer.sheets["Trade_Details"]
 
                     # Auto-adjust column widths
@@ -504,7 +503,7 @@ class TradingBot:
                             try:
                                 if len(str(cell.value)) > max_length:
                                     max_length = len(str(cell.value))
-                            except:
+                            except Exception:
                                 pass
 
                         adjusted_width = min(max_length + 2, 50)  # Max width of 50
@@ -551,7 +550,7 @@ class TradingBot:
                     f.write(f"Entry: {signal['entry_price']:.6f}\n")
                     f.write(f"Error creating Excel: {e}\n")
                 self.logger.info(f"📝 Fallback text log saved to: {txt_filename}")
-            except:
+            except Exception:
                 pass
 
     async def _log_confirmed_signal_info(
@@ -722,7 +721,7 @@ class TradingBot:
                             try:
                                 if len(str(cell.value)) > max_length:
                                     max_length = len(str(cell.value))
-                            except:
+                            except Exception:
                                 pass
                         adjusted_width = min(max_length + 2, 50)  # Cap at 50 chars
                         worksheet.column_dimensions[
@@ -767,7 +766,7 @@ class TradingBot:
                 self.logger.info(
                     f"📝 Fallback signal text log saved to: {txt_filename}"
                 )
-            except:
+            except Exception:
                 pass
 
     async def _fetch_1m_data_for_symbol(self, symbol: str) -> Optional[pd.DataFrame]:
@@ -964,12 +963,11 @@ class TradingBot:
                 self.logger.debug(
                     f"🔍 Found {len(wallet)} currencies in futures wallet (list format)"
                 )
-                # Process each currency in the list
+                # First pass: Look specifically for USDT
                 for item in wallet:
                     if not isinstance(item, dict):
                         continue
 
-                    # Get currency name
                     currency = (
                         item.get("currency_short_name")
                         or item.get("currency")
@@ -978,43 +976,74 @@ class TradingBot:
                         or ""
                     )
 
-                    # Get balance - CoinDCX Futures uses 'balance' field (total balance)
-                    # For available balance, use balance - locked_balance
-                    # Handle string values from API
-                    balance_str = item.get("balance", "0")
-                    locked_str = item.get("locked_balance", "0")
+                    if currency == "USDT":
+                        # Calculate USDT balance
+                        balance_str = item.get("balance", "0")
+                        locked_str = item.get("locked_balance", "0")
+                        total_balance = float(balance_str) if balance_str else 0.0
+                        locked_balance = float(locked_str) if locked_str else 0.0
+                        available_balance = total_balance - locked_balance
 
-                    total_balance = float(balance_str) if balance_str else 0.0
-                    locked_balance = float(locked_str) if locked_str else 0.0
-                    available_balance = total_balance - locked_balance
+                        available_balance_field = item.get("available_balance")
+                        if available_balance_field is not None:
+                            available_balance = (
+                                float(available_balance_field)
+                                if available_balance_field
+                                else available_balance
+                            )
 
-                    # Use available_balance field if present, otherwise calculate from balance - locked_balance
-                    available_balance_field = item.get("available_balance")
-                    if available_balance_field is not None:
-                        available_balance = (
-                            float(available_balance_field)
-                            if available_balance_field
-                            else available_balance
+                        balance = (
+                            available_balance
+                            if available_balance > 0
+                            else total_balance
                         )
 
-                    # Final balance to use (prefer available, fallback to total)
-                    balance = (
-                        available_balance if available_balance > 0 else total_balance
+                        if balance > 0:
+                            self.logger.info(
+                                f"✅ Found USDT balance in FUTURES wallet: {balance:.2f} (Total: {total_balance:.2f}, Locked: {locked_balance:.2f})"
+                            )
+                            return balance
+
+                # Second pass: Look for INR only if no USDT found
+                for item in wallet:
+                    if not isinstance(item, dict):
+                        continue
+
+                    currency = (
+                        item.get("currency_short_name")
+                        or item.get("currency")
+                        or item.get("currency_code")
+                        or item.get("coin")
+                        or ""
                     )
 
-                    self.logger.debug(
-                        f"🔍 Currency: {currency}, "
-                        f"balance: {item.get('balance')}, "
-                        f"locked_balance: {item.get('locked_balance')}, "
-                        f"available_balance: {item.get('available_balance')}, "
-                        f"calculated available: {available_balance:.2f}"
-                    )
+                    if currency == "INR":
+                        # Calculate INR balance (will be converted to USDT later)
+                        balance_str = item.get("balance", "0")
+                        locked_str = item.get("locked_balance", "0")
+                        total_balance = float(balance_str) if balance_str else 0.0
+                        locked_balance = float(locked_str) if locked_str else 0.0
+                        available_balance = total_balance - locked_balance
 
-                    if currency in ["USDT", "INR"] and balance > 0:
-                        self.logger.info(
-                            f"✅ Found {currency} balance in FUTURES wallet: {balance:.2f} (Total: {total_balance:.2f}, Locked: {locked_balance:.2f})"
+                        available_balance_field = item.get("available_balance")
+                        if available_balance_field is not None:
+                            available_balance = (
+                                float(available_balance_field)
+                                if available_balance_field
+                                else available_balance
+                            )
+
+                        balance = (
+                            available_balance
+                            if available_balance > 0
+                            else total_balance
                         )
-                        return balance
+
+                        if balance > 0:
+                            self.logger.info(
+                                f"✅ Found INR balance in FUTURES wallet: {balance:.2f} (Total: {total_balance:.2f}, Locked: {locked_balance:.2f}) - Will convert to USDT"
+                            )
+                            return balance
 
                 # Log all currencies found for debugging
                 currencies_found = []
@@ -1041,7 +1070,7 @@ class TradingBot:
                         self.logger.debug(
                             f"🔍 Found {len(data)} currencies in futures wallet data (nested format)"
                         )
-                        # Find USDT or INR balance
+                        # First: Look for USDT balance
                         for item in data:
                             if not isinstance(item, dict):
                                 continue
@@ -1052,24 +1081,24 @@ class TradingBot:
                                 or item.get("coin")
                                 or ""
                             )
-                            # Get balance - prefer available_balance, fallback to balance
-                            total_balance = float(item.get("balance", 0) or 0)
-                            locked_balance = float(item.get("locked_balance", 0) or 0)
-                            available_balance = total_balance - locked_balance
-
-                            balance = (
-                                float(item.get("available_balance", 0) or 0)
-                                or available_balance
-                                or total_balance
-                                or float(item.get("available", 0) or 0)
-                                or 0.0
-                            )
-
-                            if currency in ["USDT", "INR"] and balance > 0:
-                                self.logger.info(
-                                    f"✅ Found {currency} balance in FUTURES wallet: {balance:.2f}"
+                            if currency == "USDT":
+                                total_balance = float(item.get("balance", 0) or 0)
+                                locked_balance = float(
+                                    item.get("locked_balance", 0) or 0
                                 )
-                                return balance
+                                available_balance = total_balance - locked_balance
+                                balance = (
+                                    float(item.get("available_balance", 0) or 0)
+                                    or available_balance
+                                    or total_balance
+                                    or float(item.get("available", 0) or 0)
+                                    or 0.0
+                                )
+                                if balance > 0:
+                                    self.logger.info(
+                                        f"✅ Found USDT balance in FUTURES wallet: {balance:.2f}"
+                                    )
+                                    return balance
 
                 # Format 2: Direct balance fields in dict
                 for balance_field in [
@@ -1094,7 +1123,7 @@ class TradingBot:
                     currency = wallet.get("currency") or wallet.get(
                         "currency_short_name", ""
                     )
-                    if currency in ["USDT", "INR"]:
+                    if currency == "USDT":
                         total_balance = float(wallet.get("balance", 0) or 0)
                         locked_balance = float(wallet.get("locked_balance", 0) or 0)
                         available_balance = total_balance - locked_balance
@@ -1105,7 +1134,21 @@ class TradingBot:
                         )
                         if balance > 0:
                             self.logger.info(
-                                f"✅ Found {currency} balance in FUTURES wallet: {balance:.2f}"
+                                f"✅ Found USDT balance in FUTURES wallet: {balance:.2f}"
+                            )
+                            return balance
+                    elif currency == "INR":
+                        total_balance = float(wallet.get("balance", 0) or 0)
+                        locked_balance = float(wallet.get("locked_balance", 0) or 0)
+                        available_balance = total_balance - locked_balance
+                        balance = float(
+                            wallet.get("available_balance", available_balance)
+                            or available_balance
+                            or 0
+                        )
+                        if balance > 0:
+                            self.logger.info(
+                                f"✅ Found INR balance in FUTURES wallet: {balance:.2f} - Will convert to USDT"
                             )
                             return balance
 
@@ -1214,13 +1257,110 @@ class TradingBot:
         """Execute a trading signal."""
         symbol = signal["symbol"]
         side = signal["side"]
-        entry_price = signal["entry_price"]
-        stop_loss = signal["stop_loss"]
-        take_profit = signal["take_profit"]
+        signal_type = signal.get("signal_type", "fabian_limit")
 
-        self.logger.info(
-            f"🔥 EXECUTING SIGNAL: {symbol} {side.upper()} @ {entry_price:.4f} SL={stop_loss:.4f} TP={take_profit:.4f}"
-        )
+        # Get risk management config for SL/TP percentages
+        risk_config = self.config.get("risk_management", {})
+        stop_loss_percent = risk_config.get("stop_loss_percent", 0.005)  # 0.5%
+        take_profit_percent = risk_config.get("take_profit_percent", 0.017)  # 1.7%
+
+        # Initialize variables
+        entry_price = 0.0
+        stop_loss = 0.0
+        take_profit = 0.0
+
+        if signal_type == "fabian_market":
+            # MARKET ORDER: Get current price and use as entry price
+            # SL/TP calculated as percentages from entry price
+            ticker = await self.api.get_ticker(symbol)
+            if ticker and "last_price" in ticker:
+                current_price = float(ticker["last_price"])
+
+                # Calculate SL/TP as percentages from current price
+                if side.lower() == "long":
+                    calculated_stop_loss = current_price * (1 - stop_loss_percent)
+                    calculated_take_profit = current_price * (1 + take_profit_percent)
+                else:  # short
+                    calculated_stop_loss = current_price * (1 + stop_loss_percent)
+                    calculated_take_profit = current_price * (1 - take_profit_percent)
+
+                self.logger.info(
+                    f"🔥 EXECUTING MARKET SIGNAL: {symbol} {side.upper()} @ {current_price:.4f} "
+                    f"(SL: {calculated_stop_loss:.4f}, TP: {calculated_take_profit:.4f})"
+                )
+
+                balance = await self._get_account_balance()
+
+                result = await self.order_manager.execute_trade(
+                    symbol=symbol,
+                    side=side,
+                    entry_price=current_price,  # Use current price as entry
+                    stop_loss=calculated_stop_loss,  # Pre-calculated SL
+                    take_profit=calculated_take_profit,  # Pre-calculated TP
+                    account_balance=balance,
+                    order_type="MARKET",
+                )
+            else:
+                self.logger.warning(
+                    f"❌ Could not get current price for {symbol} market order"
+                )
+                return
+
+        else:
+            # LIMIT ORDER: Use existing validation logic
+            entry_price = signal["entry_price"]
+            stop_loss = signal["stop_loss"]
+            take_profit = signal["take_profit"]
+
+            self.logger.info(
+                f"🔥 EXECUTING LIMIT SIGNAL: {symbol} {side.upper()} @ {entry_price:.4f} SL={stop_loss:.4f} TP={take_profit:.4f}"
+            )
+
+        # Validate signal against current market price to prevent stale signals
+        try:
+            ticker = await self.api.get_ticker(symbol)
+            if ticker and "last_price" in ticker:
+                current_price = float(ticker["last_price"])
+                self.logger.debug(
+                    f"📈 Current market price for {symbol}: {current_price:.4f}"
+                )
+
+                # For SHORT signals: entry price should be below current price, stop loss should be above current price
+                # For LONG signals: entry price should be above current price, stop loss should be below current price
+                if side.lower() == "short":
+                    if entry_price >= current_price * 0.999:  # Allow 0.1% tolerance
+                        self.logger.warning(
+                            f"❌ Signal invalid: SHORT entry price {entry_price:.4f} not below current price {current_price:.4f}"
+                        )
+                        return
+                    if stop_loss <= current_price * 1.001:  # Allow 0.1% tolerance
+                        self.logger.warning(
+                            f"❌ Signal invalid: SHORT stop loss {stop_loss:.4f} not above current price {current_price:.4f}"
+                        )
+                        return
+                elif side.lower() == "long":
+                    if entry_price <= current_price * 1.001:  # Allow 0.1% tolerance
+                        self.logger.warning(
+                            f"❌ Signal invalid: LONG entry price {entry_price:.4f} not above current price {current_price:.4f}"
+                        )
+                        return
+                    if stop_loss >= current_price * 0.999:  # Allow 0.1% tolerance
+                        self.logger.warning(
+                            f"❌ Signal invalid: LONG stop loss {stop_loss:.4f} not below current price {current_price:.4f}"
+                        )
+                        return
+
+                self.logger.info(
+                    f"✅ Signal validated - {side.upper()} @ {entry_price:.4f} vs market {current_price:.4f}"
+                )
+            else:
+                self.logger.warning(
+                    f"❌ Could not fetch current price for {symbol}, skipping signal validation"
+                )
+                return
+        except Exception as e:
+            self.logger.error(f"❌ Error validating signal for {symbol}: {e}")
+            return
 
         # Get account balance
         balance = await self._get_account_balance()
@@ -1335,9 +1475,8 @@ class TradingBot:
                 self.logger.info(f"💰 Account balance for signal: {balance:.2f}")
 
                 # Log confirmed signal details to Excel for analysis
-                monitoring_data = self.strategy.monitored_symbols.get(
-                    signal["symbol"], {}
-                )
+                # Fabian strategy doesn't use async monitoring, so use empty dict
+                monitoring_data = {}
                 await self._log_confirmed_signal_info(signal, monitoring_data, balance)
 
                 # Extract signal details
@@ -1536,7 +1675,7 @@ class TradingBot:
             balance = await self._get_account_balance()
             self.initial_balance = balance
 
-            currency = "INR"  # Default, will be shown in balance fetch
+            currency = "USDT"  # Default, will be shown in balance fetch
             mode = self.trading_config.get("mode", "paper")
 
             if balance > 0:

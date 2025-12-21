@@ -19,7 +19,8 @@ import hashlib
 import time
 import json
 import websockets
-from typing import List, Optional, Callable
+import os
+from typing import List, Optional, Callable, Dict, Any
 import pandas as pd
 from ..core.price_cache import get_price_cache
 
@@ -42,6 +43,7 @@ class CoinDCXAPI:
         self.logger = logger
         self.use_futures = use_futures
         self.config = config or {}  # Store config for leverage access
+        self._market_details_cache: Optional[List[Dict[str, Any]]] = None
         self.client: Optional[httpx.AsyncClient] = None
         self.public_client: Optional[httpx.AsyncClient] = (
             None  # Separate client for public API (no auth)
@@ -73,6 +75,40 @@ class CoinDCXAPI:
             await self.ws.close()  # pyright: ignore[reportGeneralTypeIssues]
         if self.ws_task:
             self.ws_task.cancel()
+
+    def _load_market_details(self) -> List[Dict[str, Any]]:
+        """Load market details from JSON file and cache it."""
+        if self._market_details_cache is not None:
+            return self._market_details_cache
+
+        try:
+            # Get the path to the markets_details.json file
+            current_dir = os.path.dirname(os.path.abspath(__file__))
+            json_path = os.path.join(
+                current_dir, "..", "static", "markets_details.json"
+            )
+
+            with open(json_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                self._market_details_cache = data if isinstance(data, list) else []
+                self.logger.debug(
+                    f"Loaded market details for {len(self._market_details_cache)} symbols"
+                )
+                return self._market_details_cache
+        except Exception as e:
+            self.logger.error(f"Error loading market details: {e}")
+            self._market_details_cache = []
+            return self._market_details_cache
+
+    def get_market_info(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """Get market information for a specific symbol."""
+        market_details = self._load_market_details()
+
+        for market in market_details:
+            if market.get("symbol") == symbol:
+                return market
+
+        return None
 
     def _generate_signature(self, payload: dict) -> str:
         """Generate HMAC signature for authenticated requests (legacy method)."""
@@ -267,42 +303,68 @@ class CoinDCXAPI:
         self, symbol: str, price: Optional[float] = None
     ) -> float:
         """
-        Determine the quantity step size (lot size) for a given symbol.
-
-        Uses price-based logic: for very low prices, use whole numbers.
-        Otherwise uses 0.1 as default (most common).
+        Get the quantity step size for a symbol from futures market details JSON.
 
         Args:
-            symbol: Trading symbol (e.g., "BTCUSDT", "PIPPINUSDT", "BANDUSDT")
-            price: Optional current price to help determine step size
+            symbol: Trading symbol (e.g., "BTCUSDT", "ICPUSDT")
+            price: Optional current price (not used, kept for compatibility)
 
         Returns:
-            Step size (1.0, 0.1, or 0.01)
+            Step size from futures market details, or 0.1 as fallback
         """
-        # Use price-based logic: for very low prices, use whole numbers
-        # Otherwise use 0.1 as default (most common)
-        if price is not None and price < 1.0:
-            return 1.0  # Very low-priced coins often require whole numbers
+        # Get market info from futures data
+        market_info = self.get_market_info(symbol)
+        if market_info:
+            instrument = market_info.get("instrument", {})
+            if "quantity_increment" in instrument:
+                step_size = float(instrument["quantity_increment"])
+                self.logger.debug(
+                    f"Using futures quantity_increment {step_size} for {symbol}"
+                )
+                return step_size
 
-        # Default step size for most symbols
+        # Fallback if market details not found
+        self.logger.warning(
+            f"Futures market details not found for {symbol}, using default step size 0.1"
+        )
         return 0.1
 
     def _get_price_precision(
-        self, price: float, reference_price: Optional[float] = None
+        self,
+        price: float,
+        reference_price: Optional[float] = None,
+        symbol: Optional[str] = None,
     ) -> int:
         """
-        Determine the number of decimal places for price rounding based on price range.
-        Uses same logic as CoinDCX API requirements.
-        Enhanced precision for better accuracy in stop loss/take profit calculations.
+        Get price precision from market details JSON or fallback to price-based logic.
 
         Args:
             price: Current price to determine precision
             reference_price: Optional reference price (e.g., entry_price) to match precision
+            symbol: Optional symbol to look up in market details
 
         Returns:
-            Number of decimal places (1, 2, 3, 4, or 5)
+            Number of decimal places from market details, or fallback calculation
         """
-        # If reference price is provided, detect its precision and use that
+        # If symbol is provided, try to get precision from futures market details
+        if symbol:
+            market_info = self.get_market_info(symbol)
+            if market_info:
+                instrument = market_info.get("instrument", {})
+                if "price_increment" in instrument:
+                    price_increment = float(instrument["price_increment"])
+                    # Convert price_increment to decimal places
+                    # e.g., 0.001 = 3 decimal places, 0.0001 = 4 decimal places
+                    if price_increment >= 1.0:
+                        precision = 0
+                    else:
+                        precision = len(str(price_increment).split(".")[-1].rstrip("0"))
+                    self.logger.debug(
+                        f"Using futures price_increment {price_increment} -> precision {precision} for {symbol}"
+                    )
+                    return precision
+
+        # Fallback to reference price precision detection
         if reference_price is not None:
             # Convert to string to detect decimal places
             price_str = f"{reference_price:.10f}".rstrip("0").rstrip(".")
@@ -311,18 +373,19 @@ class CoinDCXAPI:
                 # Clamp to reasonable range (1-5 decimals)
                 return max(1, min(5, decimal_places))
 
+        # Final fallback to price-based logic
         if price < 0.01:
             return 5  # Very low prices: 0.00001
         elif price < 0.1:
             return 4  # Low prices: 0.0001
         elif price < 1.0:
-            return 4  # Sub-dollar prices: 0.0001 (increased from 3 to preserve precision like 0.1348)
+            return 4  # Sub-dollar prices: 0.0001
         elif price < 10.0:
-            return 2  # Single digit prices: 0.01
+            return 3  # Single digit prices: 0.001 (CoinDCX requirement)
         elif price < 100.0:
-            return 2  # Double digit prices: 0.01
+            return 3  # Double digit prices: 0.001
         else:
-            return 1  # High prices: 0.1
+            return 2  # High prices: 0.01
 
     async def get_ticker(self, pair: str) -> Optional[dict]:
         """
@@ -369,7 +432,14 @@ class CoinDCXAPI:
                 self.logger.debug(
                     f"No cached price available for {symbol} - websocket not connected or no data"
                 )
-                return None
+                # Fallback to REST API
+                self.logger.warning(
+                    f"No cached price available for {symbol} - falling back to REST API"
+                )
+
+                # Format the symbol for the REST API. The _get_ticker_rest takes raw symbol format like BTCUSDT
+                symbol = symbol.replace("_USDT", "USDT")
+                return await self._get_ticker_rest(symbol)
 
         except Exception as e:
             self.logger.warning(f"Error fetching ticker for {pair}: {e}")
@@ -926,11 +996,11 @@ class CoinDCXAPI:
                 "post_only": False,
             }
 
-            # For INR accounts, specify margin currency as INR
-            # This tells the exchange to use INR for margin calculations
+            # For USDT accounts, specify margin currency as USDT
+            # This tells the exchange to use USDT for margin calculations
             if leverage == 1:
-                # With 1x leverage and INR balance, specify INR as margin currency
-                order_obj["margin_currency_short_name"] = "INR"
+                # With 1x leverage and USDT balance, specify USDT as margin currency
+                order_obj["margin_currency_short_name"] = "USDT"
 
             # Add price and stop_price for LIMIT orders only
             # For market orders, price should be NULL/omitted per documentation
@@ -939,9 +1009,12 @@ class CoinDCXAPI:
                     raise ValueError("Price is required for LIMIT orders")
                 # Get price precision based on price range (use price as reference for itself)
                 price_precision = self._get_price_precision(
-                    float(price), reference_price=float(price)
+                    float(price), reference_price=float(price), symbol=pair
                 )
                 rounded_price = round(float(price), price_precision)
+                # Ensure price is divisible by 0.001 (CoinDCX requirement)
+                # Round to exactly 3 decimal places to be safe
+                rounded_price = round(rounded_price, 3)
                 order_obj["price"] = str(rounded_price)  # CoinDCX expects string
                 order_obj["stop_price"] = str(
                     rounded_price
@@ -956,14 +1029,20 @@ class CoinDCXAPI:
             entry_price = float(price) if price is not None else None
             if stop_loss is not None:
                 sl_precision = self._get_price_precision(
-                    float(stop_loss), reference_price=entry_price
+                    float(stop_loss), reference_price=entry_price, symbol=pair
                 )
-                order_obj["stop_loss_price"] = round(float(stop_loss), sl_precision)
+                sl_price = round(float(stop_loss), sl_precision)
+                # Ensure SL price is divisible by 0.001 (CoinDCX requirement)
+                sl_price = round(sl_price, 3)
+                order_obj["stop_loss_price"] = sl_price
             if take_profit is not None:
                 tp_precision = self._get_price_precision(
-                    float(take_profit), reference_price=entry_price
+                    float(take_profit), reference_price=entry_price, symbol=pair
                 )
-                order_obj["take_profit_price"] = round(float(take_profit), tp_precision)
+                tp_price = round(float(take_profit), tp_precision)
+                # Ensure TP price is divisible by 0.001 (CoinDCX requirement)
+                tp_price = round(tp_price, 3)
+                order_obj["take_profit_price"] = tp_price
 
             # Build request body with nested "order" object
             body = {
@@ -1338,7 +1417,7 @@ class CoinDCXAPI:
         try:
             body = {
                 "timestamp": int(time.time() * 1000),
-                "margin_currency_short_name": ["INR"],  # Positions are in INR
+                "margin_currency_short_name": ["USDT"],  # Positions are in USDT
             }
             response = await self._make_request(
                 "POST",

@@ -42,68 +42,41 @@ class OrderManager:
         self, symbol: str, price: Optional[float] = None
     ) -> float:
         """
-        Determine the quantity step size (lot size) for a given symbol.
+        Get the quantity step size for a symbol from market details.
 
-        Uses price-based logic: for very low prices, use whole numbers.
-        Otherwise uses 0.1 as default (most common).
+        Delegates to the API's method which uses CoinDCX market details JSON.
 
         Args:
-            symbol: Trading symbol (e.g., "BTCUSDT", "PIPPINUSDT", "BANDUSDT")
-            price: Optional current price to help determine step size
+            symbol: Trading symbol (e.g., "BTCUSDT", "ICPUSDT")
+            price: Optional current price (passed to API method)
 
         Returns:
-            Step size (1.0, 0.1, or 0.01)
+            Step size from market details, or fallback value
         """
-        # Use price-based logic: for very low prices, use whole numbers
-        # Otherwise use 0.1 as default (most common)
-        if price is not None and price < 1.0:
-            return 1.0  # Very low-priced coins often require whole numbers
-
-        # Default step size for most symbols
-        return 0.1
+        # Delegate to API's method which uses market details JSON
+        return self.api._get_quantity_step_size(symbol, price)
 
     def _get_price_precision(
-        self, price: float, reference_price: Optional[float] = None
+        self,
+        price: float,
+        reference_price: Optional[float] = None,
+        symbol: Optional[str] = None,
     ) -> int:
         """
-        Determine the number of decimal places for price rounding based on price range.
-        Uses same logic as CoinDCX API requirements.
-        Enhanced precision for better accuracy in stop loss/take profit calculations.
+        Get price precision from market details or fallback logic.
 
-        CoinDCX requires different price precisions:
-        - Very low prices (< 1.0): typically 4-5 decimal places (0.0001 or 0.00001)
-        - Low prices (1.0 - 10.0): typically 2-3 decimal places (0.01 or 0.001)
-        - Medium prices (10.0 - 100.0): typically 2 decimal places (0.01)
-        - High prices (100.0+): typically 1-2 decimal places (0.1 or 0.01)
+        Delegates to the API's method which uses CoinDCX market details JSON.
 
         Args:
             price: Current price to determine precision
             reference_price: Optional reference price (e.g., entry_price) to match precision
+            symbol: Optional symbol to look up in market details
 
         Returns:
-            Number of decimal places (1, 2, 3, 4, or 5)
+            Number of decimal places from market details, or fallback calculation
         """
-        # If reference price is provided, detect its precision and use that
-        if reference_price is not None:
-            # Convert to string to detect decimal places
-            price_str = f"{reference_price:.10f}".rstrip("0").rstrip(".")
-            if "." in price_str:
-                decimal_places = len(price_str.split(".")[1])
-                # Clamp to reasonable range (1-5 decimals)
-                return max(1, min(5, decimal_places))
-
-        if price < 0.01:
-            return 5  # Very low prices: 0.00001
-        elif price < 0.1:
-            return 4  # Low prices: 0.0001
-        elif price < 1.0:
-            return 4  # Sub-dollar prices: 0.0001 (increased from 3 to preserve precision like 0.1348)
-        elif price < 10.0:
-            return 2  # Single digit prices: 0.01
-        elif price < 100.0:
-            return 2  # Double digit prices: 0.01
-        else:
-            return 1  # High prices: 0.1
+        # Delegate to API's method which uses market details JSON
+        return self.api._get_price_precision(price, reference_price, symbol)
 
     def _parse_api_position(self, api_position: dict) -> Optional[dict]:
         """
@@ -276,6 +249,15 @@ class OrderManager:
         stop_loss: float,
         take_profit: float,
         account_balance: float,
+        fabian_mode: bool = False,
+        position_size_override: Optional[float] = None,
+        order_type: str = "LIMIT",  # "LIMIT" or "MARKET"
+        stop_loss_percent: Optional[
+            float
+        ] = None,  # Percentage-based SL for market orders
+        take_profit_percent: Optional[
+            float
+        ] = None,  # Percentage-based TP for market orders
     ) -> Optional[dict]:
         """
         Execute a trade with proper risk management.
@@ -287,6 +269,8 @@ class OrderManager:
             stop_loss: Stop loss price
             take_profit: Take profit price
             account_balance: Current account balance
+            fabian_mode: If True, skip clamping and use position_size_override
+            position_size_override: Position size to use when fabian_mode is True
 
         Returns:
             Order details if successful, None otherwise
@@ -319,25 +303,9 @@ class OrderManager:
         )
 
         # Get currency and USDT conversion rate for position sizing
-        # For INR balance, we need to convert to USDT for position sizing
-        currency = "INR"  # Default to INR (user has INR balance)
-        usdt_rate = None  # Will be fetched from API
-
-        # Fetch USDT to INR conversion rate from CoinDCX API
-        try:
-            usdt_rate = await self.api.get_usdt_inr_rate()
-            if usdt_rate:
-                self.logger.debug(f"✅ Using USDT/INR rate from API: {usdt_rate:.4f}")
-            else:
-                self.logger.warning(
-                    "⚠️  Failed to fetch USDT/INR rate from API, using fallback rate 89.0"
-                )
-                usdt_rate = 89.0  # Fallback rate
-        except Exception as e:
-            self.logger.warning(
-                f"⚠️  Error fetching USDT/INR rate: {e}, using fallback rate 89.0"
-            )
-            usdt_rate = 89.0  # Fallback rate
+        # Trading in USDT directly - no conversion needed
+        currency = "USDT"
+        usdt_rate = 1.0  # No conversion needed
 
         # Calculate position size with currency conversion
         position_data = self.risk_manager.calculate_position_size(
@@ -449,10 +417,6 @@ class OrderManager:
             fee_buffer = self.config.get("trading", {}).get("fee_buffer", 0.02)
 
             # Calculate what we can actually use
-            calculated_risk_usdt = position_data.get("risk_amount", 0)
-            calculated_risk_account = calculated_risk_usdt * (
-                usdt_rate if currency == "INR" and usdt_rate else 1
-            )
 
             if leverage == 1:
                 max_usable_balance_normal = (
@@ -491,9 +455,7 @@ class OrderManager:
                 else:
                     test_margin_usdt = test_notional / leverage
 
-                test_margin_account = test_margin_usdt * (
-                    usdt_rate if currency == "INR" and usdt_rate else 1
-                )
+                test_margin_account = test_margin_usdt * (1)
 
                 if test_margin_account <= max_usable_balance:
                     # This step size works!
@@ -525,9 +487,7 @@ class OrderManager:
                 else:
                     min_margin_usdt = min_notional / leverage
 
-                min_margin_account = min_margin_usdt * (
-                    usdt_rate if currency == "INR" and usdt_rate else 1
-                )
+                min_margin_account = min_margin_usdt * (1)
 
                 # Check if minimum size fits within available balance
                 if min_margin_account <= max_usable_balance:
@@ -540,9 +500,7 @@ class OrderManager:
                 else:
                     # Minimum size doesn't fit - try to calculate what we CAN afford
                     # Calculate what position size we CAN afford based on available balance
-                    affordable_margin_usdt = max_usable_balance / (
-                        usdt_rate if currency == "INR" and usdt_rate else 1
-                    )
+                    affordable_margin_usdt = max_usable_balance / (1)
 
                     # For futures with leverage, we can control more notional value
                     if leverage > 1:
@@ -589,9 +547,7 @@ class OrderManager:
                             else abs(stop_loss - entry_price)
                         )
                         actual_risk_usdt = affordable_size * actual_price_diff
-                        actual_risk_account = actual_risk_usdt * (
-                            usdt_rate if currency == "INR" and usdt_rate else 1
-                        )
+                        actual_risk_account = actual_risk_usdt * (1)
 
                         self.logger.info(
                             f"📊 Using affordable position size {affordable_size:.6f} for {symbol} "
@@ -625,9 +581,7 @@ class OrderManager:
             else:
                 min_margin_usdt = min_notional / leverage
 
-            min_margin_account = min_margin_usdt * (
-                usdt_rate if currency == "INR" and usdt_rate else 1
-            )
+            min_margin_account = min_margin_usdt * (1)
 
             # Check if minimum size fits within available balance
             max_balance_per_trade = self.config.get("trading", {}).get(
@@ -744,61 +698,73 @@ class OrderManager:
                 "error": error_msg,
             }
 
-        # CRITICAL: Recalculate position size after SL/TP clamping using available balance
-        # Calculate position size directly based on available balance and clamped SL/TP
-        fee_buffer = self.config.get("trading", {}).get("fee_buffer", 0.02)
-        max_balance_per_trade = self.config.get("trading", {}).get(
-            "max_balance_per_trade",
-            1.0,  # Default to 100% now
-        )
+        # Get leverage setting (needed for both fabian and standard modes)
         leverage = self.config.get("market", {}).get("leverage", 1)
 
-        # Calculate available balance for this trade
-        if leverage == 1:
-            available_balance = (
-                account_balance * max_balance_per_trade * (1 - fee_buffer)
+        # Fabian mode: Skip clamping and use provided position size
+        if fabian_mode and position_size_override is not None:
+            self.logger.info(
+                f"🎯 Fabian mode: Using direct position size {position_size_override:.6f} "
+                f"(no clamping applied)"
+            )
+            final_size = position_size_override
+            position_data["size"] = final_size
+            position_data["risk_amount"] = (
+                account_balance  # Use full balance for risk calc
             )
         else:
-            available_balance = (
-                account_balance * max_balance_per_trade * (1 - fee_buffer - 0.05)
+            # CRITICAL: Recalculate position size after SL/TP clamping using available balance
+            # Calculate position size directly based on available balance and clamped SL/TP
+            fee_buffer = self.config.get("trading", {}).get("fee_buffer", 0.02)
+            max_balance_per_trade = self.config.get("trading", {}).get(
+                "max_balance_per_trade",
+                1.0,  # Default to 100% now
             )
 
-        # Convert to USDT for position size calculation
-        if currency == "INR" and usdt_rate:
-            available_balance_usdt = available_balance / usdt_rate
-        else:
+            # Calculate available balance for this trade
+            if leverage == 1:
+                available_balance = (
+                    account_balance * max_balance_per_trade * (1 - fee_buffer)
+                )
+            else:
+                available_balance = (
+                    account_balance * max_balance_per_trade * (1 - fee_buffer - 0.05)
+                )
+
+            # Convert to USDT for position size calculation
+            # Balance is already in USDT
             available_balance_usdt = available_balance
 
-        # Calculate position size directly: available_balance / entry_price
-        # This gives us the maximum position we can afford
-        max_position_size = available_balance_usdt / entry_price
+            # Calculate position size directly: available_balance / entry_price
+            # This gives us the maximum position we can afford
+            max_position_size = available_balance_usdt / entry_price
 
-        # But we still need to consider the SL/TP for realistic sizing
-        # Calculate what position size gives us proper risk management
-        if side.lower() == "long":
-            price_risk = abs(entry_price - stop_loss)
-        else:
-            price_risk = abs(stop_loss - entry_price)
+            # But we still need to consider the SL/TP for realistic sizing
+            # Calculate what position size gives us proper risk management
+            if side.lower() == "long":
+                price_risk = abs(entry_price - stop_loss)
+            else:
+                price_risk = abs(stop_loss - entry_price)
 
-        if price_risk > 0:
-            # Position size based on available balance but constrained by SL distance
-            # This ensures we don't get positions that are too large relative to risk
-            risk_constrained_size = max_position_size * min(
-                1.0, (price_risk / entry_price) * 100
-            )  # Scale down if SL is tight
-            final_size = min(max_position_size, risk_constrained_size)
-        else:
-            final_size = max_position_size
+            if price_risk > 0:
+                # Position size based on available balance but constrained by SL distance
+                # This ensures we don't get positions that are too large relative to risk
+                risk_constrained_size = max_position_size * min(
+                    1.0, (price_risk / entry_price) * 100
+                )  # Scale down if SL is tight
+                final_size = min(max_position_size, risk_constrained_size)
+            else:
+                final_size = max_position_size
 
-        self.logger.info(
-            f"🔄 Recalculating position size for {symbol} after SL/TP clamping: "
-            f"{position_data['size']:.6f} → {final_size:.6f} "
-            f"(using {available_balance:.0f} INR available balance)"
-        )
+            self.logger.info(
+                f"🔄 Recalculating position size for {symbol} after SL/TP clamping: "
+                f"{position_data['size']:.6f} → {final_size:.6f} "
+                f"(using {available_balance:.2f} USDT available balance)"
+            )
 
-        # Update position data with the new size
-        position_data["size"] = final_size
-        position_data["risk_amount"] = available_balance_usdt
+            # Update position data with the new size
+            position_data["size"] = final_size
+            position_data["risk_amount"] = available_balance_usdt
         position_data["notional_value_usdt"] = final_size * entry_price
         position_data["margin_usdt"] = (
             position_data["notional_value_usdt"]
@@ -858,10 +824,8 @@ class OrderManager:
         )
 
         # Use existing currency and usdt_rate from earlier in the function
-        if currency == "INR" and usdt_rate:
-            final_margin_account = final_margin_usdt * usdt_rate
-        else:
-            final_margin_account = final_margin_usdt
+        # All calculations in USDT
+        final_margin_account = final_margin_usdt
 
         # Check if we have enough balance (consistent with position sizing logic)
         fee_buffer = self.config.get("trading", {}).get("fee_buffer", 0.02)
