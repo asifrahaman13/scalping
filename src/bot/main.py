@@ -200,11 +200,14 @@ class TradingBot:
         try:
             from bot.core.mongodb_storage import initialize_mongodb_storage
 
+            self.logger.info("🔄 Initializing MongoDB storage...")
+
             self.mongodb_storage = await initialize_mongodb_storage()
-            self.logger.info("✅ MongoDB storage initialized")
+            self.logger.info("✅ MongoDB storage initialized successfully")
         except Exception as e:
-            self.logger.warning(f"⚠️ MongoDB storage initialization failed: {e}")
+            self.logger.error(f"❌ MongoDB storage initialization failed: {e}")
             self.logger.warning("Signals will not be stored in database")
+            self.mongodb_storage = None
 
         self.logger.info("✅ Async initialization completed")
 
@@ -1636,19 +1639,31 @@ class TradingBot:
             )
 
             # Store signal in MongoDB if generated
-            if signal and self.mongodb_storage:
-                try:
-                    stored = await self.mongodb_storage.store_fabian_signal(signal)
-                    if stored:
-                        self.logger.debug(f"[{symbol}] 📊 Signal stored in MongoDB")
-                    else:
-                        self.logger.warning(
-                            f"[{symbol}] ⚠️ Failed to store signal in MongoDB"
+            if signal:
+                self.logger.debug(
+                    f"[{symbol}] 📊 Signal generated: {signal.get('direction', 'unknown')} @ {signal.get('entry_price', 'unknown')}"
+                )
+
+                if self.mongodb_storage:
+                    try:
+                        self.logger.debug(
+                            f"[{symbol}] 🔄 Attempting to store signal in MongoDB..."
                         )
-                except Exception as e:
-                    self.logger.error(
-                        f"[{symbol}] ❌ Error storing signal in MongoDB: {e}"
-                    )
+                        stored = await self.mongodb_storage.store_fabian_signal(signal)
+                        if stored:
+                            self.logger.info(f"[{symbol}] ✅ Signal stored in MongoDB")
+                        else:
+                            self.logger.warning(
+                                f"[{symbol}] ⚠️ Failed to store signal in MongoDB (returned False)"
+                            )
+                    except Exception as e:
+                        self.logger.error(
+                            f"[{symbol}] ❌ Error storing signal in MongoDB: {e}"
+                        )
+                else:
+                    self.logger.warning(f"[{symbol}] ⚠️ MongoDB storage not available")
+            else:
+                self.logger.debug(f"[{symbol}] 📊 No signal generated")
 
             self.logger.debug(f"[{symbol}] Signal result: {signal}")
 

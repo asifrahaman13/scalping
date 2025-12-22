@@ -10,6 +10,9 @@ trading:
   max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
   fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
 
+  # Liquidity filtering mode - balance quality vs quantity
+  liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)
+
 
 risk_management:
   # ============================================================================

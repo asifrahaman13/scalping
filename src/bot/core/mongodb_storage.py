@@ -72,7 +72,7 @@ class MongoDBStorage:
         Returns:
             True if stored successfully, False otherwise
         """
-        if not self.signals_collection:
+        if self.signals_collection is None:
             self.logger.error("MongoDB not connected")
             return False
 
@@ -138,7 +138,7 @@ class MongoDBStorage:
         Returns:
             List of signal documents
         """
-        if not self.signals_collection:
+        if self.signals_collection is None:
             self.logger.error("MongoDB not connected")
             return []
 
@@ -177,7 +177,7 @@ class MongoDBStorage:
         Returns:
             Dictionary with signal statistics
         """
-        if not self.signals_collection:
+        if self.signals_collection is None:
             self.logger.error("MongoDB not connected")
             return {}
 

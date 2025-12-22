@@ -270,6 +270,124 @@ class AggressiveScalpingStrategy:
         except Exception as e:
             self.logger.debug(f"Error initializing pivot points for {symbol}: {e}")
 
+    def _check_minimum_liquidity(self, symbol: str) -> bool:
+        """
+        Check if symbol has sufficient liquidity for reliable scalping using real-time data.
+
+        Scalping requires good liquidity for:
+        - Tight spreads
+        - Low slippage
+        - Reliable order flow
+        - Quick entries/exits
+
+        Uses real-time websocket data instead of historical candles.
+
+        Args:
+            symbol: Trading symbol
+
+        Returns:
+            True if liquidity meets minimum requirements
+        """
+        try:
+            from ..core.price_cache import get_price_cache
+
+            price_cache = get_price_cache()
+
+            # Get real-time order book data
+            order_book = price_cache.get_order_book(symbol)
+            if not order_book:
+                self.logger.debug(f"[{symbol}] 📊 No order book data available")
+                return False
+
+            # Get recent trades for volume assessment
+            recent_trades = price_cache.get_recent_trades(symbol, limit=50)
+
+            # Analyze order book depth and spread
+            bids = order_book.get("bids", [])
+            asks = order_book.get("asks", [])
+
+            if not bids or not asks:
+                self.logger.debug(f"[{symbol}] 📊 Order book data: {order_book}")
+                self.logger.debug(f"[{symbol}] 📊 Bids: {bids}")
+                self.logger.debug(f"[{symbol}] 📊 Incomplete order book data")
+                return False
+
+            # Calculate spread (as percentage)
+            best_bid = bids[0][0] if bids else 0
+            best_ask = asks[0][0] if asks else float("inf")
+            spread_pct = (
+                ((best_ask - best_bid) / best_bid) * 100
+                if best_bid > 0
+                else float("inf")
+            )
+
+            # Calculate order book depth (top 5 levels)
+            bid_volume_top5 = sum(size for _, size in bids[:5])
+            ask_volume_top5 = sum(size for _, size in asks[:5])
+            total_depth_top5 = bid_volume_top5 + ask_volume_top5
+
+            # Calculate order book imbalance
+            imbalance = (
+                abs(bid_volume_top5 - ask_volume_top5)
+                / (bid_volume_top5 + ask_volume_top5)
+                if (bid_volume_top5 + ask_volume_top5) > 0
+                else 0
+            )
+
+            # Calculate recent trade volume (last 50 trades)
+            recent_trade_volume = sum(
+                trade.get("quantity", 0) for trade in recent_trades
+            )
+
+            # Liquidity thresholds for scalping (configurable for balancing quality vs quantity)
+            # Check config for permissive mode (default: strict)
+            liquidity_mode = self.config.get("trading", {}).get(
+                "liquidity_mode", "strict"
+            )
+
+            if liquidity_mode == "permissive":
+                # Relaxed thresholds for more opportunities (but higher risk)
+                max_spread_pct = 2.0  # Maximum 2.0% spread
+                min_depth_usdt = 2000  # Minimum $2k depth
+                min_trade_volume = 10  # Minimum 10 units traded
+            else:
+                # Strict thresholds (default) - high quality but fewer signals
+                max_spread_pct = 1.0  # Maximum 1.0% spread
+                min_depth_usdt = 5000  # Minimum $5k depth
+                min_trade_volume = 25  # Minimum 25 units traded
+
+            # Get current price for USDT conversion
+            current_price = price_cache.get_price(symbol) or best_bid
+            depth_usdt = total_depth_top5 * current_price if current_price else 0
+
+            # Assess liquidity
+            spread_ok = spread_pct <= max_spread_pct
+            depth_ok = depth_usdt >= min_depth_usdt
+            volume_ok = recent_trade_volume >= min_trade_volume
+
+            liquidity_ok = spread_ok and depth_ok and volume_ok
+
+            if not liquidity_ok:
+                self.logger.debug(
+                    f"[{symbol}] 📊 Insufficient liquidity: "
+                    f"spread={spread_pct:.2f}%, depth=${depth_usdt:.0f}, "
+                    f"recent_trades={recent_trade_volume:.1f} "
+                    f"(required: spread≤{max_spread_pct}%, depth≥${min_depth_usdt:.0f}, volume≥{min_trade_volume})"
+                )
+                return False
+
+            self.logger.debug(
+                f"[{symbol}] ✅ Liquidity sufficient: "
+                f"spread={spread_pct:.2f}%, depth=${depth_usdt:.0f}, "
+                f"recent_trades={recent_trade_volume:.1f}, imbalance={imbalance:.2f} "
+                f"(meets scalping requirements)"
+            )
+            return True
+
+        except Exception as e:
+            self.logger.debug(f"[{symbol}] Error checking liquidity: {e}")
+            return False  # Conservative approach - skip on error
+
     def _is_valid_session(self, timestamp: Optional[datetime] = None) -> bool:
         """Check if current time is within valid trading session.
 
@@ -1000,6 +1118,13 @@ class AggressiveScalpingStrategy:
             Signal dict or None
         """
         if not self.enabled:
+            return None
+
+        # Check minimum liquidity requirements for scalping
+        # Use real-time order book data instead of historical volume
+        liquidity_ok = self._check_minimum_liquidity(symbol)
+        if not liquidity_ok:
+            self.logger.debug(f"[{symbol}] ❌ Insufficient liquidity for scalping")
             return None
 
         # Check session
