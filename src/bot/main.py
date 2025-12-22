@@ -170,6 +170,9 @@ class TradingBot:
 
         self.price_cache = get_price_cache(self.websocket_cache_timeout)
 
+        # Initialize MongoDB storage
+        self.mongodb_storage = None
+
         self.logger.info("🤖 Trading bot initialized (FUTURES TRADING ONLY)")
         self.logger.info(f"   Mode: {self.trading_config.get('mode', 'paper')}")
         self.logger.info("   Trading Type: Futures (not spot)")
@@ -192,6 +195,17 @@ class TradingBot:
         """Async initialization method called after bot creation."""
         # Initialize pivot points for all symbols (cached for 8 hours)
         await self.strategy.initialize_pivot_points(self.symbols)
+
+        # Initialize MongoDB storage
+        try:
+            from bot.core.mongodb_storage import initialize_mongodb_storage
+
+            self.mongodb_storage = await initialize_mongodb_storage()
+            self.logger.info("✅ MongoDB storage initialized")
+        except Exception as e:
+            self.logger.warning(f"⚠️ MongoDB storage initialization failed: {e}")
+            self.logger.warning("Signals will not be stored in database")
+
         self.logger.info("✅ Async initialization completed")
 
     def _ensure_ssl_certificates(self):
@@ -1621,7 +1635,22 @@ class TradingBot:
                 symbol, df_5m, df_1m, df_profile
             )
 
-            self.logger.info(f"Pivot points for [{symbol}] Signal: {signal}")
+            # Store signal in MongoDB if generated
+            if signal and self.mongodb_storage:
+                try:
+                    stored = await self.mongodb_storage.store_fabian_signal(signal)
+                    if stored:
+                        self.logger.debug(f"[{symbol}] 📊 Signal stored in MongoDB")
+                    else:
+                        self.logger.warning(
+                            f"[{symbol}] ⚠️ Failed to store signal in MongoDB"
+                        )
+                except Exception as e:
+                    self.logger.error(
+                        f"[{symbol}] ❌ Error storing signal in MongoDB: {e}"
+                    )
+
+            self.logger.debug(f"[{symbol}] Signal result: {signal}")
 
             return signal
 

@@ -452,7 +452,12 @@ class AggressiveScalpingStrategy:
         Returns:
             Dict with entry location details
         """
+        self.logger.debug(
+            f"[{symbol}] 🔍 Starting entry location calculation for {direction.upper()}"
+        )
+
         if not profile:
+            self.logger.debug(f"[{symbol}] No profile data available")
             return {
                 "entry_price": None,
                 "stop_loss": None,
@@ -478,9 +483,14 @@ class AggressiveScalpingStrategy:
 
         # Calculate ATR for dynamic SL sizing
         atr_1m = self._calculate_atr(df_5m, period=14)
+        self.logger.debug(f"[{symbol}] ATR calculated: {atr_1m:.6f}")
 
         # Calculate pivot points for structural SL/TP levels
+        self.logger.debug(f"[{symbol}] About to calculate pivot points")
         pivot_points = await self._calculate_pivot_points(symbol)
+        self.logger.debug(
+            f"[{symbol}] Pivot points retrieved: {pivot_points is not None and len(pivot_points) > 0}"
+        )
 
         if direction == "long":
             # FABIAN ENTRY: Pullback to the SPECIFIC level that was broken
@@ -590,7 +600,7 @@ class AggressiveScalpingStrategy:
                     )
                     # Don't force adjustment - let structure decide
 
-        return {
+        entry_location = {
             "entry_price": entry_price,
             "stop_loss": stop_loss,
             "take_profit": take_profit,
@@ -598,6 +608,8 @@ class AggressiveScalpingStrategy:
             "poc": poc,
             "value_area": (val_low, val_high),
         }
+
+        return entry_location
 
     def _calculate_balance_states(
         self, prev_candle: pd.Series, val_low: float, val_high: float
@@ -1192,6 +1204,11 @@ class AggressiveScalpingStrategy:
             self.logger.debug(f"[{symbol}] ❌ Entry location failed, skipping trade")
             return None
 
+        # TODO: Implement Fabian heat exit in position management
+        # if unrealized_loss > 0.3 * atr_1m and not reaction_detected:
+        #     exit_trade("Fabian heat stop")
+        # This protects against low RR setups and allows wide structural SLs safely
+
         # Step 5: Check for Fabian micro-entry conditions (absorption, micro pullback, failed continuation)
         # Strict mode requires stronger validation
         if self.fabian_mode == "strict":
@@ -1249,8 +1266,8 @@ class AggressiveScalpingStrategy:
         }
 
         self.logger.info(
-            f"[{symbol}] 🎯 Fabian Signal Generated: {direction.upper()} @ {location['entry_price']:.4f} "
-            f"(SL: {location['stop_loss']:.4f}, TP: {location['take_profit']:.4f})"
+            f"[{symbol}] 🎯🎯🎯🎯🎯🎯🎯🎯 Fabian Signal Generated: {direction.upper()} @ {location['entry_price']:.4f} "
+            f"(SL: {location['stop_loss']:.4f}, TP: {location['take_profit']:.4f}) Confidence: {market_state['confidence']:.2f}"
         )
 
         return signal_data
@@ -2162,37 +2179,57 @@ class AggressiveScalpingStrategy:
         lvns = profile.get("lvns", [])
 
         if direction == "long":
-            # LONG: Structural invalidation levels (what proves thesis wrong)
+            # LONG: Structural invalidation levels (Fabian priority order)
             invalidation_levels = []
 
-            # 1. Pivot point supports (S1, S2, S3)
-            if pivot_points:
-                if "s1" in pivot_points:
-                    invalidation_levels.append(pivot_points["s1"])
-                if "s2" in pivot_points:
-                    invalidation_levels.append(pivot_points["s2"])
-                if "s3" in pivot_points:
-                    invalidation_levels.append(pivot_points["s3"])
-
-            # 2. Absorption level broken and accepted
-            # Use VAL as primary invalidation (break below value = thesis wrong)
+            # 1. PRIMARY: Value Area (VAL) - thesis fails if broken
             invalidation_levels.append(val_low)
 
-            # 3. Failed auction continues (swing low broken)
-            if swings["swing_lows"]:
-                invalidation_levels.extend(swings["swing_lows"])
-
-            # 4. Rejection wick high/low accepted
-            # Use LVNs below VAL as additional invalidation
+            # 2. Acceptance beyond LVN (price accepted lower)
             lvns_below_val = [lvn for lvn in lvns if lvn < val_low]
             if lvns_below_val:
-                invalidation_levels.append(max(lvns_below_val))  # Strongest support
+                invalidation_levels.append(
+                    max(lvns_below_val)
+                )  # Strongest support below VAL
 
-            # Choose closest structural invalidation level
+            # 3. Swing lows (only if accepted beyond value area)
+            valid_swings = [s for s in swings["swing_lows"] if s < val_low]
+            if valid_swings:
+                invalidation_levels.extend(valid_swings)
+
+            # 4. CONTEXT: Nearest pivot support (confirmation only)
+            if pivot_points:
+                nearest_pivot = min(
+                    [
+                        p
+                        for p in [
+                            pivot_points.get("s1"),
+                            pivot_points.get("s2"),
+                            pivot_points.get("s3"),
+                        ]
+                        if p and p < entry_price
+                    ],
+                    key=lambda x: abs(entry_price - x),
+                    default=None,
+                )
+                if nearest_pivot:
+                    invalidation_levels.append(nearest_pivot)
+
+            # Choose closest structural invalidation level (ignore micro-invalidations)
             if invalidation_levels:
-                structural_sl = min(invalidation_levels)  # Closest invalidation below
+                # Fabian filter: ignore levels inside noise (within 0.5 * ATR)
+                meaningful_levels = [
+                    lvl
+                    for lvl in invalidation_levels
+                    if abs(entry_price - lvl) >= 0.5 * atr_1m
+                ]
+                structural_sl = (
+                    min(meaningful_levels)
+                    if meaningful_levels
+                    else min(invalidation_levels)
+                )
                 self.logger.debug(
-                    f"[SL] LONG invalidation levels: {sorted(invalidation_levels)[:3]}"
+                    f"[SL] LONG invalidation levels: {sorted(invalidation_levels)[:3]} (VAL first, filtered noise)"
                 )
             else:
                 structural_sl = entry_price * 0.98  # Fallback 2% below
@@ -2216,35 +2253,57 @@ class AggressiveScalpingStrategy:
             return stop_loss
 
         else:  # direction == "short"
-            # SHORT: Structural invalidation levels
+            # SHORT: Structural invalidation levels (Fabian priority order)
             invalidation_levels = []
 
-            # 1. Pivot point resistances (R1, R2, R3)
-            if pivot_points:
-                if "r1" in pivot_points:
-                    invalidation_levels.append(pivot_points["r1"])
-                if "r2" in pivot_points:
-                    invalidation_levels.append(pivot_points["r2"])
-                if "r3" in pivot_points:
-                    invalidation_levels.append(pivot_points["r3"])
-
-            # 2. Absorption level broken and accepted (VAH broken up)
+            # 1. PRIMARY: Value Area (VAH) - thesis fails if broken
             invalidation_levels.append(val_high)
 
-            # 3. Failed auction continues (swing high broken)
-            if swings["swing_highs"]:
-                invalidation_levels.extend(swings["swing_highs"])
-
-            # 4. Rejection wick high/low accepted
+            # 2. Acceptance beyond LVN (price accepted higher)
             lvns_above_val = [lvn for lvn in lvns if lvn > val_high]
             if lvns_above_val:
-                invalidation_levels.append(min(lvns_above_val))  # Strongest resistance
+                invalidation_levels.append(
+                    min(lvns_above_val)
+                )  # Strongest resistance above VAH
 
-            # Choose closest structural invalidation level
+            # 3. Swing highs (only if accepted beyond value area)
+            valid_swings = [s for s in swings["swing_highs"] if s > val_high]
+            if valid_swings:
+                invalidation_levels.extend(valid_swings)
+
+            # 4. CONTEXT: Nearest pivot resistance (confirmation only)
+            if pivot_points:
+                nearest_pivot = min(
+                    [
+                        p
+                        for p in [
+                            pivot_points.get("r1"),
+                            pivot_points.get("r2"),
+                            pivot_points.get("r3"),
+                        ]
+                        if p and p > entry_price
+                    ],
+                    key=lambda x: abs(entry_price - x),
+                    default=None,
+                )
+                if nearest_pivot:
+                    invalidation_levels.append(nearest_pivot)
+
+            # Choose closest structural invalidation level (ignore micro-invalidations)
             if invalidation_levels:
-                structural_sl = max(invalidation_levels)  # Closest invalidation above
+                # Fabian filter: ignore levels inside noise (within 0.5 * ATR)
+                meaningful_levels = [
+                    lvl
+                    for lvl in invalidation_levels
+                    if abs(entry_price - lvl) >= 0.5 * atr_1m
+                ]
+                structural_sl = (
+                    max(meaningful_levels)
+                    if meaningful_levels
+                    else max(invalidation_levels)
+                )
                 self.logger.debug(
-                    f"[SL] SHORT invalidation levels: {sorted(invalidation_levels)[-3:]}"
+                    f"[SL] SHORT invalidation levels: {sorted(invalidation_levels)[-3:]} (VAH first, filtered noise)"
                 )
             else:
                 structural_sl = entry_price * 1.02  # Fallback 2% above
@@ -2279,118 +2338,84 @@ class AggressiveScalpingStrategy:
         lvns = profile.get("lvns", [])
 
         if direction == "long":
-            # LONG TP: Where auction likely pauses or balances
-            tp_candidates = []
+            # LONG TP: Fabian hierarchical priority (not additive)
+            take_profit = entry_price + (0.8 * atr_1m)  # Default fallback
 
-            # Primary TP1: Quick reaction completion points
-            # 1. REAL VWAP from trade data (most precise)
+            # 1. VWAP (primary fair value)
             real_vwap = self._calculate_real_vwap_from_trades()
             if real_vwap and real_vwap > entry_price:
-                tp_candidates.append(real_vwap)
-                self.logger.debug(f"[TP] Real VWAP target: {real_vwap:.4f}")
+                take_profit = real_vwap
+                self.logger.debug(f"[TP] LONG selected VWAP: {take_profit:.4f}")
 
-            # 2. Volume Profile VWAP (fallback)
-            elif "vwap" in profile and profile["vwap"] > entry_price:
-                tp_candidates.append(profile["vwap"])
-                self.logger.debug(f"[TP] Profile VWAP target: {profile['vwap']:.4f}")
+            # 2. POC (volume concentration)
+            elif poc > entry_price:
+                take_profit = poc
+                self.logger.debug(f"[TP] LONG selected POC: {take_profit:.4f}")
 
-            # 3. Micro POC (volume concentration above entry)
-            if poc > entry_price:
-                tp_candidates.append(poc)
-                self.logger.debug(f"[TP] POC target: {poc:.4f}")
+            # 3. Contextual resistance (Pivot) - only if VWAP doesn't override
+            elif (
+                pivot_points
+                and "r1" in pivot_points
+                and pivot_points["r1"] > entry_price
+            ):
+                # Don't let pivot override VWAP context - VWAP wins if between entry and pivot
+                if not real_vwap or real_vwap > pivot_points["r1"]:
+                    take_profit = pivot_points["r1"]
+                    self.logger.debug(f"[TP] LONG selected Pivot R1: {take_profit:.4f}")
 
-            # 4. Pivot point resistances (R1, R2)
-            if pivot_points:
-                if "r1" in pivot_points and pivot_points["r1"] > entry_price:
-                    tp_candidates.append(pivot_points["r1"])
-                    self.logger.debug(f"[TP] Pivot R1 target: {pivot_points['r1']:.4f}")
-                if "r2" in pivot_points and pivot_points["r2"] > entry_price:
-                    tp_candidates.append(pivot_points["r2"])
-                    self.logger.debug(f"[TP] Pivot R2 target: {pivot_points['r2']:.4f}")
+            # 4. Nearest LVN (liquidity void)
+            elif lvns:
+                lvns_above = [lvn for lvn in lvns if lvn > entry_price]
+                if lvns_above:
+                    take_profit = min(lvns_above)
+                    self.logger.debug(f"[TP] LONG selected LVN: {take_profit:.4f}")
 
-            # 5. Prior acceptance zone (next LVN above)
-            lvns_above = [lvn for lvn in lvns if lvn > entry_price]
-            if lvns_above:
-                closest_lvn = min(lvns_above)
-                tp_candidates.append(closest_lvn)
-                self.logger.debug(f"[TP] LVN target: {closest_lvn:.4f}")
-
-            # 5. Order book imbalance target (where buying pressure eases)
-            ob_target = self._calculate_order_book_tp_target(direction)
-            if ob_target and ob_target > entry_price:
-                tp_candidates.append(ob_target)
-                self.logger.debug(f"[TP] OrderBook target: {ob_target:.4f}")
-
-            # 6. ATR-based target (0.6-1.0 × ATR_1m) - last resort
-            atr_target = entry_price + (0.8 * atr_1m)
-            tp_candidates.append(atr_target)
-            self.logger.debug(f"[TP] ATR target: {atr_target:.4f}")
-
-            # Choose closest/soonest target as TP1 (60-80% exit)
-            if tp_candidates:
-                take_profit = min(tp_candidates)
-                self.logger.debug(
-                    f"[TP] Selected target: {take_profit:.4f} from {len(tp_candidates)} candidates"
-                )
+            # 5. ATR fallback (volatility target)
             else:
-                take_profit = entry_price + (0.8 * atr_1m)  # ATR fallback
+                take_profit = entry_price + (0.8 * atr_1m)
+                self.logger.debug(f"[TP] LONG selected ATR fallback: {take_profit:.4f}")
 
         else:  # direction == "short"
-            # SHORT TP: Where auction likely pauses or balances
-            tp_candidates = []
+            # SHORT TP: Fabian hierarchical priority (not additive)
+            take_profit = entry_price - (0.8 * atr_1m)  # Default fallback
 
-            # Primary TP1: Quick reaction completion points
-            # 1. REAL VWAP from trade data (most precise)
+            # 1. VWAP (primary fair value)
             real_vwap = self._calculate_real_vwap_from_trades()
             if real_vwap and real_vwap < entry_price:
-                tp_candidates.append(real_vwap)
-                self.logger.debug(f"[TP] Real VWAP target: {real_vwap:.4f}")
+                take_profit = real_vwap
+                self.logger.debug(f"[TP] SHORT selected VWAP: {take_profit:.4f}")
 
-            # 2. Volume Profile VWAP (fallback)
-            elif "vwap" in profile and profile["vwap"] < entry_price:
-                tp_candidates.append(profile["vwap"])
-                self.logger.debug(f"[TP] Profile VWAP target: {profile['vwap']:.4f}")
+            # 2. POC (volume concentration)
+            elif poc < entry_price:
+                take_profit = poc
+                self.logger.debug(f"[TP] SHORT selected POC: {take_profit:.4f}")
 
-            # 3. Micro POC below entry
-            if poc < entry_price:
-                tp_candidates.append(poc)
-                self.logger.debug(f"[TP] POC target: {poc:.4f}")
+            # 3. Contextual support (Pivot) - only if VWAP doesn't override
+            elif (
+                pivot_points
+                and "s1" in pivot_points
+                and pivot_points["s1"] < entry_price
+            ):
+                # Don't let pivot override VWAP context - VWAP wins if between entry and pivot
+                if not real_vwap or real_vwap < pivot_points["s1"]:
+                    take_profit = pivot_points["s1"]
+                    self.logger.debug(
+                        f"[TP] SHORT selected Pivot S1: {take_profit:.4f}"
+                    )
 
-            # 4. Pivot point supports (S1, S2)
-            if pivot_points:
-                if "s1" in pivot_points and pivot_points["s1"] < entry_price:
-                    tp_candidates.append(pivot_points["s1"])
-                    self.logger.debug(f"[TP] Pivot S1 target: {pivot_points['s1']:.4f}")
-                if "s2" in pivot_points and pivot_points["s2"] < entry_price:
-                    tp_candidates.append(pivot_points["s2"])
-                    self.logger.debug(f"[TP] Pivot S2 target: {pivot_points['s2']:.4f}")
+            # 4. Nearest LVN (liquidity void)
+            elif lvns:
+                lvns_below = [lvn for lvn in lvns if lvn < entry_price]
+                if lvns_below:
+                    take_profit = max(lvns_below)
+                    self.logger.debug(f"[TP] SHORT selected LVN: {take_profit:.4f}")
 
-            # 5. Prior acceptance zone (next LVN below)
-            lvns_below = [lvn for lvn in lvns if lvn < entry_price]
-            if lvns_below:
-                closest_lvn = max(lvns_below)
-                tp_candidates.append(closest_lvn)
-                self.logger.debug(f"[TP] LVN target: {closest_lvn:.4f}")
-
-            # 5. Order book imbalance target (where selling pressure eases)
-            ob_target = self._calculate_order_book_tp_target(direction)
-            if ob_target and ob_target < entry_price:
-                tp_candidates.append(ob_target)
-                self.logger.debug(f"[TP] OrderBook target: {ob_target:.4f}")
-
-            # 6. ATR-based target - last resort
-            atr_target = entry_price - (0.8 * atr_1m)
-            tp_candidates.append(atr_target)
-            self.logger.debug(f"[TP] ATR target: {atr_target:.4f}")
-
-            # Choose closest/soonest target
-            if tp_candidates:
-                take_profit = max(tp_candidates)
-                self.logger.debug(
-                    f"[TP] Selected target: {take_profit:.4f} from {len(tp_candidates)} candidates"
-                )
+            # 5. ATR fallback (volatility target)
             else:
-                take_profit = entry_price - (0.8 * atr_1m)  # ATR fallback
+                take_profit = entry_price - (0.8 * atr_1m)
+                self.logger.debug(
+                    f"[TP] SHORT selected ATR fallback: {take_profit:.4f}"
+                )
 
         return take_profit
 
