@@ -139,6 +139,29 @@ class AggressiveScalpingStrategy:
             "require_micro_conditions", True
         )
 
+        # Breakout validation thresholds
+        self.breakout_timing_threshold = strategy_config.get(
+            "breakout_timing_threshold", 0.5
+        )  # Minimum timing quality for breakouts
+        self.volatility_increase_threshold = strategy_config.get(
+            "volatility_increase_threshold", 1.1
+        )  # Minimum volatility increase ratio
+        self.structural_level_tolerance_pct = strategy_config.get(
+            "structural_level_tolerance_pct", 0.002
+        )  # Structural level tolerance percentage
+        self.near_balance_tolerance_pct = strategy_config.get(
+            "near_balance_tolerance_pct", 0.02
+        )  # Near balance tolerance percentage
+        self.base_confidence_score = strategy_config.get(
+            "base_confidence_score", 0.6
+        )  # Base confidence score
+        self.volume_confirmation_bonus = strategy_config.get(
+            "volume_confirmation_bonus", 0.2
+        )  # Volume confirmation bonus
+        self.structure_confirmation_bonus = strategy_config.get(
+            "structure_confirmation_bonus", 0.2
+        )  # Structure confirmation bonus
+
         # Breakout requirements
         self.min_balance_duration = strategy_config.get(
             "min_balance_duration", 5
@@ -571,6 +594,104 @@ class AggressiveScalpingStrategy:
             "value_area": (val_low, val_high),
         }
 
+    def _calculate_balance_states(
+        self, prev_candle: pd.Series, val_low: float, val_high: float
+    ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
+        """
+        Calculate balance state metrics for breakout validation.
+
+        Args:
+            prev_candle: Previous candle data
+            val_low: Value Area low
+            val_high: Value Area high
+
+        Returns:
+            Dict with balance state information
+        """
+        prev_in_balance = (
+            val_low <= prev_candle["close"] <= val_high
+        )  # Inside VA = traditional Fabian balance
+
+        prev_near_balance = (
+            val_low * (1.0 - self.near_balance_tolerance_pct)
+            <= prev_candle["close"]
+            <= val_high * (1.0 + self.near_balance_tolerance_pct)
+        )  # Within configured tolerance of VA bounds
+
+        # Allow breakouts from ANY state - Fabian principle is structural breaks, not just balance→imbalance
+        prev_can_breakout = True  # Allow all structural break attempts
+
+        # But prioritize breakouts from balance/near-balance for higher quality
+        breakout_quality = (
+            "high" if prev_in_balance else ("medium" if prev_near_balance else "low")
+        )
+
+        return {
+            "prev_in_balance": prev_in_balance,
+            "prev_near_balance": prev_near_balance,
+            "prev_can_breakout": prev_can_breakout,
+            "breakout_quality": breakout_quality,
+        }
+
+    def _calculate_market_initiative(
+        self,
+        latest: pd.Series,
+        recent: pd.DataFrame,
+    ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
+        """
+        Calculate market initiative metrics (range and volume expansion).
+
+        Args:
+            latest: Latest candle data
+            recent: Recent candles for comparison
+
+        Returns:
+            Dict with initiative metrics
+        """
+        # Check for range expansion (structure alternative to volume)
+        range_expansion = (latest["high"] - latest["low"]) > recent["high"].sub(
+            recent["low"]
+        ).mean() * self.breakout_size_multiplier
+
+        # Volume expansion (delta proxy)
+        volume_expansion = (
+            latest["volume"]
+            > recent["volume"].iloc[:-1].mean() * self.volume_expansion_multiplier
+        )
+
+        return {
+            "range_expansion": range_expansion,
+            "volume_expansion": volume_expansion,
+        }
+
+    def _evaluate_breakout_initiative(
+        self,
+        volume_expansion: bool,
+        range_expansion: bool,
+    ) -> bool:
+        """
+        Evaluate breakout initiative based on expansion metrics.
+
+        Args:
+            volume_expansion: Whether volume expanded
+            range_expansion: Whether range expanded
+
+        Returns:
+            True if initiative is sufficient for breakout
+        """
+        # Initiative logic: configurable strictness
+        if self.allow_weak_breakouts:
+            # RELAXED: Allow breakouts with minimal initiative (for testing)
+            initiative = True  # Allow all structural breakouts
+            self.logger.debug(
+                "[WEAK_BREAKOUT] Allowing breakout without strong initiative"
+            )
+        else:
+            # NORMAL: Require volume expansion OR range expansion (Fabian-correct)
+            initiative = volume_expansion or range_expansion
+
+        return initiative
+
     def detect_breakout(
         self,
         df_5m: pd.DataFrame,
@@ -615,46 +736,22 @@ class AggressiveScalpingStrategy:
             # Long breakout: Must break above VAH or LVN from balance
             breakout_levels = [val_high] + [lvn for lvn in lvns if lvn > val_high]
 
-            # Check breakout validity - Fabian allows breakouts from various states
-            prev_in_balance = (
-                val_low <= prev_candle["close"] <= val_high
-            )  # Inside VA = traditional Fabian balance
-
-            prev_near_balance = (
-                val_low * 0.98 <= prev_candle["close"] <= val_high * 1.02
-            )  # Within 2% of VA bounds (relaxed)
-
-            # Allow breakouts from ANY state - Fabian principle is structural breaks, not just balance→imbalance
-            prev_can_breakout = True  # Allow all structural break attempts
-
-            # But prioritize breakouts from balance/near-balance for higher quality
-            breakout_quality = (
-                "high"
-                if prev_in_balance
-                else ("medium" if prev_near_balance else "low")
+            # Calculate balance states and breakout quality
+            balance_states = self._calculate_balance_states(
+                prev_candle, val_low, val_high
             )
+            prev_can_breakout = balance_states["prev_can_breakout"]
+            breakout_quality = balance_states["breakout_quality"]
 
-            # Check for range expansion (structure alternative to volume)
-            range_expansion = (latest["high"] - latest["low"]) > recent["high"].sub(
-                recent["low"]
-            ).mean() * self.breakout_size_multiplier
+            # Calculate market initiative metrics
+            initiative_metrics = self._calculate_market_initiative(latest, recent)
+            range_expansion = initiative_metrics["range_expansion"]
+            volume_expansion = initiative_metrics["volume_expansion"]
 
-            # Volume expansion (delta proxy)
-            volume_expansion = (
-                latest["volume"]
-                > recent["volume"].iloc[:-1].mean() * self.volume_expansion_multiplier
+            # Evaluate breakout initiative
+            initiative = self._evaluate_breakout_initiative(
+                volume_expansion, range_expansion
             )
-
-            # Initiative logic: configurable strictness
-            if self.allow_weak_breakouts:
-                # RELAXED: Allow breakouts with minimal initiative (for testing)
-                initiative = True  # Allow all structural breakouts
-                self.logger.debug(
-                    "[WEAK_BREAKOUT] Allowing breakout without strong initiative"
-                )
-            else:
-                # NORMAL: Require volume expansion OR range expansion (Fabian-correct)
-                initiative = volume_expansion or range_expansion
 
             # Check minimum balance ratio (avoid micro ranges)
             # Use balance ratio instead of consecutive candles for more robust measure
@@ -691,11 +788,15 @@ class AggressiveScalpingStrategy:
                 breakout_price = latest["close"]
 
                 # Dynamic confidence based on confirmation factors
-                confidence = 0.6  # Base confidence
+                confidence = self.base_confidence_score  # Base confidence
                 if volume_expansion:
-                    confidence += 0.2  # Strong volume confirmation
+                    confidence += (
+                        self.volume_confirmation_bonus
+                    )  # Strong volume confirmation
                 if range_expansion:
-                    confidence += 0.2  # Strong structure confirmation
+                    confidence += (
+                        self.structure_confirmation_bonus
+                    )  # Strong structure confirmation
                 confidence = min(confidence, 1.0)
 
                 self.logger.debug(
@@ -735,46 +836,22 @@ class AggressiveScalpingStrategy:
                     f"[BREAKOUT_LEVELS] SHORT val_low={val_low:.6f}, no_lvns_below, prev_close={prev_candle['close']:.6f}, latest_close={latest['close']:.6f}"
                 )
 
-            # Check breakout validity - Fabian allows breakouts from various states
-            prev_in_balance = (
-                val_low <= prev_candle["close"] <= val_high
-            )  # Inside VA = traditional Fabian balance
-
-            prev_near_balance = (
-                val_low * 0.98 <= prev_candle["close"] <= val_high * 1.02
-            )  # Within 2% of VA bounds (relaxed)
-
-            # Allow breakouts from ANY state - Fabian principle is structural breaks, not just balance→imbalance
-            prev_can_breakout = True  # Allow all structural break attempts
-
-            # But prioritize breakouts from balance/near-balance for higher quality
-            breakout_quality = (
-                "high"
-                if prev_in_balance
-                else ("medium" if prev_near_balance else "low")
+            # Calculate balance states and breakout quality
+            balance_states = self._calculate_balance_states(
+                prev_candle, val_low, val_high
             )
+            prev_can_breakout = balance_states["prev_can_breakout"]
+            breakout_quality = balance_states["breakout_quality"]
 
-            # Check for range expansion (structure alternative to volume)
-            range_expansion = (latest["high"] - latest["low"]) > recent["high"].sub(
-                recent["low"]
-            ).mean() * self.breakout_size_multiplier
+            # Calculate market initiative metrics
+            initiative_metrics = self._calculate_market_initiative(latest, recent)
+            range_expansion = initiative_metrics["range_expansion"]
+            volume_expansion = initiative_metrics["volume_expansion"]
 
-            # Volume expansion (delta proxy)
-            volume_expansion = (
-                latest["volume"]
-                > recent["volume"].iloc[:-1].mean() * self.volume_expansion_multiplier
+            # Evaluate breakout initiative
+            initiative = self._evaluate_breakout_initiative(
+                volume_expansion, range_expansion
             )
-
-            # Initiative logic: configurable strictness
-            if self.allow_weak_breakouts:
-                # RELAXED: Allow breakouts with minimal initiative (for testing)
-                initiative = True  # Allow all structural breakouts
-                self.logger.debug(
-                    "[WEAK_BREAKOUT] Allowing breakout without strong initiative"
-                )
-            else:
-                # NORMAL: Require volume expansion OR range expansion (Fabian-correct)
-                initiative = volume_expansion or range_expansion
 
             # Check minimum balance ratio (avoid micro ranges)
             # Use balance ratio instead of consecutive candles for more robust measure
@@ -836,11 +913,15 @@ class AggressiveScalpingStrategy:
                 breakout_price = latest["close"]
 
                 # Dynamic confidence based on confirmation factors
-                confidence = 0.6  # Base confidence
+                confidence = self.base_confidence_score  # Base confidence
                 if volume_expansion:
-                    confidence += 0.2  # Strong volume confirmation
+                    confidence += (
+                        self.volume_confirmation_bonus
+                    )  # Strong volume confirmation
                 if range_expansion:
-                    confidence += 0.2  # Strong structure confirmation
+                    confidence += (
+                        self.structure_confirmation_bonus
+                    )  # Strong structure confirmation
                 confidence = min(confidence, 1.0)
 
                 self.logger.debug(
@@ -970,7 +1051,7 @@ class AggressiveScalpingStrategy:
         # STRICT MODE: Additional breakout validation
         if self.fabian_mode == "strict":
             if not self._strict_breakout_validation(
-                df_5m, direction, market_state, breakout
+                df_5m, direction, market_state, breakout, symbol
             ):
                 self.logger.debug(
                     f"[{symbol}] ❌ STRICT MODE: Breakout failed advanced validation."
@@ -1194,11 +1275,11 @@ class AggressiveScalpingStrategy:
         )  # Last 50 trades
 
         if len(recent_trades) < 10:
-            # Not enough trade data, fall back to allowing entry
+            # Not enough trade data, skip entry to maintain quality
             self.logger.debug(
-                f"[{symbol}] Not enough trade data for micro-analysis ({len(recent_trades)} trades), allowing entry"
+                f"[{symbol}] Not enough trade data for micro-analysis ({len(recent_trades)} trades), skipping entry"
             )
-            return True
+            return False
 
         # Analyze recent trades for micro-conditions
         latest_trades = recent_trades[-20:]  # Use last 20 trades for analysis
@@ -1315,7 +1396,7 @@ class AggressiveScalpingStrategy:
             f"[{symbol}] {direction.upper()} Basic trade activity at entry level - allowing entry as fallback"
         )
 
-        return True  # Allow entry as fallback (Fabian-loose)
+        return False  # Allow entry as fallback (Fabian-loose)
 
     def _strict_breakout_validation(
         self,
@@ -1323,6 +1404,7 @@ class AggressiveScalpingStrategy:
         direction: str,
         market_state: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
         breakout: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
+        symbol: str,
     ) -> bool:
         """
         Advanced breakout validation for strict Fabian mode.
@@ -1374,12 +1456,12 @@ class AggressiveScalpingStrategy:
             )
             return False
 
-        # 3. BREAKOUT TIMING - prefer breakouts during active session times
-        session_quality = self._evaluate_breakout_timing(df_5m)
+        # 3. BREAKOUT TIMING - evaluate using real market data
+        session_quality = self._evaluate_breakout_timing(df_5m, symbol)
         self.logger.debug(f"[STRICT] ⏰ Session timing quality: {session_quality:.2f}")
-        if session_quality < 0.5:  # Relaxed from 0.7 to 0.5 for testing
+        if session_quality < self.breakout_timing_threshold:
             self.logger.debug(
-                f"[STRICT] ❌ Poor breakout timing (quality: {session_quality:.2f})"
+                f"[STRICT] ❌ Poor breakout timing (quality: {session_quality:.2f} < {self.breakout_timing_threshold:.2f})"
             )
             return False
 
@@ -1409,7 +1491,7 @@ class AggressiveScalpingStrategy:
             self.logger.debug(
                 f"[STRICT] ⚠️ Breakout level not structurally significant: {structural_validity['reason']} (allowing anyway)"
             )
-            # return False  # Commented out to allow non-structural breakouts
+            return False  # Commented out to allow non-structural breakouts
 
         self.logger.debug(
             f"[STRICT] ✅ Advanced breakout validation passed "
@@ -1444,11 +1526,152 @@ class AggressiveScalpingStrategy:
             "strength": min(trend_strength, 1.0),  # Cap at 1.0
         }
 
-    def _evaluate_breakout_timing(self, df_5m: pd.DataFrame) -> float:
-        """Evaluate timing quality of the breakout (0-1 scale)."""
-        # Prefer breakouts during middle of sessions when liquidity is good
-        # For now, return high quality - can be enhanced with session analysis
-        return 0.8
+    def _evaluate_breakout_timing(
+        self, df_5m: pd.DataFrame, symbol: Optional[str] = None
+    ) -> float:
+        """Evaluate timing quality using real market data (0-1 scale)."""
+        from ..core.price_cache import get_price_cache
+
+        price_cache = get_price_cache()
+
+        # Get real-time market data
+        order_book = price_cache.get_order_book(symbol) if symbol else None
+        recent_trades = (
+            price_cache.get_recent_trades(symbol, limit=20) if symbol else []
+        )
+
+        timing_score = 0.5  # Base score
+        factors_used = 0
+
+        # 1. ORDER BOOK LIQUIDITY (40% weight)
+        if order_book and "bids" in order_book and "asks" in order_book:
+            bids = order_book["bids"]
+            asks = order_book["asks"]
+
+            if len(bids) > 0 and len(asks) > 0:
+                # Spread tightness (narrower spread = better liquidity)
+                best_bid = bids[0][0] if bids else 0
+                best_ask = asks[0][0] if asks else float("inf")
+                spread = (best_ask - best_bid) / best_bid if best_bid > 0 else 1.0
+                spread_score = max(
+                    0, 1.0 - (spread * 100)
+                )  # Tighter spread = higher score
+
+                # Order book depth (more levels = better liquidity)
+                depth_score = min(len(bids) + len(asks), 20) / 20.0  # Normalize to 0-1
+
+                # Bid/ask volume balance (prefer balanced markets)
+                bid_volume = sum(size for _, size in bids[:5])
+                ask_volume = sum(size for _, size in asks[:5])
+                total_volume = bid_volume + ask_volume
+                balance_score = (
+                    1.0 - abs(bid_volume - ask_volume) / total_volume
+                    if total_volume > 0
+                    else 0.5
+                )
+
+                orderbook_score = (
+                    spread_score * 0.5 + depth_score * 0.3 + balance_score * 0.2
+                )
+                timing_score += orderbook_score * 0.4
+                factors_used += 1
+
+                self.logger.debug(
+                    f"[TIMING] OrderBook: spread={spread:.4f}, depth={len(bids)}+{len(asks)}, "
+                    f"balance={balance_score:.2f} → score={orderbook_score:.2f}"
+                )
+
+        # 2. TRADE ACTIVITY (35% weight)
+        if recent_trades and len(recent_trades) >= 5:
+            # Trade frequency (more trades = more active market)
+            frequency_score = 0.5  # Default
+            trade_times = [
+                t.get("timestamp", 0) for t in recent_trades if "timestamp" in t
+            ]
+            if len(trade_times) >= 2:
+                time_span = max(trade_times) - min(trade_times)
+                avg_interval = (
+                    time_span / (len(trade_times) - 1) if len(trade_times) > 1 else 60
+                )
+                frequency_score = max(
+                    0, 1.0 - (avg_interval / 60.0)
+                )  # Prefer < 60s intervals
+
+            # Trade size consistency (prefer consistent participation)
+            size_score = 0.5  # Default
+            trade_sizes = [
+                t.get("quantity", 0) for t in recent_trades if "quantity" in t
+            ]
+            if trade_sizes:
+                avg_size = sum(trade_sizes) / len(trade_sizes)
+                trade_series = pd.Series(trade_sizes)
+                size_std = trade_series.std()
+                size_consistency = 1.0 - (size_std / avg_size) if avg_size > 0 else 0.5
+                size_score = min(size_consistency, 1.0)
+
+            # Buy/sell pressure balance
+            buy_trades = sum(1 for t in recent_trades if t.get("is_buy", True))
+            sell_trades = len(recent_trades) - buy_trades
+            pressure_balance = 1.0 - abs(buy_trades - sell_trades) / len(recent_trades)
+
+            trade_score = (
+                frequency_score * 0.4 + size_score * 0.3 + pressure_balance * 0.3
+            )
+            timing_score += trade_score * 0.35
+            factors_used += 1
+
+            self.logger.debug(
+                f"[TIMING] Trades: {len(recent_trades)} trades, frequency={frequency_score:.2f}, "
+                f"size_consistency={size_score:.2f}, balance={pressure_balance:.2f} → score={trade_score:.2f}"
+            )
+
+        # 3. PRICE ACTION STABILITY (25% weight)
+        if len(df_5m) >= 10:
+            recent = df_5m.tail(5)
+            # Price volatility (prefer moderate volatility)
+            returns = recent["close"].pct_change().dropna()
+            volatility = returns.std()
+            volatility_score = max(
+                0, 1.0 - (volatility * 5)
+            )  # Moderate volatility preferred
+
+            # Trend consistency (smoother trends are better for timing)
+            closes = recent["close"]
+            sma_3 = closes.rolling(3).mean()
+            # Get last values safely
+            close_list = closes.tolist()
+            sma_list = sma_3.tolist()
+            last_close = float(close_list[-1]) if close_list else 0.0
+            last_sma = float(sma_list[-1]) if sma_list else 0.0
+            trend_consistency = (
+                1.0 - abs(last_close - last_sma) / last_close
+                if last_close != 0
+                else 0.5
+            )
+            trend_score = min(trend_consistency, 1.0)
+
+            price_score = volatility_score * 0.6 + trend_score * 0.4
+            timing_score += price_score * 0.25
+            factors_used += 1
+
+            self.logger.debug(
+                f"[TIMING] Price: volatility={volatility_score:.2f}, trend={trend_score:.2f} → score={price_score:.2f}"
+            )
+
+        # Normalize based on factors used
+        if factors_used > 0:
+            timing_score = timing_score / (
+                factors_used * 0.25 + 0.5
+            )  # Adjust for missing factors
+            timing_score = max(0.1, min(0.95, timing_score))  # Reasonable bounds
+        else:
+            timing_score = 0.5  # Default when no data available
+
+        self.logger.debug(
+            f"[TIMING] Final score: {timing_score:.2f} (factors: {factors_used})"
+        )
+
+        return timing_score
 
     def _check_volatility_trend(self, df_5m: pd.DataFrame) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """Check if volatility is increasing leading up to breakout."""
@@ -1464,7 +1687,7 @@ class AggressiveScalpingStrategy:
         ratio = recent_avg / older_avg if older_avg > 0 else 1.0
 
         return {
-            "increasing": ratio > 1.1,  # 10% increase required
+            "increasing": ratio > self.volatility_increase_threshold,
             "ratio": ratio,
         }
 
@@ -1487,8 +1710,8 @@ class AggressiveScalpingStrategy:
             distance = abs(broken_level - level)
             min_distance = min(min_distance, distance)
 
-        # Must be within 0.2% of a structural level
-        level_tolerance = broken_level * 0.002
+        # Must be within configured tolerance of a structural level
+        level_tolerance = broken_level * self.structural_level_tolerance_pct
         is_structural = min_distance <= level_tolerance
 
         return {

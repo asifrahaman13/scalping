@@ -263,7 +263,7 @@ class TradingBot:
                     if timestamp and price_str:
                         price = float(price_str)
                         # Update cache with known symbol (no identification needed!)
-                        price_cache.update_price(symbol, price)
+                        await price_cache.update_price(symbol, price)
                         # Only log significant price changes to reduce noise
                         # Reduce logging frequency to prevent log spam
                         current_time = time.time()
@@ -340,8 +340,8 @@ class TradingBot:
 
                 order_book = {"asks": asks, "bids": bids}
 
-                # Cache and persist to CSV
-                price_cache.update_order_book(symbol, order_book)
+                # Cache and persist to Redis
+                await price_cache.update_order_book(symbol, order_book)
 
                 # self.logger.debug(
                 #     f"📊 Order book update for {symbol}: {len(bids)} bids, {len(asks)} asks"
@@ -394,7 +394,7 @@ class TradingBot:
                 }
 
                 # Cache the trade data
-                price_cache.update_trade(symbol, trade_data)
+                await price_cache.update_trade(symbol, trade_data)
 
                 # Commented out to reduce log noise - trade updates happen very frequently
                 # self.logger.debug(f"📈 Trade for {symbol}: {price} x {quantity}")
