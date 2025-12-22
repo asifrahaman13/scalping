@@ -291,6 +291,25 @@ class AggressiveScalpingStrategy:
         try:
             from ..core.price_cache import get_price_cache
 
+            # Liquidity thresholds for scalping (configurable for balancing quality vs quantity)
+            # Check config for permissive mode (default: strict)
+            liquidity_mode = self.config.get("trading", {}).get(
+                "liquidity_mode", "strict"
+            )
+
+            # If liquidity mode is permissive, return True.(we can trade anything even if the liquidity is not good)
+            if liquidity_mode == "permissive":
+                # Relaxed thresholds for more opportunities (but higher risk)
+                # max_spread_pct = 2.0  # Maximum 2.0% spread
+                # min_depth_usdt = 2000  # Minimum $2k depth
+                # min_trade_volume = 10  # Minimum 10 units traded
+                return True
+            else:
+                # Strict thresholds (default) - high quality but fewer signals
+                max_spread_pct = 1.0  # Maximum 1.0% spread
+                min_depth_usdt = 5000  # Minimum $5k depth
+                min_trade_volume = 25  # Minimum 25 units traded
+
             price_cache = get_price_cache()
 
             # Get real-time order book data
@@ -338,23 +357,6 @@ class AggressiveScalpingStrategy:
             recent_trade_volume = sum(
                 trade.get("quantity", 0) for trade in recent_trades
             )
-
-            # Liquidity thresholds for scalping (configurable for balancing quality vs quantity)
-            # Check config for permissive mode (default: strict)
-            liquidity_mode = self.config.get("trading", {}).get(
-                "liquidity_mode", "strict"
-            )
-
-            if liquidity_mode == "permissive":
-                # Relaxed thresholds for more opportunities (but higher risk)
-                max_spread_pct = 2.0  # Maximum 2.0% spread
-                min_depth_usdt = 2000  # Minimum $2k depth
-                min_trade_volume = 10  # Minimum 10 units traded
-            else:
-                # Strict thresholds (default) - high quality but fewer signals
-                max_spread_pct = 1.0  # Maximum 1.0% spread
-                min_depth_usdt = 5000  # Minimum $5k depth
-                min_trade_volume = 25  # Minimum 25 units traded
 
             # Get current price for USDT conversion
             current_price = price_cache.get_price(symbol) or best_bid
@@ -599,8 +601,8 @@ class AggressiveScalpingStrategy:
         stop_loss = None
         take_profit = None
 
-        # Calculate ATR for dynamic SL sizing
-        atr_1m = self._calculate_atr(df_5m, period=14)
+        # Calculate ATR for dynamic SL sizing (CPU-bound, move to thread)
+        atr_1m = await asyncio.to_thread(self._calculate_atr, df_5m, period=14)
         self.logger.debug(f"[{symbol}] ATR calculated: {atr_1m:.6f}")
 
         # Calculate pivot points for structural SL/TP levels
@@ -1132,8 +1134,10 @@ class AggressiveScalpingStrategy:
             self.logger.debug(f"[{symbol}] Outside trading session")
             return None
 
-        # Step 1: Analyze market state (Fabian filter)
-        market_state = self.analyze_market_state(df_5m, df_1m, df_profile)
+        # Step 1: Analyze market state (Fabian filter) - CPU-intensive, move to thread
+        market_state = await asyncio.to_thread(
+            self.analyze_market_state, df_5m, df_1m, df_profile
+        )
 
         if not market_state["is_imbalanced"]:
             # Use profile dataframe if available, otherwise use 5m data
@@ -1182,7 +1186,10 @@ class AggressiveScalpingStrategy:
                 f"[PROFILE_CHECK] {symbol} balance_ratio={balance_ratio:.1%}, balance_candles={balance_candles}, va=[{val_low:.6f}, {val_high:.6f}]"
             )
 
-        breakout = self.detect_breakout(df_5m, direction, profile)
+        # Step 2: Detect breakout from balance edge - CPU-intensive, move to thread
+        breakout = await asyncio.to_thread(
+            self.detect_breakout, df_5m, direction, profile
+        )
 
         if not breakout["has_breakout"]:
             self.logger.debug(
@@ -1190,11 +1197,17 @@ class AggressiveScalpingStrategy:
             )
             return None
 
-        # STRICT MODE: Additional breakout validation
+        # STRICT MODE: Additional breakout validation - CPU-intensive, move to thread
         if self.fabian_mode == "strict":
-            if not self._strict_breakout_validation(
-                df_5m, direction, market_state, breakout, symbol
-            ):
+            validation_passed = await asyncio.to_thread(
+                self._strict_breakout_validation,
+                df_5m,
+                direction,
+                market_state,
+                breakout,
+                symbol,
+            )
+            if not validation_passed:
                 self.logger.debug(
                     f"[{symbol}] ❌ STRICT MODE: Breakout failed advanced validation."
                 )
@@ -1220,8 +1233,11 @@ class AggressiveScalpingStrategy:
             self.logger.debug(
                 f"[{symbol}] 📊 Using REAL order book data for aggression detection"
             )
-            aggression = self.order_flow.detect_aggression_with_order_book(
-                order_book, session=session
+            # CPU-intensive order flow analysis, move to thread
+            aggression = await asyncio.to_thread(
+                self.order_flow.detect_aggression_with_order_book,
+                order_book,
+                session=session,
             )
         else:
             # No order book data available from any source

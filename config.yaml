@@ -673,8 +673,8 @@ exchange:
 
 websocket:
   enabled: true  # Enable real-time websocket price feeds
-  batch_size: 100  # Number of websocket connections to start per batch
-  max_concurrent_connections: 250  # Maximum concurrent websocket connections
+  batch_size: 400  # Number of websocket connections to start per batch
+  max_concurrent_connections: 400  # Maximum concurrent websocket connections
   connection_timeout: 30  # Timeout for websocket connections (seconds)
   ping_interval: 25  # Interval to ping websocket connections (seconds)
   cache_timeout: 30.0  # How long to cache websocket price data (seconds)

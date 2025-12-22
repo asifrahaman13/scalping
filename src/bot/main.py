@@ -6,7 +6,6 @@ import asyncio
 import os
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 import yaml
@@ -739,427 +738,6 @@ class TradingBot:
                     )
                     asyncio.create_task(self._reconnect_symbol_websocket(symbol))
 
-    async def _log_detailed_trade_info(
-        self, signal: Dict, account_balance: float
-    ) -> None:
-        """Log detailed trade information to an Excel file for analysis."""
-        import os
-
-        # Prepare filename components before try block to avoid unbound variable
-        trades_dir = "trades"
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{trades_dir}/trade_{signal['symbol']}_{timestamp}.xlsx"
-
-        try:
-            # Create trades directory if it doesn't exist
-            os.makedirs(trades_dir, exist_ok=True)
-
-            # Prepare data for Excel
-            trade_data = {
-                "Timestamp": [datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
-                "Symbol": [signal["symbol"]],
-                "Side": [signal["side"].upper()],
-                "Entry_Price": [signal["entry_price"]],
-                "Stop_Loss": [signal["stop_loss"]],
-                "Take_Profit": [signal["take_profit"]],
-                "Account_Balance_INR": [account_balance],
-                "Confidence_Score": [signal["confidence"]],
-                "Pattern_Confidence": [signal.get("pattern_confidence", "N/A")],
-                "Pattern_Type": [signal.get("pattern_type", "N/A")],
-                "Pattern_Reason": [signal.get("pattern_reason", "N/A")],
-                "Monitoring_Duration_Minutes": [
-                    signal.get("monitoring_duration_minutes", 0)
-                ],
-            }
-
-            # Market State Analysis
-            if "market_state" in signal:
-                market_state = signal["market_state"]
-                trade_data.update(
-                    {
-                        "Market_Direction": [market_state.get("direction", "N/A")],
-                        "Market_Confidence": [market_state.get("confidence", "N/A")],
-                    }
-                )
-
-                if "profile" in market_state:
-                    profile = market_state["profile"]
-                    trade_data.update(
-                        {
-                            "VA_Low": [profile.get("val_low", "N/A")],
-                            "VA_High": [profile.get("val_high", "N/A")],
-                            "POC": [profile.get("poc", "N/A")],
-                            "Out_of_Balance": [profile.get("is_out_of_balance", "N/A")],
-                        }
-                    )
-
-            # Location Analysis
-            if "location" in signal:
-                location = signal["location"]
-                trade_data.update(
-                    {
-                        "Location_Entry_Price": [location.get("entry_price", "N/A")],
-                        "Location_SL": [location.get("stop_loss", "N/A")],
-                        "Location_TP": [location.get("take_profit", "N/A")],
-                        "RR_Ratio": [location.get("rr_ratio", "N/A")],
-                        "ATR_Value": [location.get("atr_value", "N/A")],
-                        "Support_Level": [location.get("support_level", "N/A")],
-                        "Resistance_Level": [location.get("resistance_level", "N/A")],
-                    }
-                )
-
-            # Session Information
-            trade_data.update(
-                {
-                    "Trading_Session": [signal.get("session", "N/A")],
-                    "Valid_Session": [signal.get("is_valid_session", "N/A")],
-                }
-            )
-
-            # Candle Confirmation Analysis
-            if signal.get("pattern_reason"):
-                reason = signal["pattern_reason"]
-                consecutive_candles = 0
-                strong_candles = 0
-
-                # Parse the reason to extract numbers
-                import re
-
-                numbers = re.findall(r"\d+", reason)
-                if len(numbers) >= 1:
-                    consecutive_candles = int(numbers[0])
-                if len(numbers) >= 2:
-                    strong_candles = int(numbers[1])
-
-                trade_data.update(
-                    {
-                        "Consecutive_Candles": [consecutive_candles],
-                        "Strong_Candles": [strong_candles],
-                        "Confirmation_Type": [
-                            "Both"
-                            if ("consecutive" in reason and "strong" in reason)
-                            else "Consecutive"
-                            if "consecutive" in reason
-                            else "Strong"
-                            if "strong" in reason
-                            else "Unknown"
-                        ],
-                    }
-                )
-
-            # Risk Management Calculations
-            risk_amount = abs(signal["entry_price"] - signal["stop_loss"])
-            potential_profit = abs(signal["take_profit"] - signal["entry_price"])
-            rr_ratio = potential_profit / risk_amount if risk_amount > 0 else 0
-
-            trade_data.update(
-                {
-                    "Risk_Amount": [risk_amount],
-                    "Potential_Profit": [potential_profit],
-                    "Calculated_RR_Ratio": [rr_ratio],
-                }
-            )
-
-            # Strategy Settings
-            trade_data.update(
-                {
-                    "Strategy": [signal.get("strategy", "aggressive_scalping")],
-                    "Timeframe_Analysis": [signal.get("timeframe_analysis", "5m")],
-                    "Timeframe_Execution": [signal.get("timeframe_execution", "1m")],
-                    "Min_Confidence_Threshold": [
-                        self.config.get("strategy", {})
-                        .get("aggressive_scalping", {})
-                        .get("min_confidence", 0.8)
-                    ],
-                }
-            )
-
-            # Create DataFrame and save to Excel
-            df = pd.DataFrame(trade_data)
-
-            # Try to use ExcelWriter with openpyxl, fallback to basic Excel writing
-            try:
-                with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-                    df.to_excel(writer, sheet_name="Trade_Details", index=False)
-
-                    # Get worksheet for formatting
-                    worksheet = writer.sheets["Trade_Details"]
-
-                    # Auto-adjust column widths
-                    for column in worksheet.columns:
-                        max_length = 0
-                        column_letter = column[0].column_letter
-
-                        for cell in column:
-                            try:
-                                if len(str(cell.value)) > max_length:
-                                    max_length = len(str(cell.value))
-                            except Exception:
-                                pass
-
-                        adjusted_width = min(max_length + 2, 50)  # Max width of 50
-                        worksheet.column_dimensions[
-                            column_letter
-                        ].width = adjusted_width
-
-                    # Add some basic formatting (if openpyxl available)
-                    try:
-                        from openpyxl.styles import Font, PatternFill
-
-                        header_font = Font(bold=True, color="FFFFFF")
-                        header_fill = PatternFill(
-                            start_color="366092", end_color="366092", fill_type="solid"
-                        )
-
-                        for cell in worksheet[1]:
-                            cell.font = header_font
-                            cell.fill = header_fill
-                    except ImportError:
-                        # openpyxl not available, skip formatting
-                        pass
-
-            except ImportError:
-                # openpyxl not available, use basic pandas to_excel
-                df.to_excel(filename, sheet_name="Trade_Details", index=False)
-                self.logger.warning(
-                    "📊 Excel saved without formatting (openpyxl not available)"
-                )
-
-            self.logger.info(f"📊 Detailed trade log saved to Excel: {filename}")
-
-        except Exception as e:
-            self.logger.error(f"❌ Error logging detailed trade info to Excel: {e}")
-            # Fallback to simple text logging if Excel fails
-            try:
-                txt_filename = filename.replace(".xlsx", ".txt")
-                with open(txt_filename, "w", encoding="utf-8") as f:
-                    f.write(
-                        f"TRADE LOG - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-                    )
-                    f.write(f"Symbol: {signal['symbol']}\n")
-                    f.write(f"Side: {signal['side'].upper()}\n")
-                    f.write(f"Entry: {signal['entry_price']:.6f}\n")
-                    f.write(f"Error creating Excel: {e}\n")
-                self.logger.info(f"📝 Fallback text log saved to: {txt_filename}")
-            except Exception:
-                pass
-
-    async def _log_confirmed_signal_info(
-        self, signal: Dict, monitoring_data: Dict, account_balance: float
-    ) -> None:
-        """Log confirmed signal information to an Excel file for analysis."""
-        import os
-
-        # Use single cumulative file for all signals
-        signals_dir = "signals"
-        filename = f"{signals_dir}/all_signals.xlsx"
-
-        try:
-            # Create signals directory if it doesn't exist
-            os.makedirs(signals_dir, exist_ok=True)
-
-            # Check if file exists and read existing data
-            existing_df = None
-            if os.path.exists(filename):
-                try:
-                    existing_df = pd.read_excel(filename, sheet_name="Signal_Details")
-                    self.logger.debug(
-                        f"📊 Found existing signals file with {len(existing_df)} entries"
-                    )
-                except Exception as e:
-                    self.logger.warning(f"Could not read existing signals file: {e}")
-                    existing_df = None
-
-            # Get current live price from websocket cache (more accurate than historical candle)
-            current_price = None
-            try:
-                price_cache = get_price_cache()
-                current_price = price_cache.get_price(signal["symbol"])
-            except Exception as e:
-                self.logger.warning(
-                    f"Could not get current price for {signal['symbol']}: {e}"
-                )
-
-            # Use live price if available, otherwise fall back to signal's entry price
-            actual_entry_price = (
-                current_price if current_price is not None else signal["entry_price"]
-            )
-
-            if current_price is not None:
-                price_diff = abs(current_price - signal["entry_price"])
-                if price_diff > 0.001:  # Significant difference
-                    self.logger.warning(
-                        f"📊 CORRECTED entry price for {signal['symbol']}: "
-                        f"{signal['entry_price']:.4f} (historical candle) → {current_price:.4f} (live websocket) "
-                        f"| Difference: {price_diff:.4f}"
-                    )
-                else:
-                    self.logger.debug(
-                        f"📊 Entry price validated for {signal['symbol']}: {current_price:.4f} (live matches historical)"
-                    )
-
-            # Prepare comprehensive signal data
-            signal_data = {
-                "Timestamp": [datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
-                "Symbol": [signal["symbol"]],
-                "Side": [signal["side"].upper()],
-                "Entry_Price_Historical": [
-                    signal["entry_price"]
-                ],  # Keep original for comparison
-                "Entry_Price_Live": [actual_entry_price],  # Use live price
-                "Entry_Price": [actual_entry_price],  # Primary entry price
-                "Stop_Loss": [signal["stop_loss"]],
-                "Take_Profit": [signal["take_profit"]],
-                "Account_Balance_INR": [account_balance],
-                "Confidence_Score": [signal["confidence"]],
-                "Strategy": [signal.get("strategy", "aggressive_scalping")],
-                "Signal_Type": [signal.get("signal_type", "reversal")],
-                "Pattern_Type": [signal.get("pattern_type", "N/A")],
-                "Pattern_Reason": [signal.get("pattern_reason", "N/A")],
-                "Monitoring_Duration_Minutes": [
-                    monitoring_data.get("monitoring_duration_minutes", 0)
-                ],
-                "Start_Monitoring_Time": [monitoring_data.get("start_time", "N/A")],
-                "Confirmation_Time": [datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
-            }
-
-            # Volume Profile Data
-            if "market_state" in signal and "profile" in signal["market_state"]:
-                profile = signal["market_state"]["profile"]
-                signal_data.update(
-                    {
-                        "VA_Low": [profile.get("value_area_low", "N/A")],
-                        "VA_High": [profile.get("value_area_high", "N/A")],
-                        "POC": [profile.get("poc", "N/A")],
-                        "LVNs_Count": [len(profile.get("lvns", []))],
-                    }
-                )
-
-            # VWAP and Technical Indicators
-            if "market_state" in signal:
-                market_state = signal["market_state"]
-                signal_data.update(
-                    {
-                        "VWAP_Value": [market_state.get("vwap", "N/A")],
-                        "Current_Price": [market_state.get("current_price", "N/A")],
-                        "Market_Direction": [market_state.get("direction", "N/A")],
-                        "Market_Confidence": [market_state.get("confidence", "N/A")],
-                    }
-                )
-
-            # Risk Parameters
-            risk_config = self.config.get("risk_management", {})
-            signal_data.update(
-                {
-                    "SL_Required_Percent": [
-                        risk_config.get("sl_required_percent", 0.01)
-                    ],
-                    "TP_Required_Percent": [
-                        risk_config.get("tp_required_percent", 0.006)
-                    ],
-                    "SL_Max_Percent": [risk_config.get("sl_max_percent", 0.025)],
-                    "TP_Max_Percent": [risk_config.get("tp_max_percent", 0.05)],
-                    "Risk_Reward_Ratio": [risk_config.get("risk_reward_ratio", 0.5)],
-                }
-            )
-
-            # Calculate actual percentages using live entry price
-            entry_price = actual_entry_price  # Use the live price for calculations
-            stop_loss = signal["stop_loss"]
-            take_profit = signal["take_profit"]
-
-            if signal["side"].lower() == "long":
-                sl_pct = abs((entry_price - stop_loss) / entry_price) * 100
-                tp_pct = abs((take_profit - entry_price) / entry_price) * 100
-            else:  # short
-                sl_pct = abs((stop_loss - entry_price) / entry_price) * 100
-                tp_pct = abs((entry_price - take_profit) / entry_price) * 100
-
-            signal_data.update(
-                {
-                    "Actual_SL_Percent": [sl_pct],
-                    "Actual_TP_Percent": [tp_pct],
-                    "Risk_Reward_Ratio_Calculated": [
-                        tp_pct / sl_pct if sl_pct > 0 else 0
-                    ],
-                }
-            )
-
-            # Create DataFrame for new signal
-            new_df = pd.DataFrame(signal_data)
-
-            # Combine with existing data if file exists
-            if existing_df is not None and not existing_df.empty:
-                df = pd.concat([existing_df, new_df], ignore_index=True)
-                self.logger.debug(
-                    f"📊 Appended new signal to existing file (total: {len(df)} signals)"
-                )
-            else:
-                df = new_df
-                self.logger.debug("📊 Created new signals file with first signal")
-
-            try:
-                # Try with openpyxl for formatting
-                with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-                    df.to_excel(writer, sheet_name="Signal_Details", index=False)
-
-                    # Auto-adjust column widths
-                    worksheet = writer.sheets["Signal_Details"]
-                    for column in worksheet.columns:
-                        max_length = 0
-                        column_letter = column[0].column_letter
-                        for cell in column:
-                            try:
-                                if len(str(cell.value)) > max_length:
-                                    max_length = len(str(cell.value))
-                            except Exception:
-                                pass
-                        adjusted_width = min(max_length + 2, 50)  # Cap at 50 chars
-                        worksheet.column_dimensions[
-                            column_letter
-                        ].width = adjusted_width
-
-                action = "appended to" if existing_df is not None else "saved to"
-                self.logger.info(
-                    f"📊 Confirmed signal log {action} Excel: {filename} (total: {len(df)} signals)"
-                )
-
-            except ImportError:
-                # openpyxl not available, use basic pandas to_excel
-                df.to_excel(filename, sheet_name="Signal_Details", index=False)
-                action = "appended to" if existing_df is not None else "saved to"
-                self.logger.warning(
-                    f"📊 Signal Excel {action} without formatting (openpyxl not available): {filename}"
-                )
-
-        except Exception as e:
-            self.logger.error(f"❌ Error logging confirmed signal info to Excel: {e}")
-            # Fallback to simple text logging if Excel fails
-            try:
-                txt_filename = filename.replace(".xlsx", ".txt")
-                with open(txt_filename, "w", encoding="utf-8") as f:
-                    f.write(
-                        f"SIGNAL LOG - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-                    )
-                    f.write(f"Symbol: {signal['symbol']}\n")
-                    f.write(f"Side: {signal['side'].upper()}\n")
-                    f.write(f"Entry Price: {signal['entry_price']:.4f}\n")
-                    f.write(f"Stop Loss: {signal['stop_loss']:.4f}\n")
-                    f.write(f"Take Profit: {signal['take_profit']:.4f}\n")
-                    f.write(f"Confidence: {signal['confidence']:.2f}\n")
-                    f.write(f"Strategy: {signal.get('strategy', 'N/A')}\n")
-                    f.write(f"Pattern Type: {signal.get('pattern_type', 'N/A')}\n")
-                    f.write(f"Pattern Reason: {signal.get('pattern_reason', 'N/A')}\n")
-                    f.write(
-                        f"Monitoring Duration: {monitoring_data.get('monitoring_duration_minutes', 0)} minutes\n"
-                    )
-                    f.write(f"Error creating Excel: {e}\n")
-                self.logger.info(
-                    f"📝 Fallback signal text log saved to: {txt_filename}"
-                )
-            except Exception:
-                pass
-
     def _load_config(self) -> dict:
         """Load configuration from YAML file."""
         config_path = Path(self.config_path)
@@ -1225,6 +803,19 @@ class TradingBot:
 
         return symbols if symbols else ["BTCUSDT"]  # Default to BTC
 
+    def _merge_candle_dataframes(
+        self, cached_df: pd.DataFrame, new_df: pd.DataFrame, limit: int
+    ) -> pd.DataFrame:
+        """Merge candle dataframes with sliding window (CPU-bound operation)."""
+        # Merge with cached data: remove oldest candles, add newest
+        combined_df = pd.concat([cached_df, new_df], ignore_index=True)
+
+        # Maintain sliding window: keep only the most recent 'limit' candles
+        if len(combined_df) > limit:
+            combined_df = combined_df.tail(limit).reset_index(drop=True)
+
+        return combined_df
+
     async def _get_klines(
         self, symbol: str, interval: str, limit: Optional[int] = None
     ) -> Optional[pd.DataFrame]:
@@ -1253,12 +844,14 @@ class TradingBot:
                     )
 
                     if new_df is not None and not new_df.empty:
-                        # Merge with cached data: remove oldest candles, add newest
-                        combined_df = pd.concat([cached_df, new_df], ignore_index=True)
-
-                        # Maintain sliding window: keep only the most recent 'limit' candles
-                        if len(combined_df) > limit:  # pyright: ignore[reportOperatorIssue]
-                            combined_df = combined_df.tail(limit).reset_index(drop=True)  # pyright: ignore[reportArgumentType]
+                        # Merge with cached data: remove oldest candles, add newest (CPU-bound, move to thread)
+                        # limit is guaranteed to be int here since it's set above if None
+                        assert limit is not None, (
+                            "limit should not be None at this point"
+                        )
+                        combined_df = await asyncio.to_thread(
+                            self._merge_candle_dataframes, cached_df, new_df, limit
+                        )
 
                         # Update cache
                         self.candle_cache[cache_key] = combined_df
@@ -1617,8 +1210,8 @@ class TradingBot:
                 self.logger.debug(f"[{symbol}] Not enough historical data")
                 return None
 
-            # Calculate VWAP for 1-minute data
-            df_1m = self._add_vwap(df_1m)
+            # Calculate VWAP for 1-minute data (CPU-bound, move to thread)
+            df_1m = await asyncio.to_thread(self._add_vwap, df_1m)
 
             # Get profile timeframe from strategy config
             profile_timeframe = self.strategy.profile_timeframe
