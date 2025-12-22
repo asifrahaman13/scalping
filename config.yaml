@@ -34,8 +34,8 @@ risk_management:
   # =========================
   # RISK MANAGER (GUARDRAILS AND MORE VALID FOR FAST SCLAPING)
   # =========================
-  stop_loss_percent: 0.004     # 0.4% HARD ceiling (safety only)
-  take_profit_percent: 0.004   # 0.4% reference, not forced
+  stop_loss_percent: 0.005     # 0.4% HARD ceiling (safety only)
+  take_profit_percent: 0.005   # 0.4% reference, not forced
   risk_reward_ratio: 0.15      # Fabian accepts low RR if winrate is high
 
   # =========================
@@ -45,7 +45,7 @@ risk_management:
   sl_max_percent: 0.006        # 0.6% absolute max
   tp_min_percent: 0.002        # 0.2% first push
   tp_max_percent: 0.01         # 1% only for runners
-  rr_min_ratio: 0.3            # warning only
+  rr_min_ratio: 0.25            # warning only
   rr_max_ratio: 1.0            # guideline, not enforced
 
 

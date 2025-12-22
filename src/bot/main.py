@@ -162,6 +162,9 @@ class TradingBot:
             self.websocket_secret_bytes, json_body.encode(), hashlib.sha256
         ).hexdigest()
 
+        # Check and install SSL certificates on macOS if needed
+        self._ensure_ssl_certificates()
+
         # Initialize price cache with configured timeout
         from bot.core.price_cache import get_price_cache
 
@@ -184,6 +187,114 @@ class TradingBot:
 
         # Store initial balance (will be fetched in run())
         self.initial_balance = None
+
+    def _ensure_ssl_certificates(self):
+        """
+        Ensure SSL certificates are available on macOS systems.
+
+        macOS Python installations often lack SSL certificates by default,
+        which causes WebSocket connection failures. This method:
+        1. Checks if SSL certificates are available
+        2. Installs them automatically if missing
+        3. Provides fallbacks and user guidance if installation fails
+
+        This prevents "certificate verify failed" errors when connecting to
+        WebSocket endpoints like CoinDCX.
+        """
+        import platform
+        import subprocess
+        import ssl
+
+        # Only run on macOS
+        if platform.system() != "Darwin":
+            return
+
+        # Check if SSL certificates are available
+        try:
+            ssl_paths = ssl.get_default_verify_paths()
+            certificates_available = bool(ssl_paths.cafile or ssl_paths.capath)
+
+            if certificates_available:
+                self.logger.debug("✅ SSL certificates are available")
+                return
+
+            self.logger.warning("⚠️  SSL certificates not found on macOS. Attempting to install...")
+
+            # Try to install certificates using macOS Python installer
+            cert_installer_path = "/Applications/Python 3.12/Install Certificates.command"
+
+            try:
+                result = subprocess.run(
+                    [cert_installer_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=60
+                )
+
+                if result.returncode == 0:
+                    self.logger.info("✅ SSL certificates installed successfully")
+                    # Verify installation
+                    ssl_paths = ssl.get_default_verify_paths()
+                    if bool(ssl_paths.cafile or ssl_paths.capath):
+                        self.logger.info("✅ SSL certificate verification: PASSED")
+                    else:
+                        self.logger.warning("⚠️  SSL certificates may not be properly configured")
+                else:
+                    self.logger.error(f"❌ SSL certificate installation failed: {result.stderr}")
+
+            except FileNotFoundError:
+                self.logger.error("❌ SSL certificate installer not found at expected location")
+                self.logger.error("   Please run: /Applications/Python\\ 3.12/Install\\ Certificates.command")
+                self.logger.error("   Or install certificates manually for WebSocket connections")
+
+            except subprocess.TimeoutExpired:
+                self.logger.error("❌ SSL certificate installation timed out")
+
+            except Exception as e:
+                self.logger.error(f"❌ Error during SSL certificate installation: {e}")
+
+                # Try alternative installation method
+                try:
+                    self.logger.info("🔄 Trying alternative certificate installation...")
+                    # Use pip to ensure certifi is installed and up to date
+                    result = subprocess.run(
+                        [sys.executable, "-m", "pip", "install", "--upgrade", "certifi"],
+                        capture_output=True,
+                        text=True,
+                        timeout=30
+                    )
+
+                    if result.returncode == 0:
+                        self.logger.info("✅ certifi package updated")
+                        # Try to set environment variable for SSL certificates
+                        import certifi
+                        os.environ['SSL_CERT_FILE'] = certifi.where()
+                        os.environ['REQUESTS_CA_BUNDLE'] = certifi.where()
+                        self.logger.info("✅ SSL environment variables set")
+                    else:
+                        self.logger.warning(f"⚠️  certifi update failed: {result.stderr}")
+
+                except Exception as e2:
+                    self.logger.error(f"❌ Alternative certificate installation also failed: {e2}")
+
+        except Exception as e:
+            self.logger.error(f"❌ Error checking SSL certificates: {e}")
+
+        # Final check and warning
+        try:
+            ssl_paths = ssl.get_default_verify_paths()
+            final_check = bool(ssl_paths.cafile or ssl_paths.capath)
+
+            if not final_check:
+                self.logger.warning("⚠️  SSL certificates may still not be available")
+                self.logger.warning("   This could cause WebSocket connection failures")
+                self.logger.warning("   Consider running the certificate installer manually:")
+                self.logger.warning("   /Applications/Python\\ 3.12/Install\\ Certificates.command")
+            else:
+                self.logger.debug("✅ SSL certificate verification ready")
+
+        except Exception as e:
+            self.logger.error(f"❌ Final SSL check failed: {e}")
 
     async def _create_symbol_websocket(self, symbol: str):
         """Create a separate websocket client for a specific symbol"""
