@@ -5,11 +5,38 @@ MongoDB storage for Fabian signals using Motor (async MongoDB driver).
 import logging
 from typing import Dict, Any, Optional
 from datetime import datetime, timezone
+import numpy as np
 from motor.motor_asyncio import (
     AsyncIOMotorClient,
     AsyncIOMotorDatabase,
     AsyncIOMotorCollection,
 )
+
+
+def _convert_numpy_types(obj: Any) -> Any:
+    """
+    Recursively convert numpy types to native Python types for MongoDB storage.
+
+    Args:
+        obj: Object that may contain numpy types
+
+    Returns:
+        Object with numpy types converted to Python types
+    """
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    elif isinstance(obj, np.bool_):
+        return bool(obj)
+    elif isinstance(obj, np.integer):
+        return int(obj)
+    elif isinstance(obj, np.floating):
+        return float(obj)
+    elif isinstance(obj, dict):
+        return {key: _convert_numpy_types(value) for key, value in obj.items()}
+    elif isinstance(obj, (list, tuple)):
+        return [_convert_numpy_types(item) for item in obj]
+    else:
+        return obj
 
 
 class MongoDBStorage:
@@ -77,25 +104,30 @@ class MongoDBStorage:
             return False
 
         try:
+            # Convert numpy types to Python types for MongoDB compatibility
+            cleaned_signal_data = _convert_numpy_types(signal_data)
+
             # Prepare document for storage
             document = {
-                "symbol": signal_data.get("symbol"),
-                "timestamp": signal_data.get("timestamp", datetime.now(timezone.utc)),
-                "signal_type": signal_data.get("signal_type", "fabian_market"),
-                "direction": signal_data.get("direction"),
-                "entry_price": signal_data.get("entry_price"),
-                "stop_loss": signal_data.get("stop_loss"),
-                "take_profit": signal_data.get("take_profit"),
-                "confidence": signal_data.get("confidence", 0.0),
-                "reason": signal_data.get("reason", ""),
+                "symbol": cleaned_signal_data.get("symbol"),
+                "timestamp": cleaned_signal_data.get(
+                    "timestamp", datetime.now(timezone.utc)
+                ),
+                "signal_type": cleaned_signal_data.get("signal_type", "fabian_market"),
+                "direction": cleaned_signal_data.get("direction"),
+                "entry_price": cleaned_signal_data.get("entry_price"),
+                "stop_loss": cleaned_signal_data.get("stop_loss"),
+                "take_profit": cleaned_signal_data.get("take_profit"),
+                "confidence": cleaned_signal_data.get("confidence", 0.0),
+                "reason": cleaned_signal_data.get("reason", ""),
                 # Market state data
-                "market_state": signal_data.get("market_state", {}),
+                "market_state": cleaned_signal_data.get("market_state", {}),
                 # Location data
-                "location": signal_data.get("location", {}),
+                "location": cleaned_signal_data.get("location", {}),
                 # Session info
-                "session": signal_data.get("session"),
-                # Raw signal data
-                "raw_data": signal_data,
+                "session": cleaned_signal_data.get("session"),
+                # Raw signal data (also cleaned)
+                "raw_data": cleaned_signal_data,
                 # Metadata
                 "stored_at": datetime.now(timezone.utc),
                 "version": "1.0",

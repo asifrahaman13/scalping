@@ -1356,10 +1356,17 @@ class AggressiveScalpingStrategy:
                 )
                 return None
 
-        self.logger.info(
-            f"[{symbol}] 🚀 BREAKOUT DETECTED: {direction.upper()} breakout @ {breakout['breakout_price']:.4f} "
-            f"(mode: {self.fabian_mode})"
-        )
+        breakout_price = breakout.get("breakout_price")
+        if breakout_price is not None:
+            self.logger.info(
+                f"[{symbol}] 🚀 BREAKOUT DETECTED: {direction.upper()} breakout @ {breakout_price:.4f} "
+                f"(mode: {self.fabian_mode})"
+            )
+        else:
+            self.logger.info(
+                f"[{symbol}] 🚀 BREAKOUT DETECTED: {direction.upper()} breakout (price unavailable) "
+                f"(mode: {self.fabian_mode})"
+            )
 
         # Step 3: Confirm with order-flow aggression (Fabian requirement)
         session = self._get_current_session(timestamp)
@@ -1809,8 +1816,15 @@ class AggressiveScalpingStrategy:
 
         # 5. STRUCTURAL INTEGRITY - ensure breakout level is a valid structural point
         # RELAXED: Make structural validation optional for now
+        broken_level = breakout.get("broken_level")
+        if broken_level is None:
+            self.logger.debug(
+                "[STRICT] ❌ No breakout level detected, skipping structural validation"
+            )
+            return False
+
         structural_validity = self._validate_breakout_structure(
-            breakout["broken_level"], profile, direction
+            broken_level, profile, direction
         )
         self.logger.debug(
             f"[STRICT] 🏗️ Structural validity: valid={structural_validity['valid']}, reason={structural_validity.get('reason', 'N/A')}"
