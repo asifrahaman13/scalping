@@ -3,14 +3,15 @@ import asyncio
 import httpx
 import yaml
 from typing import List, Dict, Any, Union
+import aiofiles
 
 
 async def fetch_symbol_data(client: httpx.AsyncClient, symbol: str) -> Dict[str, Any]:
     """Fetch market data for a single symbol asynchronously."""
 
     # Format the symbol for the API. The _USDT suffix is not needed for the API
-    symbol = symbol.replace("USDT", "")
-    url = f"https://api.coindcx.com/exchange/v1/derivatives/futures/data/instrument?pair=B-{symbol}_USDT&margin_currency_short_name=USDT"
+    base_symbol = symbol.replace("USDT", "")
+    url = f"https://api.coindcx.com/exchange/v1/derivatives/futures/data/instrument?pair=B-{base_symbol}_USDT&margin_currency_short_name=USDT"
 
     try:
         response = await client.get(url)
@@ -46,8 +47,8 @@ async def fetch_all_symbols(
 async def main():
     """Main function to fetch all market data."""
     # Get all the symbols from the config.yaml file
-    with open("config.yaml", "r") as f:
-        config = yaml.safe_load(f)
+    async with aiofiles.open("config.yaml", "r") as f:
+        config = yaml.safe_load(await f.read())
         symbols = config["market"]["symbols"]
 
     print(f"🚀 Starting to fetch market data for {len(symbols)} symbols...")
@@ -68,10 +69,6 @@ async def main():
         data = item["data"]
 
         if data is not None:
-            # Save individual symbol file
-            with open(f"markets_details_{symbol}.json", "w") as f:
-                json.dump(data, f, indent=2)
-
             # Add to combined result
             data["symbol"] = symbol
             result.append(data)
@@ -82,8 +79,8 @@ async def main():
             )
 
     # Save combined result
-    with open("markets_details.json", "w") as f:
-        json.dump(result, f, indent=2)
+    async with aiofiles.open("src/bot/static/markets_details.json", "w") as f:
+        await f.write(json.dumps(result, indent=2))
 
     print(
         f"✅ Completed! Successfully fetched {successful_fetches}/{len(symbols)} symbols"

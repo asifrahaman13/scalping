@@ -2382,7 +2382,7 @@ class AggressiveScalpingStrategy:
                     # Convert string values back to float
                     pivot_data = {k: float(v) for k, v in cached_data.items()}
                     self.logger.debug(
-                        f"[PIVOT] Using cached pivot points for {symbol}: {pivot_data}"
+                        f"[PIVOT] Using cached pivot points for {symbol}: H={pivot_data.get('high', 'N/A')}, L={pivot_data.get('low', 'N/A')}, C={pivot_data.get('close', 'N/A')}"
                     )
                     return pivot_data
                 except (ValueError, TypeError) as e:
@@ -2395,6 +2395,12 @@ class AggressiveScalpingStrategy:
             # Not in cache or invalid, calculate fresh
             self.logger.debug(f"[PIVOT] Calculating fresh pivot points for {symbol}")
             pivot_data = await self._calculate_pivot_points_fresh(symbol)
+
+            # Additional debug: Show what we calculated
+            if pivot_data:
+                self.logger.debug(
+                    f"[PIVOT] Fresh calculation for {symbol}: H={pivot_data.get('high', 'N/A')}, L={pivot_data.get('low', 'N/A')}, C={pivot_data.get('close', 'N/A')}"
+                )
 
             if pivot_data:
                 # Cache in Redis with 8-hour TTL
@@ -2443,15 +2449,33 @@ class AggressiveScalpingStrategy:
                 self.logger.debug(f"No daily data available for {symbol} pivot points")
                 return {}
 
+            # DEBUG: Log the actual data received
+            self.logger.debug(
+                f"[PIVOT] Raw daily data for {symbol}: {len(yesterday_data)} candles"
+            )
+            for i, row in yesterday_data.iterrows():
+                timestamp = row.get("timestamp", row.get("T", "N/A"))
+                self.logger.debug(
+                    f"[PIVOT] Candle {i}: T={timestamp}, O={row.get('open', 'N/A')}, H={row.get('high', 'N/A')}, L={row.get('low', 'N/A')}, C={row.get('close', 'N/A')}"
+                )
+
             # Use the most recent complete day (second to last if we have 2 days)
             if len(yesterday_data) >= 2:
                 yesterday = yesterday_data.iloc[-2]  # Second to last (complete day)
+                self.logger.debug(
+                    f"[PIVOT] Using 2nd-to-last candle (complete day) for {symbol}"
+                )
             else:
                 yesterday = yesterday_data.iloc[-1]  # Last available
+                self.logger.debug(f"[PIVOT] Using last available candle for {symbol}")
 
             high = float(yesterday["high"])
             low = float(yesterday["low"])
             close = float(yesterday["close"])
+
+            self.logger.debug(
+                f"[PIVOT] Final OHLC for {symbol}: H={high}, L={low}, C={close}"
+            )
 
             # Calculate pivot points
             pivot = (high + low + close) / 3

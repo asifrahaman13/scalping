@@ -1377,71 +1377,71 @@ class TradingBot:
                 f"🔥 EXECUTING LIMIT SIGNAL: {symbol} {side.upper()} @ {entry_price:.4f} SL={stop_loss:.4f} TP={take_profit:.4f}"
             )
 
-        # Validate signal against current market price to prevent stale signals
-        try:
-            ticker = await self.api.get_ticker(symbol)
-            if ticker and "last_price" in ticker:
-                current_price = float(ticker["last_price"])
-                self.logger.debug(
-                    f"📈 Current market price for {symbol}: {current_price:.4f}"
-                )
+            # Validate signal against current market price to prevent stale signals
+            try:
+                ticker = await self.api.get_ticker(symbol)
+                if ticker and "last_price" in ticker:
+                    current_price = float(ticker["last_price"])
+                    self.logger.debug(
+                        f"📈 Current market price for {symbol}: {current_price:.4f}"
+                    )
 
-                # For SHORT signals: entry price should be below current price, stop loss should be above current price
-                # For LONG signals: entry price should be above current price, stop loss should be below current price
-                if side.lower() == "short":
-                    if entry_price >= current_price * 0.999:  # Allow 0.1% tolerance
-                        self.logger.warning(
-                            f"❌ Signal invalid: SHORT entry price {entry_price:.4f} not below current price {current_price:.4f}"
-                        )
-                        return
-                    if stop_loss <= current_price * 1.001:  # Allow 0.1% tolerance
-                        self.logger.warning(
-                            f"❌ Signal invalid: SHORT stop loss {stop_loss:.4f} not above current price {current_price:.4f}"
-                        )
-                        return
-                elif side.lower() == "long":
-                    if entry_price <= current_price * 1.001:  # Allow 0.1% tolerance
-                        self.logger.warning(
-                            f"❌ Signal invalid: LONG entry price {entry_price:.4f} not above current price {current_price:.4f}"
-                        )
-                        return
-                    if stop_loss >= current_price * 0.999:  # Allow 0.1% tolerance
-                        self.logger.warning(
-                            f"❌ Signal invalid: LONG stop loss {stop_loss:.4f} not below current price {current_price:.4f}"
-                        )
-                        return
+                    # For SHORT signals: entry price should be below current price, stop loss should be above current price
+                    # For LONG signals: entry price should be above current price, stop loss should be below current price
+                    if side.lower() == "short":
+                        if entry_price >= current_price * 0.999:  # Allow 0.1% tolerance
+                            self.logger.warning(
+                                f"❌ Signal invalid: SHORT entry price {entry_price:.4f} not below current price {current_price:.4f}"
+                            )
+                            return
+                        if stop_loss <= current_price * 1.001:  # Allow 0.1% tolerance
+                            self.logger.warning(
+                                f"❌ Signal invalid: SHORT stop loss {stop_loss:.4f} not above current price {current_price:.4f}"
+                            )
+                            return
+                    elif side.lower() == "long":
+                        if entry_price <= current_price * 1.001:  # Allow 0.1% tolerance
+                            self.logger.warning(
+                                f"❌ Signal invalid: LONG entry price {entry_price:.4f} not above current price {current_price:.4f}"
+                            )
+                            return
+                        if stop_loss >= current_price * 0.999:  # Allow 0.1% tolerance
+                            self.logger.warning(
+                                f"❌ Signal invalid: LONG stop loss {stop_loss:.4f} not below current price {current_price:.4f}"
+                            )
+                            return
 
+                    self.logger.info(
+                        f"✅ Signal validated - {side.upper()} @ {entry_price:.4f} vs market {current_price:.4f}"
+                    )
+                else:
+                    self.logger.warning(
+                        f"❌ Could not fetch current price for {symbol}, skipping signal validation"
+                    )
+                    return
+            except Exception as e:
+                self.logger.error(f"❌ Error validating signal for {symbol}: {e}")
+                return
+
+            # Get account balance
+            balance = await self._get_account_balance()
+
+            # Execute trade
+            result = await self.order_manager.execute_trade(
+                symbol=symbol,
+                side=side,
+                entry_price=entry_price,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                account_balance=balance,
+            )
+
+            if result:
                 self.logger.info(
-                    f"✅ Signal validated - {side.upper()} @ {entry_price:.4f} vs market {current_price:.4f}"
+                    f"🚀🚀🚀 ✅ Trade executed: {symbol} {side.upper()} @ {entry_price:.4f}"
                 )
             else:
-                self.logger.warning(
-                    f"❌ Could not fetch current price for {symbol}, skipping signal validation"
-                )
-                return
-        except Exception as e:
-            self.logger.error(f"❌ Error validating signal for {symbol}: {e}")
-            return
-
-        # Get account balance
-        balance = await self._get_account_balance()
-
-        # Execute trade
-        result = await self.order_manager.execute_trade(
-            symbol=symbol,
-            side=side,
-            entry_price=entry_price,
-            stop_loss=stop_loss,
-            take_profit=take_profit,
-            account_balance=balance,
-        )
-
-        if result:
-            self.logger.info(
-                f"🚀🚀🚀 ✅ Trade executed: {symbol} {side.upper()} @ {entry_price:.4f}"
-            )
-        else:
-            self.logger.warning(f"❌ Trade execution failed for {symbol}")
+                self.logger.warning(f"❌ Trade execution failed for {symbol}")
 
     async def _check_positions(self) -> None:
         """Check and manage open positions."""
