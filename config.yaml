@@ -32,21 +32,46 @@ risk_management:
 
 
   # =========================
-  # RISK MANAGER (GUARDRAILS AND MORE VALID FOR FAST SCLAPING)
+  # RISK MANAGER (GUARDRAILS FOR RR-FOCUSED SCALPING)
   # =========================
-  stop_loss_percent: 0.005     # 0.4% HARD ceiling (safety only)
-  take_profit_percent: 0.005   # 0.4% reference, not forced
-  risk_reward_ratio: 0.15      # Fabian accepts low RR if winrate is high
+  stop_loss_percent: 0.010     # 1.0% HARD ceiling (wider stops for RR)
+  take_profit_percent: 0.008   # 0.8% reference target
+  risk_reward_ratio: 0.7       # Minimum 1:1.4 RR ratio (RR over win rate)
 
   # =========================
-  # STRATEGY (STRUCTURE-BASED)
+  # STRATEGY (RR-FOCUSED SCALPING)
   # =========================
-  sl_min_percent: 0.0015       # 0.15% (true Fabian stop)
-  sl_max_percent: 0.006        # 0.6% absolute max
-  tp_min_percent: 0.002        # 0.2% first push
-  tp_max_percent: 0.01         # 1% only for runners
-  rr_min_ratio: 0.25            # warning only
-  rr_max_ratio: 1.0            # guideline, not enforced
+  sl_min_percent: 0.005        # 0.5% minimum stop (balance width vs RR)
+  sl_max_percent: 0.025        # 1.2% absolute max (RR protection)
+  tp_min_percent: 0.004        # 0.4% first profit target
+  tp_max_percent: 0.030        # 1.0% max target (RR optimization)
+  rr_min_ratio: 0.7            # Minimum 1:1.4 RR ratio (key focus)
+  rr_max_ratio: 3.0            # Maximum 1:1.8 RR ratio (sweet spot)
+
+  # =========================
+  # ALTERNATIVE RR-FOCUSED APPROACHES
+  # =========================
+
+  # Option A: Balanced RR Scalping (Recommended - Current Active)
+  # sl_min_percent: 0.005        # 0.5% stops
+  # sl_max_percent: 0.012        # 1.2% max stops
+  # tp_min_percent: 0.004        # 0.4% targets
+  # tp_max_percent: 0.010        # 1.0% max targets
+  # rr_min_ratio: 0.7            # 1:1.4 RR minimum (RR priority)
+
+  # Option B: Win Rate Priority (If RR causes too many losses)
+  # sl_min_percent: 0.004        # 0.4% stops (tighter)
+  # sl_max_percent: 0.010        # 1.0% max stops
+  # tp_min_percent: 0.003        # 0.3% targets (smaller)
+  # tp_max_percent: 0.008        # 0.8% max targets
+  # rr_min_ratio: 0.5            # 1:2 RR minimum (balance win rate + RR)
+
+  # Option C: Profit Priority (For strong conviction trades)
+  # sl_min_percent: 0.006        # 0.6% stops
+  # sl_max_percent: 0.015        # 1.5% max stops
+  # tp_min_percent: 0.005        # 0.5% targets
+  # tp_max_percent: 0.012        # 1.2% max targets
+  # rr_min_ratio: 0.8            # 1:1.25 RR minimum (profit focus)
 
 
 

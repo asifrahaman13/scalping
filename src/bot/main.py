@@ -188,6 +188,12 @@ class TradingBot:
         # Store initial balance (will be fetched in run())
         self.initial_balance = None
 
+    async def async_initialize(self) -> None:
+        """Async initialization method called after bot creation."""
+        # Initialize pivot points for all symbols (cached for 8 hours)
+        await self.strategy.initialize_pivot_points(self.symbols)
+        self.logger.info("✅ Async initialization completed")
+
     def _ensure_ssl_certificates(self):
         """
         Ensure SSL certificates are available on macOS systems.
@@ -218,17 +224,18 @@ class TradingBot:
                 self.logger.debug("✅ SSL certificates are available")
                 return
 
-            self.logger.warning("⚠️  SSL certificates not found on macOS. Attempting to install...")
+            self.logger.warning(
+                "⚠️  SSL certificates not found on macOS. Attempting to install..."
+            )
 
             # Try to install certificates using macOS Python installer
-            cert_installer_path = "/Applications/Python 3.12/Install Certificates.command"
+            cert_installer_path = (
+                "/Applications/Python 3.12/Install Certificates.command"
+            )
 
             try:
                 result = subprocess.run(
-                    [cert_installer_path],
-                    capture_output=True,
-                    text=True,
-                    timeout=60
+                    [cert_installer_path], capture_output=True, text=True, timeout=60
                 )
 
                 if result.returncode == 0:
@@ -238,14 +245,24 @@ class TradingBot:
                     if bool(ssl_paths.cafile or ssl_paths.capath):
                         self.logger.info("✅ SSL certificate verification: PASSED")
                     else:
-                        self.logger.warning("⚠️  SSL certificates may not be properly configured")
+                        self.logger.warning(
+                            "⚠️  SSL certificates may not be properly configured"
+                        )
                 else:
-                    self.logger.error(f"❌ SSL certificate installation failed: {result.stderr}")
+                    self.logger.error(
+                        f"❌ SSL certificate installation failed: {result.stderr}"
+                    )
 
             except FileNotFoundError:
-                self.logger.error("❌ SSL certificate installer not found at expected location")
-                self.logger.error("   Please run: /Applications/Python\\ 3.12/Install\\ Certificates.command")
-                self.logger.error("   Or install certificates manually for WebSocket connections")
+                self.logger.error(
+                    "❌ SSL certificate installer not found at expected location"
+                )
+                self.logger.error(
+                    "   Please run: /Applications/Python\\ 3.12/Install\\ Certificates.command"
+                )
+                self.logger.error(
+                    "   Or install certificates manually for WebSocket connections"
+                )
 
             except subprocess.TimeoutExpired:
                 self.logger.error("❌ SSL certificate installation timed out")
@@ -255,27 +272,41 @@ class TradingBot:
 
                 # Try alternative installation method
                 try:
-                    self.logger.info("🔄 Trying alternative certificate installation...")
+                    self.logger.info(
+                        "🔄 Trying alternative certificate installation..."
+                    )
                     # Use pip to ensure certifi is installed and up to date
                     result = subprocess.run(
-                        [sys.executable, "-m", "pip", "install", "--upgrade", "certifi"],
+                        [
+                            sys.executable,
+                            "-m",
+                            "pip",
+                            "install",
+                            "--upgrade",
+                            "certifi",
+                        ],
                         capture_output=True,
                         text=True,
-                        timeout=30
+                        timeout=30,
                     )
 
                     if result.returncode == 0:
                         self.logger.info("✅ certifi package updated")
                         # Try to set environment variable for SSL certificates
                         import certifi
-                        os.environ['SSL_CERT_FILE'] = certifi.where()
-                        os.environ['REQUESTS_CA_BUNDLE'] = certifi.where()
+
+                        os.environ["SSL_CERT_FILE"] = certifi.where()
+                        os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
                         self.logger.info("✅ SSL environment variables set")
                     else:
-                        self.logger.warning(f"⚠️  certifi update failed: {result.stderr}")
+                        self.logger.warning(
+                            f"⚠️  certifi update failed: {result.stderr}"
+                        )
 
                 except Exception as e2:
-                    self.logger.error(f"❌ Alternative certificate installation also failed: {e2}")
+                    self.logger.error(
+                        f"❌ Alternative certificate installation also failed: {e2}"
+                    )
 
         except Exception as e:
             self.logger.error(f"❌ Error checking SSL certificates: {e}")
@@ -288,8 +319,12 @@ class TradingBot:
             if not final_check:
                 self.logger.warning("⚠️  SSL certificates may still not be available")
                 self.logger.warning("   This could cause WebSocket connection failures")
-                self.logger.warning("   Consider running the certificate installer manually:")
-                self.logger.warning("   /Applications/Python\\ 3.12/Install\\ Certificates.command")
+                self.logger.warning(
+                    "   Consider running the certificate installer manually:"
+                )
+                self.logger.warning(
+                    "   /Applications/Python\\ 3.12/Install\\ Certificates.command"
+                )
             else:
                 self.logger.debug("✅ SSL certificate verification ready")
 
@@ -1582,7 +1617,11 @@ class TradingBot:
                     df_profile = None  # Fallback to df_5m
 
             # Generate signal using strategy
-            signal = self.strategy.generate_signal(symbol, df_5m, df_1m, df_profile)
+            signal = await self.strategy.generate_signal(
+                symbol, df_5m, df_1m, df_profile
+            )
+
+            self.logger.info(f"Pivot points for [{symbol}] Signal: {signal}")
 
             return signal
 
@@ -2103,6 +2142,7 @@ async def main():
         config_path = sys.argv[1]
 
     bot = TradingBot(config_path=config_path)
+    await bot.async_initialize()  # Initialize pivot points and other async components
     await bot.run()
 
 

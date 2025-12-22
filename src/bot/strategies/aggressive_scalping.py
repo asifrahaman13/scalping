@@ -36,9 +36,11 @@ Fixed Issues:
 
 import pandas as pd
 import numpy as np
-from typing import Dict, Optional
+from typing import Dict, Optional, List
 from datetime import datetime, time, timezone
 import logging
+import asyncio
+import os
 
 from bot.indicators.volume_profile import VolumeProfile
 from bot.indicators.order_flow import OrderFlowAnalyzer
@@ -199,6 +201,9 @@ class AggressiveScalpingStrategy:
         self.london_open = time(0, 0)  # 8:00 AM GMT = 8:00 AM UTC
         self.london_close = time(11, 59)  # 4:30 PM GMT = 4:30 PM UTC
 
+        # Pivot points cache initialization flag
+        self._pivot_cache_initialized = False
+
     def _get_current_session(self, timestamp: Optional[datetime] = None) -> str:
         """Determine current trading session.
 
@@ -217,6 +222,53 @@ class AggressiveScalpingStrategy:
             return "london"
         else:
             return "off_hours"
+
+    async def initialize_pivot_points(self, symbols: List[str]) -> None:
+        """Initialize pivot points for all symbols on startup."""
+        if self._pivot_cache_initialized:
+            self.logger.debug("Pivot points already initialized")
+            return
+
+        self.logger.info(f"Initializing pivot points for {len(symbols)} symbols...")
+
+        try:
+            # Process in batches to avoid overwhelming the API
+            batch_size = 10
+            for i in range(0, len(symbols), batch_size):
+                batch = symbols[i : i + batch_size]
+                self.logger.debug(
+                    f"Processing pivot points batch {i // batch_size + 1}: {len(batch)} symbols"
+                )
+
+                # Process batch concurrently
+                tasks = []
+                for symbol in batch:
+                    task = asyncio.create_task(self._initialize_single_pivot(symbol))
+                    tasks.append(task)
+
+                # Wait for batch to complete
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+                # Small delay between batches
+                await asyncio.sleep(0.1)
+
+            self._pivot_cache_initialized = True
+            self.logger.info("✅ Pivot points initialization completed for all symbols")
+
+        except Exception as e:
+            self.logger.error(f"❌ Error initializing pivot points: {e}")
+
+    async def _initialize_single_pivot(self, symbol: str) -> None:
+        """Initialize pivot points for a single symbol."""
+        try:
+            # This will calculate and cache if not already cached
+            pivot_data = await self._calculate_pivot_points(symbol)
+            if pivot_data:
+                self.logger.debug(f"✅ Initialized pivot points for {symbol}")
+            else:
+                self.logger.debug(f"⚠️ Could not initialize pivot points for {symbol}")
+        except Exception as e:
+            self.logger.debug(f"Error initializing pivot points for {symbol}: {e}")
 
     def _is_valid_session(self, timestamp: Optional[datetime] = None) -> bool:
         """Check if current time is within valid trading session.
@@ -379,13 +431,14 @@ class AggressiveScalpingStrategy:
             "current_price": current_price,
         }
 
-    def find_entry_location(
+    async def find_entry_location(
         self,
         df_5m: pd.DataFrame,
         direction: str,
         profile: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
         df_profile: Optional[pd.DataFrame] = None,
         broken_level: Optional[float] = None,  # Which level was actually broken
+        symbol: str = "",
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Find entry location using volume profile (LVNs, swing points).
@@ -423,6 +476,12 @@ class AggressiveScalpingStrategy:
         stop_loss = None
         take_profit = None
 
+        # Calculate ATR for dynamic SL sizing
+        atr_1m = self._calculate_atr(df_5m, period=14)
+
+        # Calculate pivot points for structural SL/TP levels
+        pivot_points = await self._calculate_pivot_points(symbol)
+
         if direction == "long":
             # FABIAN ENTRY: Pullback to the SPECIFIC level that was broken
             # Use the broken_level passed from detect_breakout(), not assumptions
@@ -441,68 +500,41 @@ class AggressiveScalpingStrategy:
             # Strict: Advanced entry validation with momentum analysis and timing quality
             # True Fabian ideal: Real-time tick/order book data for precise micro-timing
 
-            # Stop loss: below the entry (use swing low or config stop loss below)
-            if swings["swing_lows"]:
-                stop_loss = min(swings["swing_lows"])
-            else:
-                stop_loss = entry_price * (
-                    1 - self.stop_loss_percent
-                )  # Config stop loss below
+            # FABIAN STOP LOSS: Structural invalidation level + ATR buffer
+            stop_loss = self._calculate_fabian_stop_loss(
+                entry_price, direction, profile, swings, atr_1m, pivot_points
+            )
 
-            # Ensure SL doesn't exceed maximum
-            max_sl_price = entry_price * (1 - self.sl_max_percent)
-            if stop_loss < max_sl_price:
-                stop_loss = max_sl_price
+            # FABIAN TAKE PROFIT: Where auction likely pauses or balances
+            take_profit = self._calculate_fabian_take_profit(
+                entry_price, direction, profile, atr_1m, pivot_points
+            )
 
-            # FABIAN FIX: After breakout above VAH, target CONTINUATION not mean reversion
-            # VAL is mean reversion target, not initiative continuation target
-
-            # Find continuation exit levels (away from value, not back to it)
-            potential_tp_levels = []
-
-            # Primary: Next HVN above entry (continuation target)
-            hvns_above = [lvn for lvn in lvns if lvn > entry_price]
-            if hvns_above:
-                potential_tp_levels.append(min(hvns_above))  # Closest HVN above
-
-            # Secondary: Measured move (VAH to entry distance projected above entry)
-            if val_high < entry_price:  # We broke above VAH
-                breakout_distance = entry_price - val_high  # Distance from VAH to entry
-                measured_move = entry_price + breakout_distance  # Project above entry
-                potential_tp_levels.append(measured_move)
-
-            # Tertiary: POC only if it's significantly above entry (continuation)
-            if (
-                poc > entry_price
-                and (poc - entry_price) > (entry_price - val_high) * 0.5
-            ):
-                potential_tp_levels.append(poc)
-
-            # Last resort: VAL as mean reversion (only if no continuation targets)
-            if not potential_tp_levels and val_low > entry_price:
-                potential_tp_levels.append(val_low)
-
-            # Choose the closest continuation level as TP
-            if potential_tp_levels:
-                take_profit = min(potential_tp_levels)
-            else:
-                # Fallback to minimum structural move
-                take_profit = entry_price * (1 + self.tp_min_percent)
+            # Check if SL was calculated (could be None if too large)
+            if stop_loss is None:
+                self.logger.debug(
+                    f"[{direction.upper()}] Skipping trade - SL calculation failed (too large)"
+                )
+                return {
+                    "entry_price": None,
+                    "stop_loss": None,
+                    "take_profit": None,
+                    "lvns": lvns,
+                }
 
             # FABIAN: RR as soft filter only, don't force TP expansion
             # Let volume profile structure define TP, use RR as guideline
-            sl_distance = entry_price - stop_loss  # positive for long
+            sl_distance = abs(entry_price - stop_loss)  # Always positive
 
             # If TP is too close (RR < config minimum), log warning but don't force adjustment
-            current_rr = (
-                (take_profit - entry_price) / sl_distance if sl_distance > 0 else 0
-            )
-            if current_rr < self.rr_min_ratio:
-                self.logger.debug(
-                    f"[{direction.upper()}] Warning: TP gives RR {current_rr:.2f} (< {self.rr_min_ratio:.1f} minimum). "
-                    f"Consider adjusting based on structure."
-                )
-                # Don't force adjustment - let structure decide
+            if sl_distance > 0:
+                current_rr = abs(take_profit - entry_price) / sl_distance
+                if current_rr < self.rr_min_ratio:
+                    self.logger.debug(
+                        f"[{direction.upper()}] Warning: TP gives RR {current_rr:.2f} (< {self.rr_min_ratio:.1f} minimum). "
+                        f"Consider adjusting based on structure."
+                    )
+                    # Don't force adjustment - let structure decide
 
         elif direction == "short":
             # FABIAN ENTRY: Pullback to the SPECIFIC level that was broken
@@ -522,68 +554,41 @@ class AggressiveScalpingStrategy:
             # Strict: Advanced entry validation with momentum analysis and timing quality
             # True Fabian ideal: Real-time tick/order book data for precise micro-timing
 
-            # Stop loss: above the entry (use swing high or config stop loss above)
-            if swings["swing_highs"]:
-                stop_loss = max(swings["swing_highs"])
-            else:
-                stop_loss = entry_price * (
-                    1 + self.stop_loss_percent
-                )  # Config stop loss above
+            # FABIAN STOP LOSS: Structural invalidation level + ATR buffer
+            stop_loss = self._calculate_fabian_stop_loss(
+                entry_price, direction, profile, swings, atr_1m, pivot_points
+            )
 
-            # Ensure SL doesn't exceed maximum
-            min_sl_price = entry_price * (1 + self.sl_max_percent)
-            if stop_loss > min_sl_price:
-                stop_loss = min_sl_price
+            # FABIAN TAKE PROFIT: Where auction likely pauses or balances
+            take_profit = self._calculate_fabian_take_profit(
+                entry_price, direction, profile, atr_1m, pivot_points
+            )
 
-            # FABIAN FIX: After breakout below VAL, target CONTINUATION not mean reversion
-            # VAH is mean reversion target, not initiative continuation target
-
-            # Find continuation exit levels (away from value, not back to it)
-            potential_tp_levels = []
-
-            # Primary: Next HVN below entry (continuation target)
-            hvns_below = [lvn for lvn in lvns if lvn < entry_price]
-            if hvns_below:
-                potential_tp_levels.append(max(hvns_below))  # Closest HVN below
-
-            # Secondary: Measured move (VAL to entry distance projected below entry)
-            if val_low > entry_price:  # We broke below VAL
-                breakout_distance = val_low - entry_price  # Distance from VAL to entry
-                measured_move = entry_price - breakout_distance  # Project below entry
-                potential_tp_levels.append(measured_move)
-
-            # Tertiary: POC only if it's significantly below entry (continuation)
-            if (
-                poc < entry_price
-                and (entry_price - poc) > (val_low - entry_price) * 0.5
-            ):
-                potential_tp_levels.append(poc)
-
-            # Last resort: VAH as mean reversion (only if no continuation targets)
-            if not potential_tp_levels and val_high < entry_price:
-                potential_tp_levels.append(val_high)
-
-            # Choose the closest continuation level as TP
-            if potential_tp_levels:
-                take_profit = max(potential_tp_levels)
-            else:
-                # Fallback to minimum structural move
-                take_profit = entry_price * (1 - self.tp_min_percent)
+            # Check if SL was calculated (could be None if too large)
+            if stop_loss is None:
+                self.logger.debug(
+                    f"[{direction.upper()}] Skipping trade - SL calculation failed (too large)"
+                )
+                return {
+                    "entry_price": None,
+                    "stop_loss": None,
+                    "take_profit": None,
+                    "lvns": lvns,
+                }
 
             # FABIAN: RR as soft filter only, don't force TP expansion
             # Let volume profile structure define TP, use RR as guideline
-            sl_distance = stop_loss - entry_price  # positive for short
+            sl_distance = abs(entry_price - stop_loss)  # Always positive
 
             # If TP is too close (RR < config minimum), log warning but don't force adjustment
-            current_rr = (
-                (entry_price - take_profit) / sl_distance if sl_distance > 0 else 0
-            )
-            if current_rr < self.rr_min_ratio:
-                self.logger.debug(
-                    f"[{direction.upper()}] Warning: TP gives RR {current_rr:.2f} (< {self.rr_min_ratio:.1f} minimum). "
-                    f"Consider adjusting based on structure."
-                )
-                # Don't force adjustment - let structure decide
+            if sl_distance > 0:
+                current_rr = abs(take_profit - entry_price) / sl_distance
+                if current_rr < self.rr_min_ratio:
+                    self.logger.debug(
+                        f"[{direction.upper()}] Warning: TP gives RR {current_rr:.2f} (< {self.rr_min_ratio:.1f} minimum). "
+                        f"Consider adjusting based on structure."
+                    )
+                    # Don't force adjustment - let structure decide
 
         return {
             "entry_price": entry_price,
@@ -958,7 +963,7 @@ class AggressiveScalpingStrategy:
             "broken_level": broken_level,  # Which specific level was broken
         }
 
-    def generate_signal(
+    async def generate_signal(
         self,
         symbol: str,
         df_5m: pd.DataFrame,
@@ -1173,13 +1178,19 @@ class AggressiveScalpingStrategy:
         self.logger.info(f"[{symbol}] ✅ SETUP VALID: No failure conditions detected")
 
         # Find entry location using volume profile (pullback to broken level)
-        location = self.find_entry_location(
+        location = await self.find_entry_location(
             df_5m,
             direction,
             market_state["profile"],
             df_profile,
             broken_level=breakout.get("broken_level"),  # Pass the actual broken level
+            symbol=symbol,
         )
+
+        # Check if entry location failed (SL too large)
+        if location.get("entry_price") is None:
+            self.logger.debug(f"[{symbol}] ❌ Entry location failed, skipping trade")
+            return None
 
         # Step 5: Check for Fabian micro-entry conditions (absorption, micro pullback, failed continuation)
         # Strict mode requires stronger validation
@@ -1971,6 +1982,488 @@ class AggressiveScalpingStrategy:
         )  # Higher when closer to 50% development
 
         return max(timing_quality, 0.3)  # Minimum quality threshold
+
+    def _calculate_atr(self, df: pd.DataFrame, period: int = 14) -> float:
+        """Calculate Average True Range for dynamic SL sizing."""
+        try:
+            if len(df) < 2:
+                return 0.001
+
+            # Simple ATR calculation using list operations
+            highs = df["high"].tolist()
+            lows = df["low"].tolist()
+            closes = df["close"].tolist()
+
+            true_ranges = []
+            for i in range(1, len(highs)):
+                # True Range = max(high - low, |high - prev_close|, |low - prev_close|)
+                tr1 = highs[i] - lows[i]
+                tr2 = abs(highs[i] - closes[i - 1])
+                tr3 = abs(lows[i] - closes[i - 1])
+                tr = max(tr1, tr2, tr3)
+                true_ranges.append(tr)
+
+            if len(true_ranges) < period:
+                # Use average of available ranges
+                return sum(true_ranges) / len(true_ranges) if true_ranges else 0.001
+
+            # Simple moving average of true ranges
+            atr_values = []
+            for i in range(period - 1, len(true_ranges)):
+                avg_tr = sum(true_ranges[i - period + 1 : i + 1]) / period
+                atr_values.append(avg_tr)
+
+            return atr_values[-1] if atr_values else 0.001
+
+        except Exception:
+            return 0.001  # Safe fallback
+
+    async def _calculate_pivot_points(self, symbol: str) -> Dict[str, float]:
+        """Calculate and cache pivot points from previous day's OHLC data."""
+        try:
+            from ..core.price_cache import get_price_cache
+
+            # Check Redis cache first
+            price_cache = get_price_cache()
+            cache_key = f"pivot_points:{symbol}"
+
+            # Try to get from cache
+            cached_data = await price_cache.redis_client.hgetall(cache_key)  # type: ignore
+            self.logger.debug(
+                f"[PIVOT] Cache lookup for {symbol}: key={cache_key}, data={cached_data}"
+            )
+            if cached_data:
+                try:
+                    # Convert string values back to float
+                    pivot_data = {k: float(v) for k, v in cached_data.items()}
+                    self.logger.debug(
+                        f"[PIVOT] Using cached pivot points for {symbol}: {pivot_data}"
+                    )
+                    return pivot_data
+                except (ValueError, TypeError) as e:
+                    # Invalid cache data, recalculate
+                    self.logger.debug(
+                        f"[PIVOT] Invalid cached data for {symbol}: {e}, recalculating"
+                    )
+                    pass
+
+            # Not in cache or invalid, calculate fresh
+            self.logger.debug(f"[PIVOT] Calculating fresh pivot points for {symbol}")
+            pivot_data = await self._calculate_pivot_points_fresh(symbol)
+
+            if pivot_data:
+                # Cache in Redis with 8-hour TTL
+                try:
+                    # Convert to strings for Redis storage
+                    cache_data = {k: str(v) for k, v in pivot_data.items()}
+                    await price_cache.redis_client.hset(cache_key, mapping=cache_data)  # type: ignore
+                    await price_cache.redis_client.expire(
+                        cache_key, 28800
+                    )  # 8 hours TTL
+
+                    self.logger.debug(
+                        f"[PIVOT] Cached pivot points for {symbol} (8h TTL)"
+                    )
+                except Exception as e:
+                    self.logger.debug(f"Could not cache pivot points for {symbol}: {e}")
+
+            return pivot_data
+
+        except Exception as e:
+            self.logger.debug(f"Could not get pivot points for {symbol}: {e}")
+            return {}
+
+    async def _calculate_pivot_points_fresh(self, symbol: str) -> Dict[str, float]:
+        """Calculate pivot points from previous day's OHLC data (actual calculation)."""
+        try:
+            from ..exchange.coindcx_api import CoinDCXAPI
+
+            # Get API credentials from environment
+            api_key = os.getenv("COINDCX_API_KEY", "")
+            api_secret = os.getenv("COINDCX_API_SECRET", "")
+
+            # Create API instance
+            api = CoinDCXAPI(
+                api_key=api_key,
+                api_secret=api_secret,
+                base_url="https://api.coindcx.com",
+                logger=self.logger,
+                use_futures=True,
+            )
+
+            # Get yesterday's daily data (last 2 days to ensure we have yesterday)
+            yesterday_data = await api.get_klines(pair=symbol, interval="1d", limit=2)
+
+            if yesterday_data is None or len(yesterday_data) < 1:
+                self.logger.debug(f"No daily data available for {symbol} pivot points")
+                return {}
+
+            # Use the most recent complete day (second to last if we have 2 days)
+            if len(yesterday_data) >= 2:
+                yesterday = yesterday_data.iloc[-2]  # Second to last (complete day)
+            else:
+                yesterday = yesterday_data.iloc[-1]  # Last available
+
+            high = float(yesterday["high"])
+            low = float(yesterday["low"])
+            close = float(yesterday["close"])
+
+            # Calculate pivot points
+            pivot = (high + low + close) / 3
+
+            # Support levels
+            s1 = (2 * pivot) - high
+            s2 = pivot - (high - low)
+            s3 = low - 2 * (high - pivot)
+
+            # Resistance levels
+            r1 = (2 * pivot) - low
+            r2 = pivot + (high - low)
+            r3 = high + 2 * (pivot - low)
+
+            pivot_data = {
+                "pivot": pivot,
+                "s1": s1,
+                "s2": s2,
+                "s3": s3,
+                "r1": r1,
+                "r2": r2,
+                "r3": r3,
+                "high": high,
+                "low": low,
+                "close": close,
+            }
+
+            self.logger.info(
+                f"[PIVOT] Calculated fresh pivot points for {symbol}: "
+                f"P={pivot:.4f}, S1={s1:.4f}, R1={r1:.4f}"
+            )
+
+            return pivot_data
+
+        except Exception as e:
+            self.logger.debug(
+                f"Could not calculate fresh pivot points for {symbol}: {e}"
+            )
+            return {}
+
+    def _calculate_fabian_stop_loss(
+        self,
+        entry_price: float,
+        direction: str,
+        profile: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
+        swings: Dict[str, list[float]],
+        atr_1m: float,
+        pivot_points: Optional[Dict[str, float]] = None,
+    ) -> Optional[float]:
+        """Calculate Fabian-style stop loss based on structural invalidation."""
+        val_low = profile.get("value_area_low", entry_price)
+        val_high = profile.get("value_area_high", entry_price)
+        lvns = profile.get("lvns", [])
+
+        if direction == "long":
+            # LONG: Structural invalidation levels (what proves thesis wrong)
+            invalidation_levels = []
+
+            # 1. Pivot point supports (S1, S2, S3)
+            if pivot_points:
+                if "s1" in pivot_points:
+                    invalidation_levels.append(pivot_points["s1"])
+                if "s2" in pivot_points:
+                    invalidation_levels.append(pivot_points["s2"])
+                if "s3" in pivot_points:
+                    invalidation_levels.append(pivot_points["s3"])
+
+            # 2. Absorption level broken and accepted
+            # Use VAL as primary invalidation (break below value = thesis wrong)
+            invalidation_levels.append(val_low)
+
+            # 3. Failed auction continues (swing low broken)
+            if swings["swing_lows"]:
+                invalidation_levels.extend(swings["swing_lows"])
+
+            # 4. Rejection wick high/low accepted
+            # Use LVNs below VAL as additional invalidation
+            lvns_below_val = [lvn for lvn in lvns if lvn < val_low]
+            if lvns_below_val:
+                invalidation_levels.append(max(lvns_below_val))  # Strongest support
+
+            # Choose closest structural invalidation level
+            if invalidation_levels:
+                structural_sl = min(invalidation_levels)  # Closest invalidation below
+                self.logger.debug(
+                    f"[SL] LONG invalidation levels: {sorted(invalidation_levels)[:3]}"
+                )
+            else:
+                structural_sl = entry_price * 0.98  # Fallback 2% below
+
+            # FABIAN: Push SL outside noise
+            # SL ≥ max(structural_distance, 1.2-1.5 × ATR_1m)
+            structural_distance = entry_price - structural_sl
+            atr_buffer = 1.3 * atr_1m  # 1.3x ATR buffer
+            required_sl_distance = max(structural_distance, atr_buffer)
+
+            stop_loss = entry_price - required_sl_distance
+
+            # If SL becomes too large: skip trade (don't force RR)
+            max_sl_distance = entry_price * self.sl_max_percent  # Configurable max
+            if required_sl_distance > max_sl_distance:
+                self.logger.debug(
+                    f"[FABIAN_SL] SL too large ({required_sl_distance:.4f} > {max_sl_distance:.4f}), skipping trade"
+                )
+                return None  # Skip trade
+
+            return stop_loss
+
+        else:  # direction == "short"
+            # SHORT: Structural invalidation levels
+            invalidation_levels = []
+
+            # 1. Pivot point resistances (R1, R2, R3)
+            if pivot_points:
+                if "r1" in pivot_points:
+                    invalidation_levels.append(pivot_points["r1"])
+                if "r2" in pivot_points:
+                    invalidation_levels.append(pivot_points["r2"])
+                if "r3" in pivot_points:
+                    invalidation_levels.append(pivot_points["r3"])
+
+            # 2. Absorption level broken and accepted (VAH broken up)
+            invalidation_levels.append(val_high)
+
+            # 3. Failed auction continues (swing high broken)
+            if swings["swing_highs"]:
+                invalidation_levels.extend(swings["swing_highs"])
+
+            # 4. Rejection wick high/low accepted
+            lvns_above_val = [lvn for lvn in lvns if lvn > val_high]
+            if lvns_above_val:
+                invalidation_levels.append(min(lvns_above_val))  # Strongest resistance
+
+            # Choose closest structural invalidation level
+            if invalidation_levels:
+                structural_sl = max(invalidation_levels)  # Closest invalidation above
+                self.logger.debug(
+                    f"[SL] SHORT invalidation levels: {sorted(invalidation_levels)[-3:]}"
+                )
+            else:
+                structural_sl = entry_price * 1.02  # Fallback 2% above
+
+            # Push SL outside noise
+            structural_distance = structural_sl - entry_price
+            atr_buffer = 1.3 * atr_1m
+            required_sl_distance = max(structural_distance, atr_buffer)
+
+            stop_loss = entry_price + required_sl_distance
+
+            # If SL becomes too large: skip trade
+            max_sl_distance = entry_price * self.sl_max_percent
+            if required_sl_distance > max_sl_distance:
+                self.logger.debug(
+                    f"[FABIAN_SL] SL too large ({required_sl_distance:.4f} > {max_sl_distance:.4f}), skipping trade"
+                )
+                return None  # Skip trade
+
+            return stop_loss
+
+    def _calculate_fabian_take_profit(
+        self,
+        entry_price: float,
+        direction: str,
+        profile: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
+        atr_1m: float,
+        pivot_points: Optional[Dict[str, float]] = None,
+    ) -> float:
+        """Calculate Fabian-style take profit based on likely pause/balance points."""
+        poc = profile.get("poc", entry_price)
+        lvns = profile.get("lvns", [])
+
+        if direction == "long":
+            # LONG TP: Where auction likely pauses or balances
+            tp_candidates = []
+
+            # Primary TP1: Quick reaction completion points
+            # 1. REAL VWAP from trade data (most precise)
+            real_vwap = self._calculate_real_vwap_from_trades()
+            if real_vwap and real_vwap > entry_price:
+                tp_candidates.append(real_vwap)
+                self.logger.debug(f"[TP] Real VWAP target: {real_vwap:.4f}")
+
+            # 2. Volume Profile VWAP (fallback)
+            elif "vwap" in profile and profile["vwap"] > entry_price:
+                tp_candidates.append(profile["vwap"])
+                self.logger.debug(f"[TP] Profile VWAP target: {profile['vwap']:.4f}")
+
+            # 3. Micro POC (volume concentration above entry)
+            if poc > entry_price:
+                tp_candidates.append(poc)
+                self.logger.debug(f"[TP] POC target: {poc:.4f}")
+
+            # 4. Pivot point resistances (R1, R2)
+            if pivot_points:
+                if "r1" in pivot_points and pivot_points["r1"] > entry_price:
+                    tp_candidates.append(pivot_points["r1"])
+                    self.logger.debug(f"[TP] Pivot R1 target: {pivot_points['r1']:.4f}")
+                if "r2" in pivot_points and pivot_points["r2"] > entry_price:
+                    tp_candidates.append(pivot_points["r2"])
+                    self.logger.debug(f"[TP] Pivot R2 target: {pivot_points['r2']:.4f}")
+
+            # 5. Prior acceptance zone (next LVN above)
+            lvns_above = [lvn for lvn in lvns if lvn > entry_price]
+            if lvns_above:
+                closest_lvn = min(lvns_above)
+                tp_candidates.append(closest_lvn)
+                self.logger.debug(f"[TP] LVN target: {closest_lvn:.4f}")
+
+            # 5. Order book imbalance target (where buying pressure eases)
+            ob_target = self._calculate_order_book_tp_target(direction)
+            if ob_target and ob_target > entry_price:
+                tp_candidates.append(ob_target)
+                self.logger.debug(f"[TP] OrderBook target: {ob_target:.4f}")
+
+            # 6. ATR-based target (0.6-1.0 × ATR_1m) - last resort
+            atr_target = entry_price + (0.8 * atr_1m)
+            tp_candidates.append(atr_target)
+            self.logger.debug(f"[TP] ATR target: {atr_target:.4f}")
+
+            # Choose closest/soonest target as TP1 (60-80% exit)
+            if tp_candidates:
+                take_profit = min(tp_candidates)
+                self.logger.debug(
+                    f"[TP] Selected target: {take_profit:.4f} from {len(tp_candidates)} candidates"
+                )
+            else:
+                take_profit = entry_price + (0.8 * atr_1m)  # ATR fallback
+
+        else:  # direction == "short"
+            # SHORT TP: Where auction likely pauses or balances
+            tp_candidates = []
+
+            # Primary TP1: Quick reaction completion points
+            # 1. REAL VWAP from trade data (most precise)
+            real_vwap = self._calculate_real_vwap_from_trades()
+            if real_vwap and real_vwap < entry_price:
+                tp_candidates.append(real_vwap)
+                self.logger.debug(f"[TP] Real VWAP target: {real_vwap:.4f}")
+
+            # 2. Volume Profile VWAP (fallback)
+            elif "vwap" in profile and profile["vwap"] < entry_price:
+                tp_candidates.append(profile["vwap"])
+                self.logger.debug(f"[TP] Profile VWAP target: {profile['vwap']:.4f}")
+
+            # 3. Micro POC below entry
+            if poc < entry_price:
+                tp_candidates.append(poc)
+                self.logger.debug(f"[TP] POC target: {poc:.4f}")
+
+            # 4. Pivot point supports (S1, S2)
+            if pivot_points:
+                if "s1" in pivot_points and pivot_points["s1"] < entry_price:
+                    tp_candidates.append(pivot_points["s1"])
+                    self.logger.debug(f"[TP] Pivot S1 target: {pivot_points['s1']:.4f}")
+                if "s2" in pivot_points and pivot_points["s2"] < entry_price:
+                    tp_candidates.append(pivot_points["s2"])
+                    self.logger.debug(f"[TP] Pivot S2 target: {pivot_points['s2']:.4f}")
+
+            # 5. Prior acceptance zone (next LVN below)
+            lvns_below = [lvn for lvn in lvns if lvn < entry_price]
+            if lvns_below:
+                closest_lvn = max(lvns_below)
+                tp_candidates.append(closest_lvn)
+                self.logger.debug(f"[TP] LVN target: {closest_lvn:.4f}")
+
+            # 5. Order book imbalance target (where selling pressure eases)
+            ob_target = self._calculate_order_book_tp_target(direction)
+            if ob_target and ob_target < entry_price:
+                tp_candidates.append(ob_target)
+                self.logger.debug(f"[TP] OrderBook target: {ob_target:.4f}")
+
+            # 6. ATR-based target - last resort
+            atr_target = entry_price - (0.8 * atr_1m)
+            tp_candidates.append(atr_target)
+            self.logger.debug(f"[TP] ATR target: {atr_target:.4f}")
+
+            # Choose closest/soonest target
+            if tp_candidates:
+                take_profit = max(tp_candidates)
+                self.logger.debug(
+                    f"[TP] Selected target: {take_profit:.4f} from {len(tp_candidates)} candidates"
+                )
+            else:
+                take_profit = entry_price - (0.8 * atr_1m)  # ATR fallback
+
+        return take_profit
+
+    def _calculate_real_vwap_from_trades(self) -> Optional[float]:
+        """Calculate real VWAP from accumulated trade data (most precise)."""
+        try:
+            from ..core.price_cache import get_price_cache
+
+            price_cache = get_price_cache()
+            # Get recent trades for VWAP calculation (last 100 trades = ~5-10 minutes)
+            recent_trades = price_cache.get_recent_trades(
+                "", limit=100
+            )  # Empty symbol to get all
+
+            if not recent_trades or len(recent_trades) < 10:
+                return None
+
+            # Calculate VWAP: (Sum of (Price * Volume)) / Sum of Volume
+            price_volume_sum = 0.0
+            volume_sum = 0.0
+
+            for trade in recent_trades:
+                price = trade.get("price", 0)
+                quantity = trade.get("quantity", 0)
+
+                if price > 0 and quantity > 0:
+                    price_volume_sum += price * quantity
+                    volume_sum += quantity
+
+            if volume_sum > 0:
+                vwap = price_volume_sum / volume_sum
+                return float(vwap)
+
+        except Exception as e:
+            self.logger.debug(f"Could not calculate real VWAP: {e}")
+
+        return None
+
+    def _calculate_order_book_tp_target(self, direction: str) -> Optional[float]:
+        """Calculate TP target based on order book imbalance analysis."""
+        try:
+            from ..core.price_cache import get_price_cache
+
+            price_cache = get_price_cache()
+            # Use empty symbol to get latest order book (implementation detail)
+            order_book = price_cache.get_order_book("")
+
+            if not order_book or "bids" not in order_book or "asks" not in order_book:
+                return None
+
+            bids = order_book["bids"]
+            asks = order_book["asks"]
+
+            if not bids or not asks:
+                return None
+
+            # Find where order book imbalance changes significantly
+            # For longs: Look for price level where bid volume drops off
+            # For shorts: Look for price level where ask volume drops off
+
+            if direction == "long":
+                # Find the highest price with significant bid volume
+                max_bid_price = max(price for price, size in bids[:10] if size > 0)
+                return max_bid_price * 1.001  # Slightly above strong bid support
+
+            else:  # short
+                # Find the lowest price with significant ask volume
+                min_ask_price = min(price for price, size in asks[:10] if size > 0)
+                return min_ask_price * 0.999  # Slightly below strong ask resistance
+
+        except Exception as e:
+            self.logger.debug(f"Could not calculate order book TP target: {e}")
+            return None
 
     def _check_profile_alignment(
         self,
