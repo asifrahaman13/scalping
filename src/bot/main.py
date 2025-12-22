@@ -132,8 +132,14 @@ class TradingBot:
         self.strategy_config = self.config.get("strategy", {}).get(
             "aggressive_scalping", {}
         )
-        self.historical_candles = self.strategy_config.get("historical_candles", 500)
-        self.incremental_candles = self.strategy_config.get("incremental_candles", 5)
+        # Candle depth per timeframe (configurable)
+        self.analysis_candles = self.strategy_config.get("analysis_candles", 240)
+        self.profile_candles = self.strategy_config.get("profile_candles", 240)
+        self.execution_candles = self.strategy_config.get("execution_candles", 240)
+        self.execution_decision_candles = self.strategy_config.get(
+            "execution_decision_candles", 12
+        )
+        self.incremental_candles = self.strategy_config.get("incremental_candles", 1)
 
         # Candle cache for sliding window
         self.candle_cache: Dict[str, pd.DataFrame] = {}
@@ -745,26 +751,26 @@ class TradingBot:
             # Create default config if doesn't exist
             default_config = {
                 "trading": {
-                    "mode": "paper",
+                    "mode": "live",
                     "risk_per_trade": 0.01,
-                    "max_open_positions": 1,
-                    "cycle_interval": 60,
+                    "max_open_positions": 10,
+                    "cycle_interval": 1,
                 },
                 "risk_management": {
-                    "stop_loss_percent": 0.005,
-                    "take_profit_percent": 0.017,
-                    "risk_reward_ratio": 2.0,
+                    "stop_loss_percent": 0.010,
+                    "take_profit_percent": 0.008,
+                    "risk_reward_ratio": 0.7,
                 },
                 "market": {
                     "timeframe": "1m",
-                    "leverage": 15,
+                    "leverage": 1,
                     "symbols": [],
                 },
                 "strategy": {
                     "aggressive_scalping": {
                         "enabled": True,
-                        "min_confidence": 0.7,
-                        "profile_window": 240,
+                        "min_confidence": 0.8,
+                        "profile_window": 16,
                         "london_filter": 20,
                         "new_york_filter": 30,
                     }
@@ -773,7 +779,7 @@ class TradingBot:
                     "base_url": "https://api.coindcx.com",
                 },
                 "logging": {
-                    "level": "INFO",
+                    "level": "DEBUG",
                     "file": "logs/bot.log",
                 },
             }
@@ -820,9 +826,16 @@ class TradingBot:
         self, symbol: str, interval: str, limit: Optional[int] = None
     ) -> Optional[pd.DataFrame]:
         """Get klines for a symbol with sliding window caching."""
-        # Use configured historical_candles if limit not specified
+        # Use appropriate candle count based on timeframe if limit not specified
         if limit is None:
-            limit = self.historical_candles
+            if interval == self.strategy.analysis_timeframe:
+                limit = self.analysis_candles  # Analysis timeframe (5m)
+            elif interval == self.strategy.profile_timeframe:
+                limit = self.profile_candles  # Profile timeframe (30m)
+            elif interval == "1m":
+                limit = self.execution_candles  # Execution timeframe (1m)
+            else:
+                limit = 240  # Default fallback
 
         cache_key = f"{symbol}_{interval}"
 
@@ -1199,15 +1212,27 @@ class TradingBot:
         try:
             # self.logger.debug(f"[{symbol}] 🔍 Starting analysis...")  # Too verbose for 536 symbols
             # Get klines for both timeframes
-            df_5m = await self._get_klines(symbol, "5m")
+            df_analysis = await self._get_klines(
+                symbol, self.strategy.analysis_timeframe
+            )
             df_1m = await self._get_klines(symbol, "1m")
 
-            if df_5m is None or df_1m is None:
+            if df_analysis is None or df_1m is None:
                 self.logger.debug(f"[{symbol}] Insufficient data")
                 return None
 
-            if len(df_5m) < 50 or len(df_1m) < 50:
-                self.logger.debug(f"[{symbol}] Not enough historical data")
+            # Check minimum data requirements (Fabian-optimized)
+            min_analysis_data = max(
+                30, self.analysis_candles // 2
+            )  # At least half of requested analysis candles
+            min_execution_data = max(
+                15, self.execution_candles // 2
+            )  # At least half of requested execution candles
+
+            if len(df_analysis) < min_analysis_data or len(df_1m) < min_execution_data:
+                self.logger.debug(
+                    f"[{symbol}] Not enough historical data (need {min_analysis_data} analysis, {min_execution_data} execution)"
+                )
                 return None
 
             # Calculate VWAP for 1-minute data (CPU-bound, move to thread)
@@ -1215,20 +1240,23 @@ class TradingBot:
 
             # Get profile timeframe from strategy config
             profile_timeframe = self.strategy.profile_timeframe
+            analysis_timeframe = self.strategy.analysis_timeframe
             df_profile = None
 
-            # Fetch profile timeframe data if different from 5m
-            if profile_timeframe != "5m":
+            # Fetch profile timeframe data if different from analysis timeframe
+            if profile_timeframe != analysis_timeframe:
                 df_profile = await self._get_klines(symbol, profile_timeframe)
-                if df_profile is None or len(df_profile) < 50:
+                # Adaptive minimum based on requested profile candles (at least 80% of requested)
+                min_profile_data = max(15, int(self.profile_candles * 0.8))
+                if df_profile is None or len(df_profile) < min_profile_data:
                     self.logger.debug(
-                        f"[{symbol}] Insufficient profile timeframe ({profile_timeframe}) data, using 5m"
+                        f"[{symbol}] Insufficient profile timeframe ({profile_timeframe}) data ({len(df_profile) if df_profile is not None else 0} < {min_profile_data}), using {analysis_timeframe}"
                     )
-                    df_profile = None  # Fallback to df_5m
+                    df_profile = None  # Fallback to df_analysis (analysis timeframe)
 
             # Generate signal using strategy
             signal = await self.strategy.generate_signal(
-                symbol, df_5m, df_1m, df_profile
+                symbol, df_analysis, df_1m, df_profile
             )
 
             # Store signal in MongoDB if generated

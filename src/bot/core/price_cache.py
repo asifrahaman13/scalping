@@ -229,7 +229,7 @@ class PriceCache:
 
             # Check if data is stale
             if time.time() - timestamp > self.cache_timeout:
-                self.logger.warning(
+                self.logger.debug(
                     f"Stale price data for {symbol}, age: {time.time() - timestamp:.1f}s"
                 )
                 # Remove stale data

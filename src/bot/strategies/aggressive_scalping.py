@@ -73,7 +73,7 @@ class AggressiveScalpingStrategy:
         # Strategy config
         strategy_config = config.get("strategy", {}).get("aggressive_scalping", {})
         self.enabled = strategy_config.get("enabled", True)
-        self.min_confidence = strategy_config.get("min_confidence", 0.7)
+        self.min_confidence = strategy_config.get("min_confidence", 0.8)
         self.vwap_min_distance_percent = strategy_config.get(
             "vwap_min_distance_percent", 0.001
         )
@@ -88,7 +88,7 @@ class AggressiveScalpingStrategy:
             "execution_timeframe", "1m"
         )  # For entry timing
         self.profile_timeframe = strategy_config.get(
-            "profile_timeframe", "5m"
+            "profile_timeframe", "30m"
         )  # For volume profile computation
 
         # Risk limits from config (for TP/SL validation)
@@ -175,16 +175,114 @@ class AggressiveScalpingStrategy:
         # Fabian mode: "lightweight" (current) or "strict" (advanced)
         self.fabian_mode = strategy_config.get("fabian_mode", "lightweight")
 
+        # Order flow confirmation
+        self.order_flow_confirmation = strategy_config.get(
+            "order_flow_confirmation", True
+        )  # Require order flow confirmation for entry
+
+        # Breakout confirmation
+        self.breakout_confirmation = strategy_config.get(
+            "breakout_confirmation", True
+        )  # Require breakout confirmation for entry
+
         # Market state buffer (for out of balance detection)
         self.out_of_balance_buffer = strategy_config.get(
             "out_of_balance_buffer", 0.002
         )  # 0.2% buffer by default
 
+        # Analysis window sizes (configurable)
+        self.momentum_window_short = strategy_config.get(
+            "momentum_window_short", 5
+        )  # Recent momentum analysis window
+        self.momentum_window_long = strategy_config.get(
+            "momentum_window_long", 10
+        )  # Older momentum comparison window
+        self.trend_analysis_window = strategy_config.get(
+            "trend_analysis_window", 20
+        )  # Trend analysis window size
+        self.breakout_analysis_window = strategy_config.get(
+            "breakout_analysis_window", 10
+        )  # Breakout detection window
+        self.volatility_short_window = strategy_config.get(
+            "volatility_short_window", 10
+        )  # Recent volatility analysis
+        self.volatility_long_window = strategy_config.get(
+            "volatility_long_window", 20
+        )  # Older volatility comparison
+        self.wick_check_window = strategy_config.get(
+            "wick_check_window", 3
+        )  # Wick rejection check window
+        self.range_expansion_window = strategy_config.get(
+            "range_expansion_window", 11
+        )  # Range expansion analysis window (current + 10 prior)
+        self.min_prev_candle_check = strategy_config.get(
+            "min_prev_candle_check", 3
+        )  # Minimum candles needed for previous candle analysis
+        self.absorption_min_trades = strategy_config.get(
+            "absorption_min_trades", 4
+        )  # Minimum trades needed for absorption detection
+
+        # Micro-condition analysis thresholds
+        self.micro_movement_threshold = strategy_config.get(
+            "micro_movement_threshold", 0.0001
+        )  # Minimum price movement for meaningful micro-analysis
+        self.micro_reversal_threshold = strategy_config.get(
+            "micro_reversal_threshold", 0.0002
+        )  # Minimum price reversal for failed continuation
+        self.failed_continuation_multiplier = strategy_config.get(
+            "failed_continuation_multiplier", 1.5
+        )  # Volume multiplier for failed continuation detection
+        self.weak_trend_strength_threshold = strategy_config.get(
+            "weak_trend_strength_threshold", 0.1
+        )  # Trend strength threshold for breakout allowance
+        self.volatility_decrease_allowance = strategy_config.get(
+            "volatility_decrease_allowance", 0.9
+        )  # Volatility ratio threshold for breakout allowance
+
+        # Micro-condition trade analysis
+        self.micro_trades_window = strategy_config.get(
+            "micro_trades_window", 15
+        )  # Number of recent trades for micro-condition analysis
+
+        # Fabian heat exit (early loss protection)
+        self.heat_exit_atr_multiplier = strategy_config.get(
+            "heat_exit_atr_multiplier", 0.3
+        )  # ATR multiplier for unrealized loss heat exit trigger
+
+        # Liquidity analysis thresholds
+        self.spread_score_multiplier = strategy_config.get(
+            "spread_score_multiplier", 100
+        )  # Spread multiplier for liquidity scoring
+        self.max_orderbook_depth = strategy_config.get(
+            "max_orderbook_depth", 20
+        )  # Maximum orderbook depth for normalization
+        self.preferred_trade_interval = strategy_config.get(
+            "preferred_trade_interval", 60.0
+        )  # Preferred maximum trade interval in seconds
+
+        # Execution decision parameters (subset of execution data)
+        self.execution_decision_candles = strategy_config.get(
+            "execution_decision_candles", 12
+        )  # Candles for decision-making (absorption, rejection, timing)
+
+        # Timing analysis normalization factors
+        self.timing_normalization_factor = strategy_config.get(
+            "timing_normalization_factor", 0.25
+        )  # Factor multiplier for timing score normalization
+        self.timing_normalization_base = strategy_config.get(
+            "timing_normalization_base", 0.5
+        )  # Base value for timing score normalization
+
+        # Candle depth configurations (from main config)
+        self.analysis_candles = strategy_config.get("analysis_candles", 40)
+        self.execution_candles = strategy_config.get("execution_candles", 20)
+        self.profile_candles = strategy_config.get("profile_candles", 20)
+
         # Volume profile
         self.volume_profile = VolumeProfile(
-            window=strategy_config.get("profile_window", 240),
+            window=strategy_config.get("profile_window", 16),
             bins=strategy_config.get("profile_bins", 24),
-            value_area_ratio=strategy_config.get("value_area_ratio", 0.7),
+            value_area_ratio=strategy_config.get("value_area_ratio", 0.65),
             logger=self.logger,
         )
 
@@ -402,22 +500,31 @@ class AggressiveScalpingStrategy:
 
     def analyze_market_state(
         self,
-        df_5m: pd.DataFrame,
+        df_analysis: pd.DataFrame,
         df_1m: pd.DataFrame,
         df_profile: Optional[pd.DataFrame] = None,
+        symbol: Optional[str] = None,
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Analyze market state using simple VWAP-based direction.
 
         Args:
-            df_5m: 5-minute candles for analysis
+            df_analysis: Analysis timeframe candles (configurable: 5m, 15m, etc.)
             df_1m: 1-minute candles for execution (with VWAP)
-            df_profile: Optional profile timeframe candles (if None, uses df_5m)
+            df_profile: Optional profile timeframe candles (if None, uses df_analysis)
 
         Returns:
             Dict with market state analysis
         """
-        if len(df_5m) < 50 or len(df_1m) < 20:
+        # Calculate minimum data requirements as percentage of configured candle depths
+        min_analysis_data = max(
+            15, int(self.analysis_candles * 0.5)
+        )  # 50% of analysis candles
+        min_execution_data = max(
+            10, int(self.execution_candles * 0.67)
+        )  # 67% of execution candles
+
+        if len(df_analysis) < min_analysis_data or len(df_1m) < min_execution_data:
             return {
                 "is_imbalanced": False,
                 "direction": None,
@@ -425,10 +532,14 @@ class AggressiveScalpingStrategy:
                 "profile": None,
             }
 
-        # Use profile timeframe dataframe if provided, otherwise use df_5m
-        profile_df = df_profile if df_profile is not None else df_5m
+        # Use profile timeframe dataframe if provided, otherwise use df_analysis
+        profile_df = df_profile if df_profile is not None else df_analysis
 
-        if len(profile_df) < 50:
+        min_profile_data = max(
+            12, int(self.profile_candles * 0.8)
+        )  # 80% of profile candles
+
+        if len(profile_df) < min_profile_data:
             return {
                 "is_imbalanced": False,
                 "direction": None,
@@ -458,12 +569,31 @@ class AggressiveScalpingStrategy:
             }
 
         # Check if price is out of balance (Fabian strong imbalance criteria)
-        current_price = profile_df.iloc[-1]["close"]
+        # Use real-time price if available, otherwise fallback to last candle close
+        current_price = None
+        if symbol:
+            from ..core.price_cache import get_price_cache
+
+            price_cache = get_price_cache()
+            current_price = price_cache.get_price(symbol)
+            if current_price is not None:
+                self.logger.debug(f"[{symbol}] 📊 Real-time price: {current_price:.4f}")
+            else:
+                self.logger.debug(
+                    f"[{symbol}] ⚠️ No real-time price available, will use candle close"
+                )
+
+        if current_price is None:
+            current_price = profile_df.iloc[-1]["close"]
+            if symbol:
+                self.logger.debug(
+                    f"[{symbol}] ⚠️ Using candle close price {current_price:.4f} for imbalance check (no real-time price)"
+                )
         val_high = profile.get("value_area_high", current_price)
         val_low = profile.get("value_area_low", current_price)
 
         # FABIAN IMBALANCE: Require at least 2 of 3 criteria
-        recent_candles = df_5m.tail(5)
+        recent_candles = df_analysis.tail(self.momentum_window_short)
 
         # 1. Multiple closes outside VA
         closes_above_vah = sum(
@@ -484,7 +614,11 @@ class AggressiveScalpingStrategy:
         # This would require order flow analysis - for now, use volume increase
         recent_volume = recent_candles["volume"].mean()
         older_volume = (
-            df_5m.iloc[-10:-5]["volume"].mean() if len(df_5m) >= 10 else recent_volume
+            df_analysis.iloc[-self.momentum_window_long : -self.momentum_window_short][
+                "volume"
+            ].mean()
+            if len(df_analysis) >= self.momentum_window_long
+            else recent_volume
         )
         volume_expansion = (
             recent_volume > older_volume * self.volume_expansion_multiplier
@@ -513,7 +647,9 @@ class AggressiveScalpingStrategy:
         val_low = profile.get("value_area_low", current_price)
 
         # Check recent candles for acceptance outside VA
-        recent_candles = df_5m.tail(5)  # Check last 5 candles for acceptance
+        recent_candles = df_analysis.tail(
+            self.momentum_window_short
+        )  # Check last N candles for acceptance
         closes_above_vah = sum(
             1 for _, candle in recent_candles.iterrows() if candle["close"] > val_high
         )
@@ -529,31 +665,17 @@ class AggressiveScalpingStrategy:
             # Short: Price accepted below VAL (multiple closes below VAL, still below)
             direction = "short"
 
-        # VWAP can be secondary confirmation if available, but not the driver
-        if direction and "vwap" in df_1m.columns and not df_1m.empty:
-            current_vwap = df_1m.iloc[-1]["vwap"]
-            if (direction == "long" and current_vwap > val_low) or (
-                direction == "short" and current_vwap < val_high
-            ):
-                self.logger.debug(
-                    f"[{self.__class__.__name__}] VWAP confirms {direction} direction"
-                )
-            # VWAP disagreement doesn't invalidate signal, just log it
-
-        # Calculate confidence - simplified for VWAP strategy
-        confidence = 0.8 if direction else 0.0
-
         return {
             "is_imbalanced": is_imbalanced,
             "direction": direction,
-            "confidence": confidence,
+            "confidence": 0.8,
             "profile": profile,
             "current_price": current_price,
         }
 
     async def find_entry_location(
         self,
-        df_5m: pd.DataFrame,
+        df_analysis: pd.DataFrame,
         direction: str,
         profile: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
         df_profile: Optional[pd.DataFrame] = None,
@@ -564,10 +686,10 @@ class AggressiveScalpingStrategy:
         Find entry location using volume profile (LVNs, swing points).
 
         Args:
-            df_5m: 5-minute candles (for swing points)
+            df_analysis: Analysis timeframe candles (configurable: 5m, 15m, etc.)
             direction: 'long' or 'short'
             profile: Volume profile data
-            df_profile: Optional profile timeframe candles (if None, uses df_5m)
+            df_profile: Optional profile timeframe candles (if None, uses df_analysis)
 
         Returns:
             Dict with entry location details
@@ -586,15 +708,25 @@ class AggressiveScalpingStrategy:
             }
 
         # Use profile timeframe for current price if available
-        profile_df = df_profile if df_profile is not None else df_5m
-        current_price = profile_df.iloc[-1]["close"]
+        # Get real-time price for entry location calculation
+        from ..core.price_cache import get_price_cache
+
+        price_cache = get_price_cache()
+        current_price = price_cache.get_price(symbol)
+
+        if current_price is None:
+            profile_df = df_profile if df_profile is not None else df_analysis
+            current_price = profile_df.iloc[-1]["close"]
+            self.logger.debug(
+                f"[{symbol}] ⚠️ Using candle close price {current_price:.4f} for entry location (no real-time price)"
+            )
         lvns = profile.get("lvns", [])
         poc = profile.get("poc", current_price)
         val_low = profile.get("value_area_low", current_price)
         val_high = profile.get("value_area_high", current_price)
 
         # Find swing points
-        swings = self.order_flow.find_swing_points(df_5m, lookback=20)
+        swings = self.order_flow.find_swing_points(df_analysis, lookback=20)
 
         # Determine entry location based on direction
         entry_price = None
@@ -602,7 +734,7 @@ class AggressiveScalpingStrategy:
         take_profit = None
 
         # Calculate ATR for dynamic SL sizing (CPU-bound, move to thread)
-        atr_1m = await asyncio.to_thread(self._calculate_atr, df_5m, period=14)
+        atr_1m = await asyncio.to_thread(self._calculate_atr, df_analysis, period=14)
         self.logger.debug(f"[{symbol}] ATR calculated: {atr_1m:.6f}")
 
         # Calculate pivot points for structural SL/TP levels
@@ -831,7 +963,7 @@ class AggressiveScalpingStrategy:
 
     def detect_breakout(
         self,
-        df_5m: pd.DataFrame,
+        df_analysis: pd.DataFrame,
         direction: str,
         profile: Optional[Dict[str, any]] = None,  # pyright: ignore[reportGeneralTypeIssues]
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
@@ -839,14 +971,14 @@ class AggressiveScalpingStrategy:
         Detect Fabian breakout: must occur from balance edge and break VAH/VAL/LVN.
 
         Args:
-            df_5m: 5-minute candles
+            df_analysis: Analysis timeframe candles (configurable: 5m, 15m, etc.)
             direction: Expected direction ('long' or 'short')
             profile: Volume profile data for location-aware breakout
 
         Returns:
             Dict with breakout detection results
         """
-        if len(df_5m) < 10 or not profile:
+        if len(df_analysis) < 10 or not profile:
             return {
                 "has_breakout": False,
                 "breakout_price": None,
@@ -859,9 +991,11 @@ class AggressiveScalpingStrategy:
         lvns = profile.get("lvns", [])
 
         # Get recent candles for breakout analysis
-        recent = df_5m.tail(10).copy()
+        recent = df_analysis.tail(self.breakout_analysis_window).copy()
         latest = recent.iloc[-1]
-        prev_candle = recent.iloc[-2] if len(recent) >= 2 else latest
+        prev_candle = (
+            recent.iloc[-2] if len(recent) >= self.min_prev_candle_check else latest
+        )
 
         # FABIAN BREAKOUT: Must occur from balance edge and break VAH/VAL/LVN
         has_breakout = False
@@ -1098,7 +1232,7 @@ class AggressiveScalpingStrategy:
     async def generate_signal(
         self,
         symbol: str,
-        df_5m: pd.DataFrame,
+        df_analysis: pd.DataFrame,
         df_1m: pd.DataFrame,
         df_profile: Optional[pd.DataFrame] = None,
         timestamp: Optional[datetime] = None,
@@ -1111,7 +1245,7 @@ class AggressiveScalpingStrategy:
 
         Args:
             symbol: Trading symbol
-            df_5m: 5-minute candles for breakout analysis
+            df_analysis: Analysis timeframe candles (configurable: 5m, 15m, etc.)
             df_1m: 1-minute candles for aggression detection and micro-conditions
             df_profile: Optional profile timeframe candles
             timestamp: Optional datetime for backtesting
@@ -1136,13 +1270,22 @@ class AggressiveScalpingStrategy:
 
         # Step 1: Analyze market state (Fabian filter) - CPU-intensive, move to thread
         market_state = await asyncio.to_thread(
-            self.analyze_market_state, df_5m, df_1m, df_profile
+            self.analyze_market_state, df_analysis, df_1m, df_profile, symbol
         )
 
         if not market_state["is_imbalanced"]:
-            # Use profile dataframe if available, otherwise use 5m data
-            price_df = df_profile if df_profile is not None else df_5m
-            current_price = price_df.iloc[-1]["close"]
+            # Get REAL-TIME current price from websocket cache (not candle close!)
+            from ..core.price_cache import get_price_cache
+
+            price_cache = get_price_cache()
+            current_price = price_cache.get_price(symbol)
+            if current_price is None:
+                # Fallback to last candle close if no real-time price available
+                price_df = df_profile if df_profile is not None else df_analysis
+                current_price = price_df.iloc[-1]["close"]
+                self.logger.debug(
+                    f"[{symbol}] ⚠️ Using candle close price {current_price:.4f} (no real-time price)"
+                )
             profile = market_state.get("profile")
             val_low = (
                 profile.get("value_area_low", current_price)
@@ -1188,10 +1331,10 @@ class AggressiveScalpingStrategy:
 
         # Step 2: Detect breakout from balance edge - CPU-intensive, move to thread
         breakout = await asyncio.to_thread(
-            self.detect_breakout, df_5m, direction, profile
+            self.detect_breakout, df_analysis, direction, profile
         )
 
-        if not breakout["has_breakout"]:
+        if not breakout["has_breakout"] and self.breakout_confirmation:
             self.logger.debug(
                 f"[{symbol}] ❌ No breakout from balance detected. Waiting for structural breakout."
             )
@@ -1201,7 +1344,7 @@ class AggressiveScalpingStrategy:
         if self.fabian_mode == "strict":
             validation_passed = await asyncio.to_thread(
                 self._strict_breakout_validation,
-                df_5m,
+                df_analysis,
                 direction,
                 market_state,
                 breakout,
@@ -1267,14 +1410,14 @@ class AggressiveScalpingStrategy:
         elif direction == "short" and aggression.get("sell_aggression", False):
             has_order_flow = True
 
-        if not has_order_flow:
+        if not has_order_flow and self.order_flow_confirmation:
             self.logger.debug(
                 f"[{symbol}] ❌ No order-flow confirmation detected. Waiting for aggression."
             )
             return None
 
         self.logger.info(
-            f"[{symbol}] 💥 ORDER-FLOW CONFIRMED: {direction.upper()} aggression detected"
+            f"[{symbol}] 💥 ORDER-FLOW CONFIRMED: {direction.upper()} aggression detected (mode: {self.fabian_mode}) order_flow_confirmation: {self.order_flow_confirmation}"
         )
 
         # Step 4: Check for failure conditions (Fabian acceptance vs failure)
@@ -1282,13 +1425,15 @@ class AggressiveScalpingStrategy:
         current_price = (
             df_profile.iloc[-1]["close"]
             if df_profile is not None
-            else df_5m.iloc[-1]["close"]
+            else df_analysis.iloc[-1]["close"]
         )
         val_high = profile.get("value_area_high", current_price)
         val_low = profile.get("value_area_low", current_price)
 
         # Failure condition 1: Price closed back inside value area
-        latest_close = df_5m.iloc[-1]["close"]
+        # 1m acceptance back into VA = failure
+        # 5m close back into VA = already too late
+        latest_close = df_1m.iloc[-1]["close"]
         if val_low <= latest_close <= val_high:
             self.logger.debug(
                 f"[{symbol}] ❌ FAILURE: Price closed back inside value area ({latest_close:.4f} within [{val_low:.4f}, {val_high:.4f}])"
@@ -1332,7 +1477,7 @@ class AggressiveScalpingStrategy:
 
         # Find entry location using volume profile (pullback to broken level)
         location = await self.find_entry_location(
-            df_5m,
+            df_analysis,
             direction,
             market_state["profile"],
             df_profile,
@@ -1346,7 +1491,7 @@ class AggressiveScalpingStrategy:
             return None
 
         # TODO: Implement Fabian heat exit in position management
-        # if unrealized_loss > 0.3 * atr_1m and not reaction_detected:
+        # if unrealized_loss > self.heat_exit_atr_multiplier * atr_1m and not reaction_detected:
         #     exit_trade("Fabian heat stop")
         # This protects against low RR setups and allows wide structural SLs safely
 
@@ -1451,7 +1596,9 @@ class AggressiveScalpingStrategy:
             return False
 
         # Analyze recent trades for micro-conditions
-        latest_trades = recent_trades[-20:]  # Use last 20 trades for analysis
+        latest_trades = recent_trades[
+            -self.micro_trades_window :
+        ]  # Use configurable window for micro-analysis
 
         # Define entry zone (small range around entry price)
         entry_zone_buffer = entry_price * self.entry_zone_buffer_pct
@@ -1472,7 +1619,8 @@ class AggressiveScalpingStrategy:
 
         # Absorption = multiple trades at entry level with above-average volume
         has_absorption = (
-            len(absorption_trades) >= 3  # At least 3 trades at entry level
+            len(absorption_trades)
+            >= self.absorption_min_trades  # At least N trades at entry level
             and absorption_volume > avg_trade_size * 2  # Above-average volume
         )
 
@@ -1506,7 +1654,8 @@ class AggressiveScalpingStrategy:
             pullback_detected = (
                 first_avg_dir * price_direction < 0  # First half against direction
                 and second_avg_dir * price_direction > 0  # Second half with direction
-                and abs(first_avg_dir) > entry_price * 0.0001  # Meaningful movement
+                and abs(first_avg_dir)
+                > entry_price * self.micro_movement_threshold  # Meaningful movement
             )
 
             if pullback_detected:
@@ -1534,9 +1683,12 @@ class AggressiveScalpingStrategy:
             # Failed continuation: Strong initial momentum followed by reversal
             expected_direction = 1 if direction == "long" else -1
             failed_continuation = (
-                first_momentum > second_momentum * 1.5  # Strong initial volume
+                first_momentum
+                > second_momentum
+                * self.failed_continuation_multiplier  # Strong initial volume
                 and price_change * expected_direction < 0  # But price reverses
-                and abs(price_change) > entry_price * 0.0002  # Meaningful reversal
+                and abs(price_change)
+                > entry_price * self.micro_reversal_threshold  # Meaningful reversal
             )
 
             if failed_continuation:
@@ -1569,7 +1721,7 @@ class AggressiveScalpingStrategy:
 
     def _strict_breakout_validation(
         self,
-        df_5m: pd.DataFrame,
+        df_analysis: pd.DataFrame,
         direction: str,
         market_state: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
         breakout: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
@@ -1595,13 +1747,16 @@ class AggressiveScalpingStrategy:
             self.breakout_size_multiplier, 1.1
         )  # Max 10% for strict
 
-        range_expansion = (df_5m.iloc[-1]["high"] - df_5m.iloc[-1]["low"]) > df_5m.iloc[
-            -11:-1
-        ]["high"].sub(df_5m.iloc[-11:-1]["low"]).mean() * strict_range_multiplier
+        range_expansion = (
+            df_analysis.iloc[-1]["high"] - df_analysis.iloc[-1]["low"]
+        ) > df_analysis.iloc[-self.range_expansion_window : -1]["high"].sub(
+            df_analysis.iloc[-self.range_expansion_window : -1]["low"]
+        ).mean() * strict_range_multiplier
 
         volume_expansion = (
-            df_5m.iloc[-1]["volume"]
-            > df_5m.iloc[-11:-1]["volume"].mean() * strict_volume_multiplier
+            df_analysis.iloc[-1]["volume"]
+            > df_analysis.iloc[-self.range_expansion_window : -1]["volume"].mean()
+            * strict_volume_multiplier
         )
 
         # Fabian logic: If both volume and range expansion are false, return False. If one is true, then move on to the next check.
@@ -1613,20 +1768,23 @@ class AggressiveScalpingStrategy:
 
         # 2. MARKET STATE ALIGNMENT - breakout should align with broader trend
         # RELAXED: Make trend alignment less strict for strict mode
-        recent_trend = self._analyze_recent_trend(df_5m, direction)
+        recent_trend = self._analyze_recent_trend(df_analysis, direction)
         self.logger.debug(
             f"[STRICT] 📊 Trend analysis: aligned={recent_trend['aligned']}, strength={recent_trend['strength']:.2f}"
         )
 
-        # Allow breakouts if trend strength is weak (< 0.1) or if aligned
-        if not recent_trend["aligned"] and recent_trend["strength"] > 0.1:
+        # Allow breakouts if trend strength is weak or if aligned
+        if (
+            not recent_trend["aligned"]
+            and recent_trend["strength"] > self.weak_trend_strength_threshold
+        ):
             self.logger.debug(
                 f"[STRICT] ❌ Breakout not aligned with recent trend (strength: {recent_trend['strength']:.2f})"
             )
             return False
 
         # 3. BREAKOUT TIMING - evaluate using real market data
-        session_quality = self._evaluate_breakout_timing(df_5m, symbol)
+        session_quality = self._evaluate_breakout_timing(df_analysis, symbol)
         self.logger.debug(f"[STRICT] ⏰ Session timing quality: {session_quality:.2f}")
         if session_quality < self.breakout_timing_threshold:
             self.logger.debug(
@@ -1636,12 +1794,13 @@ class AggressiveScalpingStrategy:
 
         # 4. VOLATILITY CONFIRMATION - breakout should occur during increasing volatility
         # RELAXED: Make volatility check less strict
-        volatility_trend = self._check_volatility_trend(df_5m)
+        volatility_trend = self._check_volatility_trend(df_analysis)
         self.logger.debug(
             f"[STRICT] 📈 Volatility trend: increasing={volatility_trend['increasing']}, ratio={volatility_trend['ratio']:.2f}"
         )
         if (
-            not volatility_trend["increasing"] and volatility_trend["ratio"] < 0.9
+            not volatility_trend["increasing"]
+            and volatility_trend["ratio"] < self.volatility_decrease_allowance
         ):  # Allow if not strongly decreasing
             self.logger.debug(
                 f"[STRICT] ❌ Volatility not increasing (trend: {volatility_trend['ratio']:.2f})"
@@ -1671,12 +1830,12 @@ class AggressiveScalpingStrategy:
         return True
 
     def _analyze_recent_trend(
-        self, df_5m: pd.DataFrame, direction: str
+        self, df_analysis: pd.DataFrame, direction: str
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """Analyze if recent trend aligns with breakout direction."""
-        recent_prices = df_5m.tail(20)["close"]
+        recent_prices = df_analysis.tail(self.trend_analysis_window)["close"]
 
-        if len(recent_prices) < 10:
+        if len(recent_prices) < self.momentum_window_long:
             return {"aligned": True, "strength": 0.5}
 
         # Calculate trend strength using linear regression slope
@@ -1696,7 +1855,7 @@ class AggressiveScalpingStrategy:
         }
 
     def _evaluate_breakout_timing(
-        self, df_5m: pd.DataFrame, symbol: Optional[str] = None
+        self, df_analysis: pd.DataFrame, symbol: Optional[str] = None
     ) -> float:
         """Evaluate timing quality using real market data (0-1 scale)."""
         from ..core.price_cache import get_price_cache
@@ -1723,11 +1882,14 @@ class AggressiveScalpingStrategy:
                 best_ask = asks[0][0] if asks else float("inf")
                 spread = (best_ask - best_bid) / best_bid if best_bid > 0 else 1.0
                 spread_score = max(
-                    0, 1.0 - (spread * 100)
+                    0, 1.0 - (spread * self.spread_score_multiplier)
                 )  # Tighter spread = higher score
 
                 # Order book depth (more levels = better liquidity)
-                depth_score = min(len(bids) + len(asks), 20) / 20.0  # Normalize to 0-1
+                depth_score = (
+                    min(len(bids) + len(asks), self.max_orderbook_depth)
+                    / self.max_orderbook_depth
+                )  # Normalize to 0-1
 
                 # Bid/ask volume balance (prefer balanced markets)
                 bid_volume = sum(size for _, size in bids[:5])
@@ -1763,8 +1925,8 @@ class AggressiveScalpingStrategy:
                     time_span / (len(trade_times) - 1) if len(trade_times) > 1 else 60
                 )
                 frequency_score = max(
-                    0, 1.0 - (avg_interval / 60.0)
-                )  # Prefer < 60s intervals
+                    0, 1.0 - (avg_interval / self.preferred_trade_interval)
+                )  # Prefer frequent trading
 
             # Trade size consistency (prefer consistent participation)
             size_score = 0.5  # Default
@@ -1795,8 +1957,8 @@ class AggressiveScalpingStrategy:
             )
 
         # 3. PRICE ACTION STABILITY (25% weight)
-        if len(df_5m) >= 10:
-            recent = df_5m.tail(5)
+        if len(df_analysis) >= self.momentum_window_long:
+            recent = df_analysis.tail(self.momentum_window_short)
             # Price volatility (prefer moderate volatility)
             returns = recent["close"].pct_change().dropna()
             volatility = returns.std()
@@ -1830,7 +1992,8 @@ class AggressiveScalpingStrategy:
         # Normalize based on factors used
         if factors_used > 0:
             timing_score = timing_score / (
-                factors_used * 0.25 + 0.5
+                factors_used * self.timing_normalization_factor
+                + self.timing_normalization_base
             )  # Adjust for missing factors
             timing_score = max(0.1, min(0.95, timing_score))  # Reasonable bounds
         else:
@@ -1842,10 +2005,20 @@ class AggressiveScalpingStrategy:
 
         return timing_score
 
-    def _check_volatility_trend(self, df_5m: pd.DataFrame) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
+    def _check_volatility_trend(self, df_analysis: pd.DataFrame) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """Check if volatility is increasing leading up to breakout."""
-        recent_ranges = df_5m.tail(10)["high"] - df_5m.tail(10)["low"]
-        older_ranges = df_5m.iloc[-20:-10]["high"] - df_5m.iloc[-20:-10]["low"]
+        recent_ranges = (
+            df_analysis.tail(self.volatility_short_window)["high"]
+            - df_analysis.tail(self.volatility_short_window)["low"]
+        )
+        older_ranges = (
+            df_analysis.iloc[
+                -self.volatility_long_window : -self.volatility_short_window
+            ]["high"]
+            - df_analysis.iloc[
+                -self.volatility_long_window : -self.volatility_short_window
+            ]["low"]
+        )
 
         if len(older_ranges) == 0:
             return {"increasing": True, "ratio": 1.0}
@@ -2034,8 +2207,8 @@ class AggressiveScalpingStrategy:
         if len(df_1m) < 3:
             return False
 
-        # Check recent candles for wick rejection at entry level
-        recent_candles = df_1m.tail(3)
+        # Check recent candles for wick rejection at entry level (decision window)
+        recent_candles = df_1m.tail(self.execution_decision_candles)
 
         for _, candle in recent_candles.iterrows():
             # Check if price touched entry level
@@ -2067,9 +2240,9 @@ class AggressiveScalpingStrategy:
         self, df_1m: pd.DataFrame, direction: str
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """Detect if momentum is stalling or shifting against the direction."""
-        recent_closes = df_1m.tail(5)["close"]
+        recent_closes = df_1m.tail(self.execution_decision_candles)["close"]
 
-        if len(recent_closes) < 5:
+        if len(recent_closes) < self.execution_decision_candles // 2:
             return {"stalled": False, "strength": 0.0}
 
         # Calculate momentum as rate of change
@@ -2099,7 +2272,7 @@ class AggressiveScalpingStrategy:
         self, df_1m: pd.DataFrame, entry_price: float, direction: str
     ) -> bool:
         """Detect failed auction where market tests level but fails to sustain move."""
-        recent_candles = df_1m.tail(3)
+        recent_candles = df_1m.tail(self.execution_decision_candles)
 
         # Look for pattern where price approaches entry level but reverses
         entry_touches = 0
