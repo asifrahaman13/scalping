@@ -19,16 +19,22 @@ class OrderFlowAnalyzer:
         self,
         london_filter: int = 20,
         new_york_filter: int = 30,
+        bid_defense_multiplier: float = 2.5,
+        ask_defense_multiplier: float = 2.5,
         logger: Optional[logging.Logger] = None,
     ):
         """
         Args:
             london_filter: Minimum contract size for London session (default 20)
             new_york_filter: Minimum contract size for New York session (default 30)
+            bid_defense_multiplier: Threshold for strong bid defense
+            ask_defense_multiplier: Threshold for strong ask defense
             logger: Optional logger instance
         """
         self.london_filter = london_filter
         self.new_york_filter = new_york_filter
+        self.bid_defense_multiplier = bid_defense_multiplier
+        self.ask_defense_multiplier = ask_defense_multiplier
         self.logger = logger or logging.getLogger(__name__)
 
         # Configuration for smart aggression detection
@@ -243,12 +249,9 @@ class OrderFlowAnalyzer:
         top_bid_size = bids[0][1]
         top_ask_size = asks[0][1]
 
-        # --- defense thresholds ---
-        BID_DEFENSE_MULTIPLIER = 2.5
-        ASK_DEFENSE_MULTIPLIER = 2.5
-
-        strong_bid_defense = top_bid_size >= avg_bid * BID_DEFENSE_MULTIPLIER
-        strong_ask_defense = top_ask_size >= avg_ask * ASK_DEFENSE_MULTIPLIER
+        # --- defense thresholds (configurable) ---
+        strong_bid_defense = top_bid_size >= avg_bid * self.bid_defense_multiplier
+        strong_ask_defense = top_ask_size >= avg_ask * self.ask_defense_multiplier
 
         # --- veto logic ---
         if direction == "long" and strong_ask_defense:

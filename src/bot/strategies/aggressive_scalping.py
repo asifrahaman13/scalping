@@ -290,6 +290,8 @@ class AggressiveScalpingStrategy:
         self.order_flow = OrderFlowAnalyzer(
             london_filter=strategy_config.get("london_filter", 20),
             new_york_filter=strategy_config.get("new_york_filter", 30),
+            bid_defense_multiplier=strategy_config.get("bid_defense_multiplier", 2.5),
+            ask_defense_multiplier=strategy_config.get("ask_defense_multiplier", 2.5),
             logger=self.logger,
         )
 

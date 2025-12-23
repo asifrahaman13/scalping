@@ -561,6 +561,8 @@ strategy:
 
     london_filter: 20  # Minimum contract size for London session - Lowered from 20 to get more trades
     new_york_filter: 30  # Minimum contract size for New York session - Lowered from 30 to get more trades
+    bid_defense_multiplier: 2.5  # Threshold for strong bid defense in order flow veto
+    ask_defense_multiplier: 2.5  # Threshold for strong ask defense in order flow veto
     breakout_volume_multiplier: 1.2  # Volume multiplier for breakout detection - Lowered from 1.2 to get more trades
     out_of_balance_buffer: 0.0015  # Buffer for breakout detection (0.05% instead of 0.15%) - Reduced for wider VA
     vwap_min_distance_percent: 0.02  # Minimum percentage distance between VWAP and current price (1% = 0.01)
