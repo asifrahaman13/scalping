@@ -37,7 +37,7 @@ Fixed Issues:
 import pandas as pd
 import numpy as np
 from typing import Dict, Optional, List
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timezone, timedelta
 import logging
 import asyncio
 import os
@@ -2347,17 +2347,25 @@ class AggressiveScalpingStrategy:
                 )
 
             if pivot_data:
-                # Cache in Redis with 8-hour TTL
+                # Cache in Redis until end of current UTC day
                 try:
                     # Convert to strings for Redis storage
                     cache_data = {k: str(v) for k, v in pivot_data.items()}
                     await price_cache.redis_client.hset(cache_key, mapping=cache_data)  # type: ignore
+
+                    now_utc = datetime.now(timezone.utc)
+                    end_of_day = datetime.combine(
+                        now_utc.date() + timedelta(days=1),
+                        time(0, 0, tzinfo=timezone.utc),
+                    )
+                    ttl_seconds = max(int((end_of_day - now_utc).total_seconds()), 300)
+
                     await price_cache.redis_client.expire(
-                        cache_key, 28800
-                    )  # 8 hours TTL
+                        cache_key, ttl_seconds
+                    )  # expire at end of UTC day
 
                     self.logger.debug(
-                        f"[PIVOT] Cached pivot points for {symbol} (8h TTL)"
+                        f"[PIVOT] Cached pivot points for {symbol} (TTL {ttl_seconds}s until UTC day end)"
                     )
                 except Exception as e:
                     self.logger.debug(f"Could not cache pivot points for {symbol}: {e}")
