@@ -8,7 +8,6 @@ import time
 import asyncio
 from datetime import datetime
 from typing import Dict, Optional, Tuple, List, Any
-from threading import Lock
 import logging
 import json
 
@@ -64,23 +63,8 @@ class PriceCache:
             decode_responses=True,
         )
 
-        # Thread-safe storage for price data (memory cache)
-        # Format: {symbol: (price, timestamp)}
-        self._price_cache: Dict[str, Tuple[float, float]] = {}
-
-        # Thread-safe storage for order book data (memory cache)
-        # Format: {symbol: (order_book_data, timestamp)}
-        # order_book_data: {'bids': [[price, size], ...], 'asks': [[price, size], ...]}
-        self._order_book_cache: Dict[
-            str, Tuple[Dict[str, List[List[float]]], float]
-        ] = {}
-
-        # Thread-safe storage for trade data (memory cache)
-        # Format: {symbol: [trade_data, trade_data, ...]}
-        # trade_data: {'timestamp': int, 'price': float, 'quantity': float, 'is_buy': bool}
-        self._trade_cache: Dict[str, List[Dict[str, Any]]] = {}
-
-        self._lock = Lock()
+        # Async lock for Redis operations (serialize optional critical sections)
+        self._lock = asyncio.Lock()
 
         # Redis keys
         self._redis_keys = {
@@ -101,16 +85,11 @@ class PriceCache:
             symbol: Trading symbol (e.g., "BTCUSDT")
             price: Current price
         """
-        with self._lock:
-            timestamp = time.time()
-            self._price_cache[symbol] = (price, timestamp)
 
-            # Commented out to reduce log noise - price updates happen very frequently
-            # if self.logger.isEnabledFor(logging.DEBUG):
-            #     self.logger.debug(f"Updated price for {symbol}: {price:.6f}")
-
-            # Persist price updates to Redis asynchronously
-            asyncio.create_task(self._persist_price_to_redis(symbol, price, timestamp))
+        # self.logger.debug(f"Updating price for {symbol}: {price}")
+        timestamp = time.time()
+        # Persist price updates to Redis asynchronously
+        asyncio.create_task(self._persist_price_to_redis(symbol, price, timestamp))
 
     async def update_order_book(
         self, symbol: str, order_book: Dict[str, List[List[float]]]
@@ -122,22 +101,19 @@ class PriceCache:
             symbol: Trading symbol (e.g., "BTCUSDT")
             order_book: Order book data {'bids': [[price, size], ...], 'asks': [[price, size], ...]}
         """
-        with self._lock:
-            timestamp = time.time()
-            self._order_book_cache[symbol] = (order_book, timestamp)
+        timestamp = time.time()
+        # Persist order book updates to Redis asynchronously
+        asyncio.create_task(
+            self._persist_order_book_to_redis(symbol, order_book, timestamp)
+        )
 
-            # Persist order book updates to Redis asynchronously
-            asyncio.create_task(
-                self._persist_order_book_to_redis(symbol, order_book, timestamp)
-            )
-
-            # Commented out to reduce log noise - order book updates happen frequently
-            # if self.logger.isEnabledFor(logging.DEBUG):
-            #     self.logger.debug(
-            #         f"📊 Updated order book for {symbol}: "
-            #         f"{len(order_book.get('bids', []))} bids, "
-            #         f"{len(order_book.get('asks', []))} asks"
-            #     )
+        # Commented out to reduce log noise - order book updates happen frequently
+        # if self.logger.isEnabledFor(logging.DEBUG):
+        #     self.logger.debug(
+        #         f"📊 Updated order book for {symbol}: "
+        #         f"{len(order_book.get('bids', []))} bids, "
+        #         f"{len(order_book.get('asks', []))} asks"
+        #     )
 
     async def _persist_price_to_redis(
         self, symbol: str, price: float, timestamp: float
@@ -214,194 +190,139 @@ class PriceCache:
         except Exception as e:
             self.logger.error(f"Error persisting order book to Redis for {symbol}: {e}")
 
-    def get_price(self, symbol: str) -> Optional[float]:
-        """
-        Get current price for a symbol.
-
-        Args:
-            symbol: Trading symbol
-
-        Returns:
-            Current price if available and not stale, None otherwise
-        """
-        with self._lock:
-            if symbol not in self._price_cache:
+    async def _get_price_from_redis(self, symbol: str) -> Optional[Tuple[float, float]]:
+        """Fetch price from Redis and return (price, timestamp)."""
+        try:
+            raw = await self.redis_client.hget(self._redis_keys["prices"], symbol)  # type: ignore
+            if not raw:
                 return None
-
-            price, timestamp = self._price_cache[symbol]
-
-            # Check if data is stale
-            if time.time() - timestamp > self.cache_timeout:
-                self.logger.debug(
-                    f"Stale price data for {symbol}, age: {time.time() - timestamp:.1f}s"
-                )
-                # Remove stale data
-                del self._price_cache[symbol]
+            data = json.loads(raw)
+            price = data.get("price")
+            timestamp = data.get("timestamp")
+            if price is None or timestamp is None:
                 return None
+            # Stale check
+            if time.time() - float(timestamp) > self.cache_timeout:
+                return None
+            return float(price), float(timestamp)
+        except Exception as e:
+            self.logger.error(f"Error fetching price from Redis for {symbol}: {e}")
+            return None
 
+    async def get_price(self, symbol: str) -> Optional[float]:
+        """
+        Get current price for a symbol. Falls back to Redis if local cache is stale/missing.
+        """
+        redis_price = await self._get_price_from_redis(symbol)
+        if redis_price:
+            price, _ = redis_price
             return price
+        return None
 
-    def get_price_with_timestamp(self, symbol: str) -> Optional[Tuple[float, float]]:
-        """
-        Get price and timestamp for a symbol.
-
-        Args:
-            symbol: Trading symbol
-
-        Returns:
-            Tuple of (price, timestamp) if available and not stale, None otherwise
-        """
-        with self._lock:
-            if symbol not in self._price_cache:
-                return None
-
-            price, timestamp = self._price_cache[symbol]
-
-            # Check if data is stale
-            if time.time() - timestamp > self.cache_timeout:
-                self.logger.warning(
-                    f"Stale price data for {symbol}, age: {time.time() - timestamp:.1f}s"
-                )
-                del self._price_cache[symbol]
-                return None
-
+    async def get_price_with_timestamp(
+        self, symbol: str
+    ) -> Optional[Tuple[float, float]]:
+        """Get price and timestamp directly from Redis."""
+        redis_price = await self._get_price_from_redis(symbol)
+        if redis_price:
+            price, timestamp = redis_price
             return price, timestamp
+        return None
 
-    def has_fresh_price(self, symbol: str) -> bool:
-        """
-        Check if we have fresh price data for a symbol.
+    async def has_fresh_price(self, symbol: str) -> bool:
+        """Check if fresh price is available (memory or Redis)."""
+        price = await self.get_price(symbol)
+        return price is not None
 
-        Args:
-            symbol: Trading symbol
-
-        Returns:
-            True if fresh price data is available
-        """
-        with self._lock:
-            if symbol not in self._price_cache:
-                return False
-
-            _, timestamp = self._price_cache[symbol]
-            return time.time() - timestamp <= self.cache_timeout
-
-    def get_all_prices(self) -> Dict[str, float]:
-        """
-        Get all fresh prices.
-
-        Returns:
-            Dictionary of symbol -> price for all fresh data
-        """
-        with self._lock:
+    async def get_all_prices(self) -> Dict[str, float]:
+        """Get all fresh prices from Redis (filters by cache_timeout)."""
+        try:
+            data = await self.redis_client.hgetall(self._redis_keys["prices"])  # type: ignore
             current_time = time.time()
-            fresh_prices = {}
-
-            # Clean up stale data while iterating
-            stale_symbols = []
-            for symbol, (price, timestamp) in self._price_cache.items():
-                if current_time - timestamp <= self.cache_timeout:
-                    fresh_prices[symbol] = price
-                else:
-                    stale_symbols.append(symbol)
-
-            # Remove stale data
-            for symbol in stale_symbols:
-                del self._price_cache[symbol]
-
-            if stale_symbols:
-                self.logger.debug(
-                    f"Cleaned up {len(stale_symbols)} stale price entries"
-                )
-
+            fresh_prices: Dict[str, float] = {}
+            for symbol, raw in data.items():
+                try:
+                    parsed = json.loads(raw)
+                    price = parsed.get("price")
+                    timestamp = parsed.get("timestamp")
+                    if price is None or timestamp is None:
+                        continue
+                    if current_time - float(timestamp) <= self.cache_timeout:
+                        fresh_prices[symbol] = float(price)
+                except Exception:
+                    continue
             return fresh_prices
+        except Exception as e:
+            self.logger.error(f"Error getting all prices from Redis: {e}")
+            return {}
 
-    def clear(self) -> None:
-        """Clear all cached price data."""
-        with self._lock:
-            cleared_count = len(self._price_cache)
-            self._price_cache.clear()
-            self.logger.info(f"Cleared {cleared_count} price cache entries")
+    async def clear(self) -> None:
+        """Clear price data from Redis."""
+        try:
+            await self.redis_client.delete(self._redis_keys["prices"])  # type: ignore
+            self.logger.info("Cleared price cache entries in Redis")
+        except Exception as e:
+            self.logger.error(f"Error clearing price cache in Redis: {e}")
 
-    def get_cache_stats(self) -> Dict:
-        """
-        Get cache statistics.
-
-        Returns:
-            Dictionary with cache statistics
-        """
-        with self._lock:
-            current_time = time.time()
-            fresh_count = 0
-            stale_count = 0
-
-            for _, (_, timestamp) in self._price_cache.items():
-                if current_time - timestamp <= self.cache_timeout:
-                    fresh_count += 1
-                else:
-                    stale_count += 1
-
+    async def get_cache_stats(self) -> Dict:
+        """Get cache statistics from Redis."""
+        try:
+            total_entries = await self.redis_client.hlen(self._redis_keys["prices"])  # type: ignore
             return {
-                "total_entries": len(self._price_cache),
-                "fresh_entries": fresh_count,
-                "stale_entries": stale_count,
+                "total_entries": total_entries,
+                "cache_timeout": self.cache_timeout,
+            }
+        except Exception as e:
+            self.logger.error(f"Error getting price cache stats from Redis: {e}")
+            return {
+                "total_entries": 0,
                 "cache_timeout": self.cache_timeout,
             }
 
-    def get_order_book(self, symbol: str) -> Optional[Dict[str, List[List[float]]]]:
-        """
-        Get cached order book data for a symbol.
-
-        Args:
-            symbol: Trading symbol
-
-        Returns:
-            Order book data if available and fresh, otherwise None
-        """
-        with self._lock:
-            if symbol not in self._order_book_cache:
+    async def _get_order_book_from_redis(
+        self, symbol: str
+    ) -> Optional[Tuple[Dict[str, List[List[float]]], float]]:
+        """Fetch order book from Redis and return (book, timestamp)."""
+        try:
+            raw = await self.redis_client.hget(self._redis_keys["order_books"], symbol)  # type: ignore
+            if not raw:
                 return None
-
-            order_book, timestamp = self._order_book_cache[symbol]
-
-            # Check if data is still fresh
-            if time.time() - timestamp > self.cache_timeout:
-                if self.logger.isEnabledFor(logging.DEBUG):
-                    self.logger.debug(
-                        f"📊 Stale order book data for {symbol} - removing"
-                    )
-                del self._order_book_cache[symbol]
+            data = json.loads(raw)
+            order_book = data.get("order_book")
+            timestamp = data.get("timestamp")
+            if not order_book or timestamp is None:
                 return None
+            if time.time() - float(timestamp) > self.cache_timeout:
+                return None
+            return order_book, float(timestamp)
+        except Exception as e:
+            self.logger.error(f"Error fetching order book from Redis for {symbol}: {e}")
+            return None
 
+    async def get_order_book(
+        self, symbol: str
+    ) -> Optional[Dict[str, List[List[float]]]]:
+        """Get cached order book directly from Redis."""
+        redis_book = await self._get_order_book_from_redis(symbol)
+        if redis_book:
+            order_book, _ = redis_book
             return order_book
+        return None
 
-    def get_order_book_stats(self) -> Dict[str, Any]:  # pyright: ignore[reportGeneralTypeIssues]
-        """
-        Get statistics about cached order book data.
-
-        Returns:
-            Dict with cache statistics
-        """
-        with self._lock:
-            current_time = time.time()
-            total_symbols = len(self._order_book_cache)
-            fresh_symbols = 0
-            stale_symbols = 0
-
-            for symbol, (_, timestamp) in self._order_book_cache.items():
-                if current_time - timestamp <= self.cache_timeout:
-                    fresh_symbols += 1
-                else:
-                    stale_symbols += 1
-
-            fresh_percentage = (
-                (fresh_symbols / total_symbols * 100) if total_symbols > 0 else 0
-            )
-
-        return {
-            "total_symbols": total_symbols,
-            "fresh_symbols": fresh_symbols,
-            "stale_symbols": stale_symbols,
-            "fresh_percentage": fresh_percentage,
-        }
+    async def get_order_book_stats(
+        self,
+    ) -> Dict[str, Any]:  # pyright: ignore[reportGeneralTypeIssues]
+        """Get statistics about cached order book data from Redis."""
+        try:
+            total_symbols = await self.redis_client.hlen(
+                self._redis_keys["order_books"]
+            )  # type: ignore
+            return {
+                "total_symbols": total_symbols,
+            }
+        except Exception as e:
+            self.logger.error(f"Error getting order book stats from Redis: {e}")
+            return {"total_symbols": 0}
 
     async def update_trade(self, symbol: str, trade_data: Dict[str, Any]) -> None:
         """
@@ -411,22 +332,11 @@ class PriceCache:
             symbol: Trading symbol (e.g., "BTCUSDT")
             trade_data: Trade data {'timestamp': int, 'price': float, 'quantity': float, 'is_buy': bool}
         """
-        with self._lock:
-            if symbol not in self._trade_cache:
-                self._trade_cache[symbol] = []
+        # Commented out to reduce log noise - trade updates happen frequently
+        # self.logger.debug(f"📈 Trade update for {symbol}: {trade_data}")
 
-            # Add new trade to the list
-            self._trade_cache[symbol].append(trade_data)
-
-            # Keep only last 100 trades per symbol to prevent memory issues
-            if len(self._trade_cache[symbol]) > 100:
-                self._trade_cache[symbol] = self._trade_cache[symbol][-100:]
-
-            # Commented out to reduce log noise - trade updates happen frequently
-            # self.logger.debug(f"📈 Trade update for {symbol}: {trade_data}")
-
-            # Persist trade data to Redis asynchronously
-            asyncio.create_task(self._persist_trade_to_redis(symbol, trade_data))
+        # Persist trade data to Redis asynchronously
+        asyncio.create_task(self._persist_trade_to_redis(symbol, trade_data))
 
     async def _persist_trade_to_redis(
         self, symbol: str, trade_data: Dict[str, Any]
@@ -473,9 +383,11 @@ class PriceCache:
         except Exception as e:
             self.logger.error(f"Error persisting trade to Redis for {symbol}: {e}")
 
-    def get_recent_trades(self, symbol: str, limit: int = 50) -> List[Dict[str, Any]]:
+    async def get_recent_trades(
+        self, symbol: str, limit: int = 50
+    ) -> List[Dict[str, Any]]:
         """
-        Get recent trades for a symbol from memory cache.
+        Get recent trades for a symbol from Redis.
 
         Args:
             symbol: Trading symbol
@@ -484,10 +396,7 @@ class PriceCache:
         Returns:
             List of recent trade data
         """
-        with self._lock:
-            if symbol in self._trade_cache:
-                return self._trade_cache[symbol][-limit:]
-            return []
+        return await self.get_recent_trades_from_redis(symbol, limit=limit)
 
     async def get_recent_trades_from_redis(
         self, symbol: str, limit: int = 50
@@ -523,56 +432,9 @@ class PriceCache:
 
     async def load_cached_data_from_redis(self) -> None:
         """
-        Load cached data from Redis into memory on startup.
+        No-op: Redis is the source of truth; nothing to preload into memory.
         """
-        try:
-            # Load price data
-            price_data = await self.redis_client.hgetall(self._redis_keys["prices"])  # type: ignore
-            for symbol, raw_data in price_data.items():
-                try:
-                    data = json.loads(raw_data)
-                    price = data["price"]
-                    timestamp = data["timestamp"]
-
-                    # Only load if data is not stale
-                    if time.time() - timestamp <= self.cache_timeout:
-                        self._price_cache[symbol] = (price, timestamp)
-                except (json.JSONDecodeError, KeyError):
-                    continue
-
-            # Load order book data
-            order_book_data = await self.redis_client.hgetall(
-                self._redis_keys["order_books"]
-            )  # type: ignore
-            for symbol, raw_data in order_book_data.items():
-                try:
-                    data = json.loads(raw_data)
-                    order_book = data["order_book"]
-                    timestamp = data["timestamp"]
-
-                    # Only load if data is not stale
-                    if time.time() - timestamp <= self.cache_timeout:
-                        self._order_book_cache[symbol] = (order_book, timestamp)
-                except (json.JSONDecodeError, KeyError):
-                    continue
-
-            # Load trade data
-            # Note: We only load recent trades to avoid memory issues
-            for symbol in await self.redis_client.keys(
-                f"{self._redis_keys['trades']}:*"
-            ):  # type: ignore
-                symbol_name = symbol.split(":")[-1]  # Extract symbol from key
-                trades = await self.get_recent_trades_from_redis(symbol_name, limit=100)
-                if trades:
-                    self._trade_cache[symbol_name] = trades
-
-            self.logger.info(
-                f"Loaded cached data from Redis: {len(self._price_cache)} prices, "
-                f"{len(self._order_book_cache)} order books, {len(self._trade_cache)} trade symbols"
-            )
-
-        except Exception as e:
-            self.logger.error(f"Error loading cached data from Redis: {e}")
+        self.logger.info("load_cached_data_from_redis: no-op (Redis-only mode)")
 
     async def clear_redis_cache(self) -> None:
         """

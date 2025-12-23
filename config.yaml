@@ -7,7 +7,7 @@ trading:
   cycle_interval: 5  # Seconds between trading cycles (increased to reduce frequency)
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
-  max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
+  max_balance_per_trade: 0.2  # Maximum percentage of account balance to use per trade (1.0 = 100%)
   fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
 
   # Liquidity filtering mode - balance quality vs quantity
@@ -522,7 +522,6 @@ strategy:
     small_candle_threshold: 0.7  # Small candle threshold vs average range (70%)
     require_micro_conditions: false  # Require micro-conditions for entry
     fabian_mode: "lightweight"  # "lightweight" or "strict" - strict enables advanced Fabian logic
-    order_flow_confirmation: true  # Require order flow confirmation for entry if set to true
     breakout_confirmation: true  # Require breakout confirmation for entry if set to true
 
     # Analysis window sizes (candles) - OPTIMIZED FOR FABIAN PRINCIPLES
@@ -534,8 +533,8 @@ strategy:
     volatility_long_window: 24    # Older volatility comparison (120min - good volatility context)
     wick_check_window: 12         # Wick rejection check window (12min - matches decision window)
     range_expansion_window: 13    # Range expansion analysis window (current + 12 prior)
-    min_prev_candle_check: 3      # Minimum candles needed for previous candle analysis (more robust)
-    absorption_min_trades: 4      # Minimum trades needed for absorption detection (higher quality)
+    min_prev_candle_check: 1      # Minimum candles needed for previous candle analysis (more robust)
+    absorption_min_trades: 1      # Minimum trades needed for absorption detection (higher quality)
 
     # Micro-condition analysis thresholds
     micro_movement_threshold: 0.0001    # Minimum price movement for meaningful micro-analysis (0.01%)

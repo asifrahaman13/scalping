@@ -193,6 +193,14 @@ class OrderManager:
                 # Fetch positions from API
                 api_positions = await self.api.get_open_positions()
 
+                self.logger.info(
+                    f"🔄 Loaded {len(api_positions)} open position(s) from CoinDCX API"
+                )
+                for pos in api_positions:
+                    self.logger.info(
+                        f"🔄 {pos.get('symbol')}: {pos.get('side')}, {pos.get('entry_price')}, {pos.get('stop_loss')}, {pos.get('take_profit')}"
+                    )
+
                 # Filter to only active positions (non-zero mark_price)
                 active_positions = []
                 for pos in api_positions:

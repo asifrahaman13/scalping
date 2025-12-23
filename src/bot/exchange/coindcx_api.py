@@ -417,7 +417,7 @@ class CoinDCXAPI:
 
             # Get price from websocket cache only
             price_cache = get_price_cache()
-            cached_price = price_cache.get_price(symbol)
+            cached_price = await price_cache.get_price(symbol)
 
             if cached_price is not None:
                 self.logger.debug(

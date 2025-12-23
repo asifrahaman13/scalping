@@ -1836,7 +1836,7 @@ class TradingBot:
 
             # Check how many symbols have fresh price data
             price_cache = get_price_cache()
-            cache_stats = price_cache.get_cache_stats()
+            cache_stats = await price_cache.get_cache_stats()
             symbols_with_price = cache_stats.get("fresh_entries", 0)
 
             self.logger.info(

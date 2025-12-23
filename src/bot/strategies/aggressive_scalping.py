@@ -175,11 +175,6 @@ class AggressiveScalpingStrategy:
         # Fabian mode: "lightweight" (current) or "strict" (advanced)
         self.fabian_mode = strategy_config.get("fabian_mode", "lightweight")
 
-        # Order flow confirmation
-        self.order_flow_confirmation = strategy_config.get(
-            "order_flow_confirmation", True
-        )  # Require order flow confirmation for entry
-
         # Breakout confirmation
         self.breakout_confirmation = strategy_config.get(
             "breakout_confirmation", True
@@ -373,7 +368,7 @@ class AggressiveScalpingStrategy:
         except Exception as e:
             self.logger.debug(f"Error initializing pivot points for {symbol}: {e}")
 
-    def _check_minimum_liquidity(self, symbol: str) -> bool:
+    async def _check_minimum_liquidity(self, symbol: str) -> bool:
         """
         Check if symbol has sufficient liquidity for reliable scalping using real-time data.
 
@@ -416,13 +411,13 @@ class AggressiveScalpingStrategy:
             price_cache = get_price_cache()
 
             # Get real-time order book data
-            order_book = price_cache.get_order_book(symbol)
+            order_book = await price_cache.get_order_book(symbol)
             if not order_book:
                 self.logger.debug(f"[{symbol}] 📊 No order book data available")
                 return False
 
             # Get recent trades for volume assessment
-            recent_trades = price_cache.get_recent_trades(symbol, limit=50)
+            recent_trades = await price_cache.get_recent_trades(symbol, limit=50)
 
             # Analyze order book depth and spread
             bids = order_book.get("bids", [])
@@ -462,7 +457,7 @@ class AggressiveScalpingStrategy:
             )
 
             # Get current price for USDT conversion
-            current_price = price_cache.get_price(symbol) or best_bid
+            current_price = await price_cache.get_price(symbol) or best_bid
             depth_usdt = total_depth_top5 * current_price if current_price else 0
 
             # Assess liquidity
@@ -509,6 +504,7 @@ class AggressiveScalpingStrategy:
         df_1m: pd.DataFrame,
         df_profile: Optional[pd.DataFrame] = None,
         symbol: Optional[str] = None,
+        current_price: Optional[float] = None,
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Analyze market state using simple VWAP-based direction.
@@ -575,25 +571,14 @@ class AggressiveScalpingStrategy:
 
         # Check if price is out of balance (Fabian strong imbalance criteria)
         # Use real-time price if available, otherwise fallback to last candle close
-        current_price = None
-        if symbol:
-            from ..core.price_cache import get_price_cache
-
-            price_cache = get_price_cache()
-            current_price = price_cache.get_price(symbol)
-            if current_price is not None:
-                self.logger.debug(f"[{symbol}] 📊 Real-time price: {current_price:.4f}")
-            else:
-                self.logger.debug(
-                    f"[{symbol}] ⚠️ No real-time price available, will use candle close"
-                )
-
         if current_price is None:
             current_price = profile_df.iloc[-1]["close"]
             if symbol:
                 self.logger.debug(
                     f"[{symbol}] ⚠️ Using candle close price {current_price:.4f} for imbalance check (no real-time price)"
                 )
+        elif symbol:
+            self.logger.debug(f"[{symbol}] 📊 Real-time price: {current_price:.4f}")
         val_high = profile.get("value_area_high", current_price)
         val_low = profile.get("value_area_low", current_price)
 
@@ -717,7 +702,7 @@ class AggressiveScalpingStrategy:
         from ..core.price_cache import get_price_cache
 
         price_cache = get_price_cache()
-        current_price = price_cache.get_price(symbol)
+        current_price = await price_cache.get_price(symbol)
 
         if current_price is None:
             profile_df = df_profile if df_profile is not None else df_analysis
@@ -773,8 +758,8 @@ class AggressiveScalpingStrategy:
             )
 
             # FABIAN TAKE PROFIT: Where auction likely pauses or balances
-            take_profit = self._calculate_fabian_take_profit(
-                entry_price, direction, profile, atr_1m, pivot_points
+            take_profit = await self._calculate_fabian_take_profit(
+                entry_price, direction, profile, atr_1m, pivot_points, symbol
             )
 
             # Check if SL was calculated (could be None if too large)
@@ -791,7 +776,7 @@ class AggressiveScalpingStrategy:
 
             # FABIAN: RR as soft filter only, don't force TP expansion
             # Let volume profile structure define TP, use RR as guideline
-            sl_distance = abs(entry_price - stop_loss)  # Always positive
+            sl_distance = abs(entry_price - float(stop_loss))  # Always positive
 
             # If TP is too close (RR < config minimum), log warning but don't force adjustment
             if sl_distance > 0:
@@ -799,9 +784,16 @@ class AggressiveScalpingStrategy:
                 if current_rr < self.rr_min_ratio:
                     self.logger.debug(
                         f"[{direction.upper()}] Warning: TP gives RR {current_rr:.2f} (< {self.rr_min_ratio:.1f} minimum). "
-                        f"Consider adjusting based on structure."
+                        f"This trade will be skipped."
                     )
                     # Don't force adjustment - let structure decide
+
+                    return {
+                        "entry_price": None,
+                        "stop_loss": None,
+                        "take_profit": None,
+                        "lvns": lvns,
+                    }
 
         elif direction == "short":
             # FABIAN ENTRY: Pullback to the SPECIFIC level that was broken
@@ -827,8 +819,8 @@ class AggressiveScalpingStrategy:
             )
 
             # FABIAN TAKE PROFIT: Where auction likely pauses or balances
-            take_profit = self._calculate_fabian_take_profit(
-                entry_price, direction, profile, atr_1m, pivot_points
+            take_profit = await self._calculate_fabian_take_profit(
+                entry_price, direction, profile, atr_1m, pivot_points, symbol
             )
 
             # Check if SL was calculated (could be None if too large)
@@ -845,7 +837,7 @@ class AggressiveScalpingStrategy:
 
             # FABIAN: RR as soft filter only, don't force TP expansion
             # Let volume profile structure define TP, use RR as guideline
-            sl_distance = abs(entry_price - stop_loss)  # Always positive
+            sl_distance = abs(entry_price - float(stop_loss))  # Always positive
 
             # If TP is too close (RR < config minimum), log warning but don't force adjustment
             if sl_distance > 0:
@@ -853,9 +845,18 @@ class AggressiveScalpingStrategy:
                 if current_rr < self.rr_min_ratio:
                     self.logger.debug(
                         f"[{direction.upper()}] Warning: TP gives RR {current_rr:.2f} (< {self.rr_min_ratio:.1f} minimum). "
-                        f"Consider adjusting based on structure."
+                        f"This trade will be skipped."
                     )
                     # Don't force adjustment - let structure decide
+
+                    return {
+                        "skipped": True,
+                        "reason": "TP too close to SL",
+                        "entry_price": None,
+                        "stop_loss": None,
+                        "take_profit": None,
+                        "lvns": lvns,
+                    }
 
         entry_location = {
             "entry_price": entry_price,
@@ -954,17 +955,289 @@ class AggressiveScalpingStrategy:
             True if initiative is sufficient for breakout
         """
         # Initiative logic: configurable strictness
-        if self.allow_weak_breakouts:
-            # RELAXED: Allow breakouts with minimal initiative (for testing)
-            initiative = True  # Allow all structural breakouts
-            self.logger.debug(
-                "[WEAK_BREAKOUT] Allowing breakout without strong initiative"
-            )
-        else:
-            # NORMAL: Require volume expansion OR range expansion (Fabian-correct)
-            initiative = volume_expansion or range_expansion
+        # if self.allow_weak_breakouts:
+        #     # RELAXED: Allow breakouts with minimal initiative (for testing)
+        #     initiative = True  # Allow all structural breakouts
+        #     self.logger.debug(
+        #         "[WEAK_BREAKOUT] Allowing breakout without strong initiative"
+        #     )
+        # else:
+        #     # NORMAL: Require volume expansion OR range expansion (Fabian-correct)
+        #     initiative = volume_expansion or range_expansion
 
-        return initiative
+        return volume_expansion or range_expansion
+
+    # def detect_breakout(
+    #     self,
+    #     df_analysis: pd.DataFrame,
+    #     direction: str,
+    #     profile: Optional[Dict[str, any]] = None,  # pyright: ignore[reportGeneralTypeIssues]
+    #     symbol: str = "",
+    # ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
+    #     """
+    #     Detect Fabian breakout: must occur from balance edge and break VAH/VAL/LVN.
+
+    #     Args:
+    #         df_analysis: Analysis timeframe candles (configurable: 5m, 15m, etc.)
+    #         direction: Expected direction ('long' or 'short')
+    #         profile: Volume profile data for location-aware breakout
+
+    #     Returns:
+    #         Dict with breakout detection results
+    #     """
+    #     if len(df_analysis) < 10 or not profile:
+    #         return {
+    #             "has_breakout": False,
+    #             "breakout_price": None,
+    #             "confidence": 0.0,
+    #         }
+
+    #     # Get volume profile levels
+    #     val_high = profile.get("value_area_high", float("inf"))
+    #     val_low = profile.get("value_area_low", 0)
+    #     lvns = profile.get("lvns", [])
+
+    #     # Get recent candles for breakout analysis
+    #     recent = df_analysis.tail(self.breakout_analysis_window).copy()
+    #     latest = recent.iloc[-1]
+    #     prev_candle = (
+    #         recent.iloc[-2] if len(recent) >= self.min_prev_candle_check else latest
+    #     )
+
+    #     # FABIAN BREAKOUT: Must occur from balance edge and break VAH/VAL/LVN
+    #     has_breakout = False
+    #     breakout_price = None
+    #     confidence = 0.0
+    #     broken_level = None  # Initialize at function level
+
+    #     if direction == "long":
+    #         # Long breakout: Must break above VAH or LVN from balance
+    #         breakout_levels = [val_high] + [lvn for lvn in lvns if lvn > val_high]
+
+    #         # Calculate balance states and breakout quality
+    #         balance_states = self._calculate_balance_states(
+    #             prev_candle, val_low, val_high
+    #         )
+    #         prev_can_breakout = balance_states["prev_can_breakout"]
+    #         breakout_quality = balance_states["breakout_quality"]
+
+    #         # Calculate market initiative metrics
+    #         initiative_metrics = self._calculate_market_initiative(latest, recent)
+    #         range_expansion = initiative_metrics["range_expansion"]
+    #         volume_expansion = initiative_metrics["volume_expansion"]
+
+    #         # Evaluate breakout initiative
+    #         initiative = self._evaluate_breakout_initiative(
+    #             volume_expansion, range_expansion
+    #         )
+
+    #         # Check minimum balance ratio (avoid micro ranges)
+    #         # Use balance ratio instead of consecutive candles for more robust measure
+    #         balance_ratio = profile.get("balance_ratio", 0)
+    #         sufficient_balance = (
+    #             balance_ratio >= 0.1
+    #         )  # Require at least 10% of candles in balance
+
+    #         # DEBUG: Log profile info for failed breakouts
+    #         if not sufficient_balance:
+    #             balance_candles = profile.get("balance_candles", 0)
+    #             self.logger.debug(
+    #                 f"[PROFILE_DEBUG] LONG balance_ratio={balance_ratio:.1%} (< 10% required), balance_candles={balance_candles}, va=[{val_low:.4f}, {val_high:.4f}]"
+    #             )
+
+    #         current_breaks_higher = False
+    #         for level in breakout_levels:
+    #             # FIX: Use close (acceptance) not high (exploration wick)
+    #             # Add buffer to prevent noise sensitivity
+    #             buffer = level * self.out_of_balance_buffer
+
+    #             if prev_candle["close"] <= level and latest["close"] > level + buffer:
+    #                 current_breaks_higher = True
+    #                 broken_level = level
+    #                 break
+
+    #         if (
+    #             prev_can_breakout
+    #             and current_breaks_higher
+    #             and initiative
+    #             and sufficient_balance
+    #         ):
+    #             has_breakout = True
+    #             breakout_price = latest["close"]
+
+    #             # Dynamic confidence based on confirmation factors
+    #             confidence = self.base_confidence_score  # Base confidence
+    #             if volume_expansion:
+    #                 confidence += (
+    #                     self.volume_confirmation_bonus
+    #                 )  # Strong volume confirmation
+    #             if range_expansion:
+    #                 confidence += (
+    #                     self.structure_confirmation_bonus
+    #                 )  # Strong structure confirmation
+    #             confidence = min(confidence, 1.0)
+
+    #             self.logger.debug(
+    #                 f"Fabian long breakout: broke {broken_level:.4f} (quality: {breakout_quality}) "
+    #                 f"(volume_expansion={volume_expansion}, range_expansion={range_expansion}, "
+    #                 f"confidence={confidence:.1f})"
+    #             )
+    #         else:
+    #             # DEBUG: Log why breakout failed for this symbol
+    #             failure_reasons = []
+    #             if not prev_can_breakout:
+    #                 failure_reasons.append("not_near_balance")
+    #             if not current_breaks_higher:
+    #                 failure_reasons.append("no_break_higher")
+    #             if not initiative:
+    #                 failure_reasons.append(
+    #                     f"no_initiative(v:{volume_expansion},r:{range_expansion})"
+    #                 )
+    #             if not sufficient_balance:
+    #                 failure_reasons.append(f"insufficient_balance({balance_ratio:.1%})")
+
+    #             # Only log failures for imbalanced markets (avoid spam)
+    #             # Log ALL failures when weak breakouts enabled to debug remaining issues
+    #             if prev_can_breakout or self.allow_weak_breakouts:
+    #                 self.logger.debug(
+    #                     f"[BREAKOUT_FAIL] LONG {latest['close']:.4f} vs {val_high:.4f} "
+    #                     f"reasons: {', '.join(failure_reasons)}"
+    #                 )
+
+    #     elif direction == "short":
+    #         # Short breakout: Must break below VAL or LVN from balance
+    #         breakout_levels = [val_low] + [lvn for lvn in lvns if lvn < val_low]
+
+    #         # DEBUG: Log breakout levels for failed breakouts
+    #         if not any(lvn < val_low for lvn in lvns):
+    #             self.logger.debug(
+    #                 f"[BREAKOUT_LEVELS] SHORT val_low={val_low:.6f}, no_lvns_below, prev_close={prev_candle['close']:.6f}, latest_close={latest['close']:.6f}"
+    #             )
+
+    #         # Calculate balance states and breakout quality
+    #         balance_states = self._calculate_balance_states(
+    #             prev_candle, val_low, val_high
+    #         )
+    #         prev_can_breakout = balance_states["prev_can_breakout"]
+    #         breakout_quality = balance_states["breakout_quality"]
+
+    #         # Calculate market initiative metrics
+    #         initiative_metrics = self._calculate_market_initiative(latest, recent)
+    #         range_expansion = initiative_metrics["range_expansion"]
+    #         volume_expansion = initiative_metrics["volume_expansion"]
+
+    #         # Evaluate breakout initiative
+    #         initiative = self._evaluate_breakout_initiative(
+    #             volume_expansion, range_expansion
+    #         )
+
+    #         # Check minimum balance ratio (avoid micro ranges)
+    #         # Use balance ratio instead of consecutive candles for more robust measure
+    #         balance_ratio = profile.get("balance_ratio", 0)
+    #         sufficient_balance = (
+    #             balance_ratio >= 0.1
+    #         )  # Require at least 10% of candles in balance
+
+    #         # DEBUG: Log profile info for failed breakouts
+    #         if not sufficient_balance:
+    #             balance_candles = profile.get("balance_candles", 0)
+    #             self.logger.debug(
+    #                 f"[PROFILE_DEBUG] SHORT balance_ratio={balance_ratio:.1%} (< 10% required), balance_candles={balance_candles}, va=[{val_low:.4f}, {val_high:.4f}]"
+    #             )
+
+    #         current_breaks_lower = False
+    #         for level in breakout_levels:
+    #             # FIX: Use close (acceptance) not low (exploration wick)
+    #             # Add buffer to prevent noise sensitivity
+    #             buffer = level * self.out_of_balance_buffer
+    #             breakout_threshold = level - buffer
+
+    #             # DEBUG: Log level checking for failed breakouts
+    #             if not current_breaks_lower and (
+    #                 prev_can_breakout or self.allow_weak_breakouts
+    #             ):
+    #                 prev_close = prev_candle["close"]
+    #                 latest_close = latest["close"]
+    #                 self.logger.debug(
+    #                     f"[BREAKOUT_CHECK] SHORT level={level:.6f}, threshold={breakout_threshold:.6f}, prev_close={prev_close:.6f}, latest_close={latest_close:.6f}, buffer={buffer:.6f}"
+    #                 )
+
+    #             if prev_candle["close"] >= level and latest["close"] < level - buffer:
+    #                 current_breaks_lower = True
+    #                 broken_level = level
+    #                 break
+
+    #         # DEBUG: Log condition status for debugging
+    #         if current_breaks_lower and (
+    #             prev_can_breakout or self.allow_weak_breakouts
+    #         ):
+    #             condition_status = {
+    #                 "prev_can_breakout": prev_can_breakout,
+    #                 "current_breaks_lower": current_breaks_lower,
+    #                 "initiative": initiative,
+    #                 "sufficient_balance": sufficient_balance,
+    #             }
+    #             self.logger.debug(
+    #                 f"[BREAKOUT_CONDITIONS] SHORT {latest['close']:.6f} broke {broken_level:.6f} - conditions: {condition_status}"
+    #             )
+
+    #         if (
+    #             prev_can_breakout
+    #             and current_breaks_lower
+    #             and initiative
+    #             and sufficient_balance
+    #         ):
+    #             has_breakout = True
+    #             breakout_price = latest["close"]
+
+    #             # Dynamic confidence based on confirmation factors
+    #             confidence = self.base_confidence_score  # Base confidence
+    #             if volume_expansion:
+    #                 confidence += (
+    #                     self.volume_confirmation_bonus
+    #                 )  # Strong volume confirmation
+    #             if range_expansion:
+    #                 confidence += (
+    #                     self.structure_confirmation_bonus
+    #                 )  # Strong structure confirmation
+    #             confidence = min(confidence, 1.0)
+
+    #             self.logger.debug(
+    #                 f"Fabian short breakout: broke {broken_level:.4f} (quality: {breakout_quality}) "
+    #                 f"(volume_expansion={volume_expansion}, range_expansion={range_expansion}, "
+    #                 f"confidence={confidence:.1f})"
+    #             )
+    #         else:
+    #             # DEBUG: Log why breakout failed for this symbol
+    #             failure_reasons = []
+    #             if not prev_can_breakout:
+    #                 failure_reasons.append("not_near_balance")
+    #             if not current_breaks_lower:
+    #                 failure_reasons.append("no_break_lower")
+    #             if not initiative:
+    #                 failure_reasons.append(
+    #                     f"no_initiative(v:{volume_expansion},r:{range_expansion})"
+    #                 )
+    #             if not sufficient_balance:
+    #                 failure_reasons.append(f"insufficient_balance({balance_ratio:.1%})")
+
+    #             # Only log failures for imbalanced markets (avoid spam)
+    #             # Log ALL failures when weak breakouts enabled to debug remaining issues
+    #             if prev_can_breakout or self.allow_weak_breakouts:
+    #                 self.logger.debug(
+    #                     f"[BREAKOUT_FAIL] SHORT {latest['close']:.4f} vs {val_low:.4f} "
+    #                     f"reasons: {', '.join(failure_reasons)}"
+    #                 )
+
+    #     self.logger.debug(
+    #         f"[{symbol}] has_breakout: {has_breakout}, breakout_price: {breakout_price}, confidence: {confidence}, broken_level: {broken_level}"
+    #     )
+    #     return {
+    #         "has_breakout": has_breakout,
+    #         "breakout_price": breakout_price,
+    #         "confidence": confidence,
+    #         "broken_level": broken_level,  # Which specific level was broken
+    #     }
 
     def detect_breakout(
         self,
@@ -974,268 +1247,133 @@ class AggressiveScalpingStrategy:
         symbol: str = "",
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
-        Detect Fabian breakout: must occur from balance edge and break VAH/VAL/LVN.
+        Detect Fabian breakout (FAST variant for aggressive scalping).
 
-        Args:
-            df_analysis: Analysis timeframe candles (configurable: 5m, 15m, etc.)
-            direction: Expected direction ('long' or 'short')
-            profile: Volume profile data for location-aware breakout
-
-        Returns:
-            Dict with breakout detection results
+        - Allows first-initiative breakout candle
+        - Keeps Fabian structure + balance discipline
+        - Removes 2–3 candle latency
         """
+
         if len(df_analysis) < 10 or not profile:
             return {
                 "has_breakout": False,
                 "breakout_price": None,
                 "confidence": 0.0,
+                "broken_level": None,
             }
 
-        # Get volume profile levels
+        # === Profile levels ===
         val_high = profile.get("value_area_high", float("inf"))
-        val_low = profile.get("value_area_low", 0)
+        val_low = profile.get("value_area_low", 0.0)
         lvns = profile.get("lvns", [])
 
-        # Get recent candles for breakout analysis
+        # === Recent candles ===
         recent = df_analysis.tail(self.breakout_analysis_window).copy()
         latest = recent.iloc[-1]
-        prev_candle = (
-            recent.iloc[-2] if len(recent) >= self.min_prev_candle_check else latest
-        )
+        prev_candle = recent.iloc[-2] if len(recent) >= 2 else latest
 
-        # FABIAN BREAKOUT: Must occur from balance edge and break VAH/VAL/LVN
         has_breakout = False
         breakout_price = None
         confidence = 0.0
-        broken_level = None  # Initialize at function level
+        broken_level = None
 
+        # === Balance logic ===
+        balance_states = self._calculate_balance_states(prev_candle, val_low, val_high)
+        local_balance_ok = balance_states.get("in_balance", False)
+
+        balance_ratio = profile.get("balance_ratio", 0.0)
+        sufficient_balance = balance_ratio >= 0.1 or local_balance_ok
+
+        # === Initiative metrics ===
+        initiative_metrics = self._calculate_market_initiative(latest, recent)
+        range_expansion = initiative_metrics["range_expansion"]
+        volume_expansion = initiative_metrics["volume_expansion"]
+
+        # FAST initiative: allow either (not both)
+        initiative = range_expansion or volume_expansion
+
+        # === Buffer ===
+        buffer_pct = self.out_of_balance_buffer
+
+        # ==========================================================
+        # ======================= LONG =============================
+        # ==========================================================
         if direction == "long":
-            # Long breakout: Must break above VAH or LVN from balance
-            breakout_levels = [val_high] + [lvn for lvn in lvns if lvn > val_high]
+            breakout_levels = [val_high] + [l for l in lvns if l > val_high]
 
-            # Calculate balance states and breakout quality
-            balance_states = self._calculate_balance_states(
-                prev_candle, val_low, val_high
-            )
-            prev_can_breakout = balance_states["prev_can_breakout"]
-            breakout_quality = balance_states["breakout_quality"]
+            for level in breakout_levels:
+                buffer = level * buffer_pct
 
-            # Calculate market initiative metrics
-            initiative_metrics = self._calculate_market_initiative(latest, recent)
-            range_expansion = initiative_metrics["range_expansion"]
-            volume_expansion = initiative_metrics["volume_expansion"]
-
-            # Evaluate breakout initiative
-            initiative = self._evaluate_breakout_initiative(
-                volume_expansion, range_expansion
-            )
-
-            # Check minimum balance ratio (avoid micro ranges)
-            # Use balance ratio instead of consecutive candles for more robust measure
-            balance_ratio = profile.get("balance_ratio", 0)
-            sufficient_balance = (
-                balance_ratio >= 0.1
-            )  # Require at least 10% of candles in balance
-
-            # DEBUG: Log profile info for failed breakouts
-            if not sufficient_balance:
-                balance_candles = profile.get("balance_candles", 0)
-                self.logger.debug(
-                    f"[PROFILE_DEBUG] LONG balance_ratio={balance_ratio:.1%} (< 10% required), balance_candles={balance_candles}, va=[{val_low:.4f}, {val_high:.4f}]"
+                # FAST breakout:
+                # - Close acceptance OR
+                # - High breakout with volume (initiative candle)
+                breaks_now = latest["close"] > level + buffer or (
+                    latest["high"] > level + buffer and volume_expansion
                 )
 
-            current_breaks_higher = False
-            for level in breakout_levels:
-                # FIX: Use close (acceptance) not high (exploration wick)
-                # Add buffer to prevent noise sensitivity
-                buffer = level * self.out_of_balance_buffer
+                was_inside = prev_candle["close"] <= level
 
-                if prev_candle["close"] <= level and latest["close"] > level + buffer:
-                    current_breaks_higher = True
+                if breaks_now and was_inside:
                     broken_level = level
+                    has_breakout = True
+                    breakout_price = latest["close"]
                     break
 
-            if (
-                prev_can_breakout
-                and current_breaks_higher
-                and initiative
-                and sufficient_balance
-            ):
-                has_breakout = True
-                breakout_price = latest["close"]
-
-                # Dynamic confidence based on confirmation factors
-                confidence = self.base_confidence_score  # Base confidence
+            if has_breakout and initiative and sufficient_balance:
+                confidence = self.base_confidence_score
                 if volume_expansion:
-                    confidence += (
-                        self.volume_confirmation_bonus
-                    )  # Strong volume confirmation
+                    confidence += self.volume_confirmation_bonus
                 if range_expansion:
-                    confidence += (
-                        self.structure_confirmation_bonus
-                    )  # Strong structure confirmation
+                    confidence += self.structure_confirmation_bonus
                 confidence = min(confidence, 1.0)
-
-                self.logger.debug(
-                    f"Fabian long breakout: broke {broken_level:.4f} (quality: {breakout_quality}) "
-                    f"(volume_expansion={volume_expansion}, range_expansion={range_expansion}, "
-                    f"confidence={confidence:.1f})"
-                )
             else:
-                # DEBUG: Log why breakout failed for this symbol
-                failure_reasons = []
-                if not prev_can_breakout:
-                    failure_reasons.append("not_near_balance")
-                if not current_breaks_higher:
-                    failure_reasons.append("no_break_higher")
-                if not initiative:
-                    failure_reasons.append(
-                        f"no_initiative(v:{volume_expansion},r:{range_expansion})"
-                    )
-                if not sufficient_balance:
-                    failure_reasons.append(f"insufficient_balance({balance_ratio:.1%})")
+                has_breakout = False
 
-                # Only log failures for imbalanced markets (avoid spam)
-                # Log ALL failures when weak breakouts enabled to debug remaining issues
-                if prev_can_breakout or self.allow_weak_breakouts:
-                    self.logger.debug(
-                        f"[BREAKOUT_FAIL] LONG {latest['close']:.4f} vs {val_high:.4f} "
-                        f"reasons: {', '.join(failure_reasons)}"
-                    )
-
+        # ==========================================================
+        # ======================= SHORT ============================
+        # ==========================================================
         elif direction == "short":
-            # Short breakout: Must break below VAL or LVN from balance
-            breakout_levels = [val_low] + [lvn for lvn in lvns if lvn < val_low]
+            breakout_levels = [val_low] + [l for l in lvns if l < val_low]
 
-            # DEBUG: Log breakout levels for failed breakouts
-            if not any(lvn < val_low for lvn in lvns):
-                self.logger.debug(
-                    f"[BREAKOUT_LEVELS] SHORT val_low={val_low:.6f}, no_lvns_below, prev_close={prev_candle['close']:.6f}, latest_close={latest['close']:.6f}"
-                )
-
-            # Calculate balance states and breakout quality
-            balance_states = self._calculate_balance_states(
-                prev_candle, val_low, val_high
-            )
-            prev_can_breakout = balance_states["prev_can_breakout"]
-            breakout_quality = balance_states["breakout_quality"]
-
-            # Calculate market initiative metrics
-            initiative_metrics = self._calculate_market_initiative(latest, recent)
-            range_expansion = initiative_metrics["range_expansion"]
-            volume_expansion = initiative_metrics["volume_expansion"]
-
-            # Evaluate breakout initiative
-            initiative = self._evaluate_breakout_initiative(
-                volume_expansion, range_expansion
-            )
-
-            # Check minimum balance ratio (avoid micro ranges)
-            # Use balance ratio instead of consecutive candles for more robust measure
-            balance_ratio = profile.get("balance_ratio", 0)
-            sufficient_balance = (
-                balance_ratio >= 0.1
-            )  # Require at least 10% of candles in balance
-
-            # DEBUG: Log profile info for failed breakouts
-            if not sufficient_balance:
-                balance_candles = profile.get("balance_candles", 0)
-                self.logger.debug(
-                    f"[PROFILE_DEBUG] SHORT balance_ratio={balance_ratio:.1%} (< 10% required), balance_candles={balance_candles}, va=[{val_low:.4f}, {val_high:.4f}]"
-                )
-
-            current_breaks_lower = False
             for level in breakout_levels:
-                # FIX: Use close (acceptance) not low (exploration wick)
-                # Add buffer to prevent noise sensitivity
-                buffer = level * self.out_of_balance_buffer
-                breakout_threshold = level - buffer
+                buffer = level * buffer_pct
 
-                # DEBUG: Log level checking for failed breakouts
-                if not current_breaks_lower and (
-                    prev_can_breakout or self.allow_weak_breakouts
-                ):
-                    prev_close = prev_candle["close"]
-                    latest_close = latest["close"]
-                    self.logger.debug(
-                        f"[BREAKOUT_CHECK] SHORT level={level:.6f}, threshold={breakout_threshold:.6f}, prev_close={prev_close:.6f}, latest_close={latest_close:.6f}, buffer={buffer:.6f}"
-                    )
+                breaks_now = latest["close"] < level - buffer or (
+                    latest["low"] < level - buffer and volume_expansion
+                )
 
-                if prev_candle["close"] >= level and latest["close"] < level - buffer:
-                    current_breaks_lower = True
+                was_inside = prev_candle["close"] >= level
+
+                if breaks_now and was_inside:
                     broken_level = level
+                    has_breakout = True
+                    breakout_price = latest["close"]
                     break
 
-            # DEBUG: Log condition status for debugging
-            if current_breaks_lower and (
-                prev_can_breakout or self.allow_weak_breakouts
-            ):
-                condition_status = {
-                    "prev_can_breakout": prev_can_breakout,
-                    "current_breaks_lower": current_breaks_lower,
-                    "initiative": initiative,
-                    "sufficient_balance": sufficient_balance,
-                }
-                self.logger.debug(
-                    f"[BREAKOUT_CONDITIONS] SHORT {latest['close']:.6f} broke {broken_level:.6f} - conditions: {condition_status}"
-                )
-
-            if (
-                prev_can_breakout
-                and current_breaks_lower
-                and initiative
-                and sufficient_balance
-            ):
-                has_breakout = True
-                breakout_price = latest["close"]
-
-                # Dynamic confidence based on confirmation factors
-                confidence = self.base_confidence_score  # Base confidence
+            if has_breakout and initiative and sufficient_balance:
+                confidence = self.base_confidence_score
                 if volume_expansion:
-                    confidence += (
-                        self.volume_confirmation_bonus
-                    )  # Strong volume confirmation
+                    confidence += self.volume_confirmation_bonus
                 if range_expansion:
-                    confidence += (
-                        self.structure_confirmation_bonus
-                    )  # Strong structure confirmation
+                    confidence += self.structure_confirmation_bonus
                 confidence = min(confidence, 1.0)
-
-                self.logger.debug(
-                    f"Fabian short breakout: broke {broken_level:.4f} (quality: {breakout_quality}) "
-                    f"(volume_expansion={volume_expansion}, range_expansion={range_expansion}, "
-                    f"confidence={confidence:.1f})"
-                )
             else:
-                # DEBUG: Log why breakout failed for this symbol
-                failure_reasons = []
-                if not prev_can_breakout:
-                    failure_reasons.append("not_near_balance")
-                if not current_breaks_lower:
-                    failure_reasons.append("no_break_lower")
-                if not initiative:
-                    failure_reasons.append(
-                        f"no_initiative(v:{volume_expansion},r:{range_expansion})"
-                    )
-                if not sufficient_balance:
-                    failure_reasons.append(f"insufficient_balance({balance_ratio:.1%})")
+                has_breakout = False
 
-                # Only log failures for imbalanced markets (avoid spam)
-                # Log ALL failures when weak breakouts enabled to debug remaining issues
-                if prev_can_breakout or self.allow_weak_breakouts:
-                    self.logger.debug(
-                        f"[BREAKOUT_FAIL] SHORT {latest['close']:.4f} vs {val_low:.4f} "
-                        f"reasons: {', '.join(failure_reasons)}"
-                    )
-
+        # === Debug summary ===
         self.logger.debug(
-            f"[{symbol}] has_breakout: {has_breakout}, breakout_price: {breakout_price}, confidence: {confidence}, broken_level: {broken_level}"
+            f"[{symbol}] FAST_BREAKOUT dir={direction} "
+            f"has={has_breakout} price={breakout_price} "
+            f"level={broken_level} conf={confidence:.2f} "
+            f"(vol={volume_expansion}, range={range_expansion}, "
+            f"balance_ratio={balance_ratio:.2%}, local_balance={local_balance_ok})"
         )
+
         return {
             "has_breakout": has_breakout,
             "breakout_price": breakout_price,
             "confidence": confidence,
-            "broken_level": broken_level,  # Which specific level was broken
+            "broken_level": broken_level,
         }
 
     async def generate_signal(
@@ -1267,7 +1405,7 @@ class AggressiveScalpingStrategy:
 
         # Check minimum liquidity requirements for scalping
         # Use real-time order book data instead of historical volume
-        liquidity_ok = self._check_minimum_liquidity(symbol)
+        liquidity_ok = await self._check_minimum_liquidity(symbol)
         if not liquidity_ok:
             self.logger.debug(f"[{symbol}] ❌ Insufficient liquidity for scalping")
             return None
@@ -1277,17 +1415,24 @@ class AggressiveScalpingStrategy:
             self.logger.debug(f"[{symbol}] Outside trading session")
             return None
 
+        # Fetch current price before thread execution (async call)
+        from ..core.price_cache import get_price_cache
+
+        price_cache = get_price_cache()
+        current_price = await price_cache.get_price(symbol)
+
         # Step 1: Analyze market state (Fabian filter) - CPU-intensive, move to thread
         market_state = await asyncio.to_thread(
-            self.analyze_market_state, df_analysis, df_1m, df_profile, symbol
+            self.analyze_market_state,
+            df_analysis,
+            df_1m,
+            df_profile,
+            symbol,
+            current_price,
         )
 
         if not market_state["is_imbalanced"]:
-            # Get REAL-TIME current price from websocket cache (not candle close!)
-            from ..core.price_cache import get_price_cache
-
-            price_cache = get_price_cache()
-            current_price = price_cache.get_price(symbol)
+            # Use the price we already fetched (or fallback to candle close)
             if current_price is None:
                 # Fallback to last candle close if no real-time price available
                 price_df = df_profile if df_profile is not None else df_analysis
@@ -1343,11 +1488,18 @@ class AggressiveScalpingStrategy:
             self.detect_breakout, df_analysis, direction, profile, symbol
         )
 
-        if not breakout["has_breakout"] and self.breakout_confirmation:
-            self.logger.debug(
-                f"[{symbol}] ❌ No breakout from balance detected. Waiting for structural breakout."
-            )
-            return None
+        if not breakout["has_breakout"]:
+            if self.breakout_confirmation:
+                # Breakout confirmation is required, skip if no breakout
+                self.logger.debug(
+                    f"[{symbol}] ❌ No breakout from balance detected. Waiting for structural breakout."
+                )
+                return None
+            else:
+                # Breakout confirmation disabled, continue without breakout requirement
+                self.logger.debug(
+                    f"[{symbol}] ⚠️ No breakout detected, but breakout_confirmation is disabled. Continuing..."
+                )
 
         # STRICT MODE: Additional breakout validation - CPU-intensive, move to thread
         if self.fabian_mode == "strict":
@@ -1366,15 +1518,21 @@ class AggressiveScalpingStrategy:
                 return None
 
         breakout_price = breakout.get("breakout_price")
-        if breakout_price is not None:
-            self.logger.info(
-                f"[{symbol}] 🚀 BREAKOUT DETECTED: {direction.upper()} breakout @ {breakout_price:.4f} "
-                f"(mode: {self.fabian_mode})"
-            )
+        if breakout["has_breakout"]:
+            if breakout_price is not None:
+                self.logger.info(
+                    f"[{symbol}] 🚀 BREAKOUT DETECTED: {direction.upper()} breakout @ {breakout_price:.4f} "
+                    f"(mode: {self.fabian_mode})"
+                )
+            else:
+                self.logger.info(
+                    f"[{symbol}] 🚀 BREAKOUT DETECTED: {direction.upper()} breakout (price unavailable) "
+                    f"(mode: {self.fabian_mode})"
+                )
         else:
-            self.logger.info(
-                f"[{symbol}] 🚀 BREAKOUT DETECTED: {direction.upper()} breakout (price unavailable) "
-                f"(mode: {self.fabian_mode})"
+            # No breakout but continuing because breakout_confirmation is disabled
+            self.logger.debug(
+                f"[{symbol}] ⚠️ Continuing without breakout (breakout_confirmation disabled)"
             )
 
         # Step 3: Confirm with order-flow aggression (Fabian requirement)
@@ -1406,7 +1564,7 @@ class AggressiveScalpingStrategy:
         from ..core.price_cache import get_price_cache
 
         price_cache = get_price_cache()
-        current_order_book = price_cache.get_order_book(symbol)
+        current_order_book = await price_cache.get_order_book(symbol)
 
         if current_order_book:
             liquidity_block = self.order_flow.detect_liquidity_block(
@@ -1507,7 +1665,7 @@ class AggressiveScalpingStrategy:
 
         return signal_data
 
-    def _check_entry_micro_conditions(
+    async def _check_entry_micro_conditions(
         self,
         symbol: str,
         entry_price: float,
@@ -1533,7 +1691,7 @@ class AggressiveScalpingStrategy:
         from ..core.price_cache import get_price_cache
 
         price_cache = get_price_cache()
-        recent_trades = price_cache.get_recent_trades(
+        recent_trades = await price_cache.get_recent_trades(
             symbol, limit=50
         )  # Last 50 trades
 
@@ -1812,7 +1970,7 @@ class AggressiveScalpingStrategy:
             "strength": min(trend_strength, 1.0),  # Cap at 1.0
         }
 
-    def _evaluate_breakout_timing(
+    async def _evaluate_breakout_timing(
         self, df_analysis: pd.DataFrame, symbol: Optional[str] = None
     ) -> float:
         """Evaluate timing quality using real market data (0-1 scale)."""
@@ -1821,9 +1979,9 @@ class AggressiveScalpingStrategy:
         price_cache = get_price_cache()
 
         # Get real-time market data
-        order_book = price_cache.get_order_book(symbol) if symbol else None
+        order_book = await price_cache.get_order_book(symbol) if symbol else None
         recent_trades = (
-            price_cache.get_recent_trades(symbol, limit=20) if symbol else []
+            await price_cache.get_recent_trades(symbol, limit=20) if symbol else []
         )
 
         timing_score = 0.5  # Base score
@@ -2019,7 +2177,7 @@ class AggressiveScalpingStrategy:
             "reason": f"Closest structural level {min_distance:.4f} away (tolerance: {level_tolerance:.4f})",
         }
 
-    def _strict_entry_timing_validation(
+    async def _strict_entry_timing_validation(
         self,
         symbol: str,
         df_1m: pd.DataFrame,
@@ -2041,7 +2199,7 @@ class AggressiveScalpingStrategy:
 
         # REQUIRED: VOLUME PROFILE ALIGNMENT (Fabian essential)
         # Entry must align with volume profile structure
-        profile_alignment = self._check_profile_alignment(
+        profile_alignment = await self._check_profile_alignment(
             entry_price, market_state["profile"], direction
         )
         if not profile_alignment["aligned"]:
@@ -2057,21 +2215,23 @@ class AggressiveScalpingStrategy:
         context_bucket = True
 
         # Bucket A: Absorption OR Momentum Stall
-        absorption_detected = self._detect_strong_absorption(
+        absorption_detected = await self._detect_strong_absorption(
             symbol, entry_price, direction
         )
         momentum_shift = self._detect_momentum_shift(df_1m, direction)
         bucket_A = absorption_detected or momentum_shift["stalled"]
 
         # Bucket B: Failed Auction OR Rejection Wick
-        failed_auction = self._detect_failed_auction(df_1m, entry_price, direction)
-        rejection_wick_detected = self._detect_rejection_wick(
+        failed_auction = await self._detect_failed_auction(
+            df_1m, entry_price, direction
+        )
+        rejection_wick_detected = await self._detect_rejection_wick(
             df_1m, entry_price, direction
         )
         bucket_B = failed_auction or rejection_wick_detected
 
         # Require at least 2 out of 3 buckets to pass
-        bucket_score = sum([context_bucket, bucket_A, bucket_B])
+        bucket_score = sum(int(flag) for flag in (context_bucket, bucket_A, bucket_B))
 
         self.logger.debug(
             f"[STRICT ENTRY] Profile aligned ✅ + Bucket validation: context={context_bucket}, "
@@ -2091,14 +2251,14 @@ class AggressiveScalpingStrategy:
             )
             return False
 
-    def _detect_strong_absorption(
+    async def _detect_strong_absorption(
         self, symbol: str, entry_price: float, direction: str
     ) -> bool:
         """Detect strong absorption where market absorbs opposing pressure using order book data."""
         from ..core.price_cache import get_price_cache
 
         price_cache = get_price_cache()
-        order_book = price_cache.get_order_book(symbol)
+        order_book = await price_cache.get_order_book(symbol)
 
         if not order_book:
             self.logger.debug(f"[{symbol}] No order book data for absorption detection")
@@ -2148,7 +2308,7 @@ class AggressiveScalpingStrategy:
             )  # 30% of ask volume is large orders
             return absorption_signal and imbalance < -0.1  # Some selling pressure
 
-    def _detect_rejection_wick(
+    async def _detect_rejection_wick(
         self, df_1m: pd.DataFrame, entry_price: float, direction: str
     ) -> bool:
         """
@@ -2226,7 +2386,7 @@ class AggressiveScalpingStrategy:
 
         return {"stalled": stalled, "strength": strength}
 
-    def _detect_failed_auction(
+    async def _detect_failed_auction(
         self, df_1m: pd.DataFrame, entry_price: float, direction: str
     ) -> bool:
         """Detect failed auction where market tests level but fails to sustain move."""
@@ -2629,13 +2789,14 @@ class AggressiveScalpingStrategy:
 
             return stop_loss
 
-    def _calculate_fabian_take_profit(
+    async def _calculate_fabian_take_profit(
         self,
         entry_price: float,
         direction: str,
         profile: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
         atr_1m: float,
         pivot_points: Optional[Dict[str, float]] = None,
+        symbol: str = "",
     ) -> float:
         """Calculate Fabian-style take profit based on likely pause/balance points."""
         poc = profile.get("poc", entry_price)
@@ -2646,7 +2807,7 @@ class AggressiveScalpingStrategy:
             take_profit = entry_price + (0.8 * atr_1m)  # Default fallback
 
             # 1. VWAP (primary fair value)
-            real_vwap = self._calculate_real_vwap_from_trades()
+            real_vwap = await self._calculate_real_vwap_from_trades(symbol)
             if real_vwap and real_vwap > entry_price:
                 take_profit = real_vwap
                 self.logger.debug(f"[TP] LONG selected VWAP: {take_profit:.4f}")
@@ -2684,7 +2845,7 @@ class AggressiveScalpingStrategy:
             take_profit = entry_price - (0.8 * atr_1m)  # Default fallback
 
             # 1. VWAP (primary fair value)
-            real_vwap = self._calculate_real_vwap_from_trades()
+            real_vwap = await self._calculate_real_vwap_from_trades(symbol)
             if real_vwap and real_vwap < entry_price:
                 take_profit = real_vwap
                 self.logger.debug(f"[TP] SHORT selected VWAP: {take_profit:.4f}")
@@ -2723,16 +2884,14 @@ class AggressiveScalpingStrategy:
 
         return take_profit
 
-    def _calculate_real_vwap_from_trades(self) -> Optional[float]:
+    async def _calculate_real_vwap_from_trades(self, symbol: str) -> Optional[float]:
         """Calculate real VWAP from accumulated trade data (most precise)."""
         try:
             from ..core.price_cache import get_price_cache
 
             price_cache = get_price_cache()
             # Get recent trades for VWAP calculation (last 100 trades = ~5-10 minutes)
-            recent_trades = price_cache.get_recent_trades(
-                "", limit=100
-            )  # Empty symbol to get all
+            recent_trades = await price_cache.get_recent_trades(symbol, limit=100)
 
             if not recent_trades or len(recent_trades) < 10:
                 return None
@@ -2758,14 +2917,14 @@ class AggressiveScalpingStrategy:
 
         return None
 
-    def _calculate_order_book_tp_target(self, direction: str) -> Optional[float]:
+    async def _calculate_order_book_tp_target(self, direction: str) -> Optional[float]:
         """Calculate TP target based on order book imbalance analysis."""
         try:
             from ..core.price_cache import get_price_cache
 
             price_cache = get_price_cache()
             # Use empty symbol to get latest order book (implementation detail)
-            order_book = price_cache.get_order_book("")
+            order_book = await price_cache.get_order_book("")
 
             if not order_book or "bids" not in order_book or "asks" not in order_book:
                 return None
@@ -2794,7 +2953,7 @@ class AggressiveScalpingStrategy:
             self.logger.debug(f"Could not calculate order book TP target: {e}")
             return None
 
-    def _check_profile_alignment(
+    async def _check_profile_alignment(
         self,
         entry_price: float,
         profile: Dict[str, any],  # pyright: ignore[reportGeneralTypeIssues]
