@@ -232,6 +232,9 @@ class AggressiveScalpingStrategy:
         self.failed_continuation_multiplier = strategy_config.get(
             "failed_continuation_multiplier", 1.5
         )  # Volume multiplier for failed continuation detection
+        self.absorption_price_tolerance = strategy_config.get(
+            "absorption_price_tolerance", 0.0001
+        )  # Max price drift allowed during absorption
         self.weak_trend_strength_threshold = strategy_config.get(
             "weak_trend_strength_threshold", 0.1
         )  # Trend strength threshold for breakout allowance
@@ -1564,11 +1567,17 @@ class AggressiveScalpingStrategy:
         )
 
         # Absorption = multiple trades at entry level with above-average volume
-        has_absorption = (
-            len(absorption_trades)
-            >= self.absorption_min_trades  # At least N trades at entry level
-            and absorption_volume > avg_trade_size * 2  # Above-average volume
+        price_range = (
+            max(t["price"] for t in absorption_trades)
+            - min(t["price"] for t in absorption_trades)
+            if absorption_trades
+            else 0.0
         )
+        has_absorption = (
+            len(absorption_trades) >= self.absorption_min_trades
+            and absorption_volume > avg_trade_size * 2  # Above-average volume
+            and price_range <= entry_price * self.absorption_price_tolerance
+        )  # Price pinned while volume prints
 
         if has_absorption:
             self.logger.debug(
@@ -1578,6 +1587,7 @@ class AggressiveScalpingStrategy:
             return True
 
         # Check 2: MICRO PULLBACK - Price briefly moves against direction then resumes
+        pullback_detected = False
         if len(latest_trades) >= 5:
             # Get price sequence from recent trades
             recent_prices = [t["price"] for t in latest_trades[-10:]]
@@ -1591,17 +1601,25 @@ class AggressiveScalpingStrategy:
             # Calculate average direction in each half
             first_avg_dir = sum(
                 p2 - p1 for p1, p2 in zip(first_half[:-1], first_half[1:])
-            ) / len(first_half)
+            ) / max(len(first_half) - 1, 1)
             second_avg_dir = sum(
                 p2 - p1 for p1, p2 in zip(second_half[:-1], second_half[1:])
-            ) / len(second_half)
+            ) / max(len(second_half) - 1, 1)
 
             # Micro pullback: First half moves against direction, second half resumes
+            first_half_volume = sum(t["quantity"] for t in latest_trades[:mid_point])
+            second_half_volume = sum(t["quantity"] for t in latest_trades[mid_point:])
+            volume_contraction = (
+                second_half_volume < first_half_volume * 0.8
+                if first_half_volume > 0
+                else False
+            )
             pullback_detected = (
                 first_avg_dir * price_direction < 0  # First half against direction
                 and second_avg_dir * price_direction > 0  # Second half with direction
                 and abs(first_avg_dir)
                 > entry_price * self.micro_movement_threshold  # Meaningful movement
+                and volume_contraction  # Pullback on lower volume
             )
 
             if pullback_detected:
@@ -1611,28 +1629,26 @@ class AggressiveScalpingStrategy:
                 return True
 
         # Check 3: FAILED CONTINUATION - Price tries to continue but fails (trap)
+        failed_continuation = False
         if len(latest_trades) >= 8:
             # Split trades into two halves
             mid_point = len(latest_trades) // 2
             first_half = latest_trades[:mid_point]
             second_half = latest_trades[mid_point:]
 
-            # Calculate price momentum in each half
-            first_momentum = sum(t["quantity"] for t in first_half)
-            second_momentum = sum(t["quantity"] for t in second_half)
+            first_qty = sum(t["quantity"] for t in first_half)
+            second_qty = sum(t["quantity"] for t in second_half)
 
-            # Calculate price direction change
             first_avg_price = sum(t["price"] for t in first_half) / len(first_half)
             second_avg_price = sum(t["price"] for t in second_half) / len(second_half)
             price_change = second_avg_price - first_avg_price
 
-            # Failed continuation: Strong initial momentum followed by reversal
             expected_direction = 1 if direction == "long" else -1
             failed_continuation = (
-                first_momentum
-                > second_momentum
-                * self.failed_continuation_multiplier  # Strong initial volume
-                and price_change * expected_direction < 0  # But price reverses
+                first_qty
+                > second_qty
+                * self.failed_continuation_multiplier  # Strong initial aggression
+                and price_change * expected_direction < 0  # Price reverses
                 and abs(price_change)
                 > entry_price * self.micro_reversal_threshold  # Meaningful reversal
             )
@@ -1643,27 +1659,16 @@ class AggressiveScalpingStrategy:
                 )
                 return True
 
-        # Check 4: BASIC ENTRY ZONE TOUCH - Price must have traded near entry level recently
-        # This ensures we're entering at a relevant price level
-        touched_entry_zone = any(
-            entry_zone_low <= trade["price"] <= entry_zone_high
-            for trade in latest_trades[-10:]  # Check last 10 trades
-        )
+        # Micro triggers summary: Fabian requires at least one micro trigger
+        micro_triggers = [has_absorption, pullback_detected, failed_continuation]
 
-        if not touched_entry_zone:
-            self.logger.debug(
-                f"[{symbol}] {direction.upper()} No recent trades in entry zone ({entry_zone_low:.4f} - {entry_zone_high:.4f})"
-            )
-            return False
+        # Execution-side strictness: in live mode micro triggers are mandatory
+        require_micro = self.config.get("trading", {}).get("mode", "live") == "live"
 
-        # If we get here, basic touch condition is met but no strong micro-condition
-        # TICK-LEVEL DECISION: Allow entry as fallback (loose interpretation)
-        # Alternative: return False for strict interpretation
-        self.logger.debug(
-            f"[{symbol}] {direction.upper()} Basic trade activity at entry level - allowing entry as fallback"
-        )
+        if require_micro:
+            return any(micro_triggers)
 
-        return False  # Allow entry as fallback (Fabian-loose)
+        return False
 
     def _strict_breakout_validation(
         self,
