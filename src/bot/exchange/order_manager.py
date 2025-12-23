@@ -201,11 +201,12 @@ class OrderManager:
                         f"🔄 {pos.get('symbol')}: {pos.get('side')}, {pos.get('entry_price')}, {pos.get('stop_loss')}, {pos.get('take_profit')}"
                     )
 
-                # Filter to only active positions (non-zero mark_price)
+                # Filter to only active positions (check active_pos field)
                 active_positions = []
                 for pos in api_positions:
-                    mark_price = pos.get("mark_price") or pos.get("markPrice") or 0
-                    if mark_price and float(mark_price) != 0:
+                    active_pos = pos.get("active_pos", 0)
+                    # Position is active if active_pos is non-zero
+                    if active_pos and abs(float(active_pos)) > 0:
                         active_positions.append(pos)
 
                 # Parse and store positions
@@ -248,6 +249,57 @@ class OrderManager:
             return False
 
         return True
+
+    async def has_active_position_from_api(self, symbol: str) -> bool:
+        """
+        Check if symbol has an active position by querying the API directly.
+        This ensures we have the latest position data before placing an order.
+
+        Args:
+            symbol: Trading symbol to check
+
+        Returns:
+            True if symbol has an active position, False otherwise
+        """
+        try:
+            # Fetch latest positions from API
+            api_positions = await self.api.get_open_positions()
+
+            # Convert symbol to pair format if needed (for matching with API response)
+            # API returns pairs like "B-BTC_USDT", we need to match with our symbol format
+            for pos in api_positions:
+                pair = pos.get("pair") or pos.get("symbol", "")
+                if not pair:
+                    continue
+
+                # Convert pair to symbol format for comparison
+                api_symbol = pair
+                if pair.startswith(("B-", "KC-", "I-")):
+                    parts = pair.split("_")
+                    if len(parts) == 2:
+                        base_part = (
+                            parts[0].split("-")[-1] if "-" in parts[0] else parts[0]
+                        )
+                        quote = parts[1]
+                        api_symbol = f"{base_part}{quote}"
+
+                # Check if this position matches our symbol and is active
+                if api_symbol == symbol:
+                    active_pos = pos.get("active_pos", 0)
+                    if active_pos and abs(float(active_pos)) > 0:
+                        self.logger.debug(
+                            f"🔍 Found active position for {symbol}: active_pos={active_pos}"
+                        )
+                        return True
+
+            return False
+
+        except Exception as e:
+            self.logger.error(
+                f"❌ Error checking active position from API for {symbol}: {e}"
+            )
+            # On error, fall back to local cache check
+            return symbol in self.open_positions
 
     async def execute_trade(
         self,
@@ -292,11 +344,20 @@ class OrderManager:
             )
             return None
 
-        # Check if we can open position
+        # Check active position from API before placing order (real-time check)
+        has_active = await self.has_active_position_from_api(symbol)
+        if has_active:
+            self.logger.warning(
+                f"⏭️  Cannot open position for {symbol}: Already have an active position on exchange. "
+                f"Skipping trade to avoid duplicate positions."
+            )
+            return None
+
+        # Check if we can open position (local cache check)
         if not self.can_open_position(symbol):
             if symbol in self.open_positions:
                 self.logger.warning(
-                    f"⏭️  Cannot open position for {symbol}: Already have an active position in this symbol"
+                    f"⏭️  Cannot open position for {symbol}: Already have an active position in this symbol (local cache)"
                 )
             else:
                 self.logger.warning(
@@ -306,7 +367,7 @@ class OrderManager:
             return None
 
         self.logger.info(
-            f"✅ Position check passed for {symbol}: No existing position, "
+            f"✅ Position check passed for {symbol}: No existing position on exchange, "
             f"current positions: {len(self.open_positions)}/{self.max_positions}"
         )
 

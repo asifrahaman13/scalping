@@ -3,7 +3,7 @@
 trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
-  max_open_positions: 10  # Maximum concurrent positions
+  max_open_positions: 4  # Maximum concurrent positions
   cycle_interval: 5  # Seconds between trading cycles (increased to reduce frequency)
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
