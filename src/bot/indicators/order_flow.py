@@ -31,19 +31,35 @@ class OrderFlowAnalyzer:
         self.new_york_filter = new_york_filter
         self.logger = logger or logging.getLogger(__name__)
 
+        # Configuration for smart aggression detection
+        self.top_levels_to_check = 3  # Focus on top 3 levels only
+        self.imbalance_threshold = 0.2  # Minimum imbalance required (20%)
+        self.volume_multiplier = 1.5  # Order must be 1.5x average volume
+
     def detect_aggression_with_order_book(
         self,
         order_book: Dict[str, List[List[float]]],
         session: str = "new_york",
         min_order_size: Optional[float] = None,
+        symbol: str = "",
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
-        Detect real aggression from order book data (when available).
+        Detect real aggression from order book data using smart dynamic thresholds.
+
+        Improvements:
+        - Dynamic thresholds based on average volume (not static min_order_size)
+        - Focuses on top 3 levels only (inside market)
+        - Requires order book imbalance > 20% for aggression
+        - Better aggression level calculation
+
+        Note: Full order book state is maintained in main.py, so we receive
+        complete order book data here (no need for manual tracking).
 
         Args:
-            order_book: Real order book {'bids': [[price, size], ...], 'asks': [[price, size], ...]}
+            order_book: Complete order book {'bids': [[price, size], ...], 'asks': [[price, size], ...]}
             session: Trading session for thresholds
             min_order_size: Minimum order size to consider (overrides session defaults)
+            symbol: Trading symbol (for logging purposes)
 
         Returns:
             Dict with real order flow analysis
@@ -60,76 +76,194 @@ class OrderFlowAnalyzer:
                 "order_book_imbalance": 0,
             }
 
-        # Use session-specific or provided minimum order size
-        if min_order_size is None:
-            min_order_size = (
-                self.london_filter if session == "london" else self.new_york_filter
-            )
-
         bids = order_book["bids"]  # [[price, size], ...]
         asks = order_book["asks"]  # [[price, size], ...]
 
-        # Calculate total bid/ask volume at top levels
+        if not bids or not asks:
+            return {
+                "has_aggression": False,
+                "buy_aggression": False,
+                "sell_aggression": False,
+                "aggression_level": 0,
+                "big_orders": [],
+                "buy_count": 0,
+                "sell_count": 0,
+                "order_book_imbalance": 0,
+            }
+
+        # A. Calculate dynamic thresholds based on average volume
+        # Focus on top 5 levels for average calculation
+        top_bid_sizes = [size for _, size in bids[:5] if size > 0]
+        top_ask_sizes = [size for _, size in asks[:5] if size > 0]
+
+        avg_bid_volume = sum(top_bid_sizes) / len(top_bid_sizes) if top_bid_sizes else 0
+        avg_ask_volume = sum(top_ask_sizes) / len(top_ask_sizes) if top_ask_sizes else 0
+
+        # Use session-specific or provided minimum order size as base
+        if min_order_size is None:
+            base_min_size = (
+                self.london_filter if session == "london" else self.new_york_filter
+            )
+        else:
+            base_min_size = min_order_size
+
+        # Dynamic threshold: max of base minimum OR 1.5x average volume
+        dynamic_bid_threshold = max(
+            base_min_size, avg_bid_volume * self.volume_multiplier
+        )
+        dynamic_ask_threshold = max(
+            base_min_size, avg_ask_volume * self.volume_multiplier
+        )
+
+        # B. Calculate order book imbalance
         bid_volume = sum(size for _, size in bids[:5])  # Top 5 bid levels
         ask_volume = sum(size for _, size in asks[:5])  # Top 5 ask levels
-
-        # Order book imbalance (-1 to 1, positive = more buying pressure)
         total_volume = bid_volume + ask_volume
         order_book_imbalance = (
             (bid_volume - ask_volume) / total_volume if total_volume > 0 else 0
         )
 
-        # Detect large orders (real aggression)
+        # C. Focus on top 3 levels only (inside market for scalping)
         big_orders = []
         buy_big_orders = 0
         sell_big_orders = 0
 
-        # Check large bids (potential buy aggression)
-        for price, size in bids[:10]:  # Top 10 levels
-            if size >= min_order_size:
+        # Check top 3 bid levels for buy aggression
+        for price, size in bids[: self.top_levels_to_check]:
+            if size >= dynamic_bid_threshold:
                 big_orders.append(
                     {
                         "price": price,
                         "size": size,
                         "side": "buy",
-                        "strength": min(size / min_order_size, 5.0),
+                        "strength": min(size / dynamic_bid_threshold, 5.0),
                     }
                 )
                 buy_big_orders += 1
 
-        # Check large asks (potential sell aggression)
-        for price, size in asks[:10]:  # Top 10 levels
-            if size >= min_order_size:
+        # Check top 3 ask levels for sell aggression
+        for price, size in asks[: self.top_levels_to_check]:
+            if size >= dynamic_ask_threshold:
                 big_orders.append(
                     {
                         "price": price,
                         "size": size,
                         "side": "sell",
-                        "strength": min(size / min_order_size, 5.0),
+                        "strength": min(size / dynamic_ask_threshold, 5.0),
                     }
                 )
                 sell_big_orders += 1
 
-        # Determine overall aggression
-        has_aggression = len(big_orders) > 0
-        buy_aggression = buy_big_orders > sell_big_orders
-        sell_aggression = sell_big_orders > buy_big_orders
+        # D. Smart aggression detection: Require BOTH large orders AND imbalance
+        # Buy aggression: large bids + strong buying imbalance (>20%)
+        buy_aggression = (
+            buy_big_orders > 0 and order_book_imbalance > self.imbalance_threshold
+        )
 
-        # Calculate aggression level
-        aggression_level = min(len(big_orders) * 10, 100)  # Scale to 0-100
+        # Sell aggression: large asks + strong selling imbalance (<-20%)
+        sell_aggression = (
+            sell_big_orders > 0 and order_book_imbalance < -self.imbalance_threshold
+        )
+
+        has_aggression = buy_aggression or sell_aggression
+
+        # E. Better aggression level calculation
+        # Based on order size relative to threshold and imbalance strength
+        if has_aggression:
+            if buy_aggression:
+                # Calculate strength based on order sizes and imbalance
+                total_buy_strength = sum(
+                    order["strength"] for order in big_orders if order["side"] == "buy"
+                )
+                imbalance_strength = min(
+                    abs(order_book_imbalance) / self.imbalance_threshold, 2.0
+                )  # Cap at 2x threshold
+                aggression_level = min(
+                    (total_buy_strength * imbalance_strength * 20), 100
+                )
+            else:  # sell_aggression
+                total_sell_strength = sum(
+                    order["strength"] for order in big_orders if order["side"] == "sell"
+                )
+                imbalance_strength = min(
+                    abs(order_book_imbalance) / self.imbalance_threshold, 2.0
+                )
+                aggression_level = min(
+                    (total_sell_strength * imbalance_strength * 20), 100
+                )
+        else:
+            aggression_level = 0
 
         return {
             "has_aggression": has_aggression,
             "buy_aggression": buy_aggression,
             "sell_aggression": sell_aggression,
-            "aggression_level": aggression_level,
+            "aggression_level": int(aggression_level),
             "big_orders": big_orders[:5],  # Top 5 biggest orders
             "buy_count": buy_big_orders,
             "sell_count": sell_big_orders,
             "order_book_imbalance": order_book_imbalance,
             "bid_volume_top5": bid_volume,
             "ask_volume_top5": ask_volume,
+            "dynamic_bid_threshold": dynamic_bid_threshold,
+            "dynamic_ask_threshold": dynamic_ask_threshold,
         }
+
+    def detect_liquidity_block(
+        self,
+        order_book: Dict[str, List[List[float]]],
+        direction: str,
+        symbol: str = "",
+    ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
+        """
+        Snapshot-safe liquidity defense detector.
+        This is NOT aggression detection.
+
+        Used ONLY as a veto:
+        - Long → block if strong ASK defense
+        - Short → block if strong BID defense
+        """
+
+        if not order_book or "bids" not in order_book or "asks" not in order_book:
+            return {"block_trade": False, "reason": None}
+
+        bids = order_book["bids"][:5]
+        asks = order_book["asks"][:5]
+
+        if not bids or not asks:
+            return {"block_trade": False, "reason": None}
+
+        # --- volume stats ---
+        bid_sizes = [size for _, size in bids]
+        ask_sizes = [size for _, size in asks]
+
+        avg_bid = sum(bid_sizes) / len(bid_sizes)
+        avg_ask = sum(ask_sizes) / len(ask_sizes)
+
+        top_bid_size = bids[0][1]
+        top_ask_size = asks[0][1]
+
+        # --- defense thresholds ---
+        BID_DEFENSE_MULTIPLIER = 2.5
+        ASK_DEFENSE_MULTIPLIER = 2.5
+
+        strong_bid_defense = top_bid_size >= avg_bid * BID_DEFENSE_MULTIPLIER
+        strong_ask_defense = top_ask_size >= avg_ask * ASK_DEFENSE_MULTIPLIER
+
+        # --- veto logic ---
+        if direction == "long" and strong_ask_defense:
+            return {
+                "block_trade": True,
+                "reason": "Strong ask liquidity blocking upside",
+            }
+
+        if direction == "short" and strong_bid_defense:
+            return {
+                "block_trade": True,
+                "reason": "Strong bid liquidity blocking downside",
+            }
+
+        return {"block_trade": False, "reason": None}
 
     def detect_imbalance(self, df: pd.DataFrame, lookback: int = 50) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """

@@ -966,6 +966,7 @@ class AggressiveScalpingStrategy:
         df_analysis: pd.DataFrame,
         direction: str,
         profile: Optional[Dict[str, any]] = None,  # pyright: ignore[reportGeneralTypeIssues]
+        symbol: str = "",
     ) -> Dict[str, any]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Detect Fabian breakout: must occur from balance edge and break VAH/VAL/LVN.
@@ -1222,6 +1223,9 @@ class AggressiveScalpingStrategy:
                         f"reasons: {', '.join(failure_reasons)}"
                     )
 
+        self.logger.debug(
+            f"[{symbol}] has_breakout: {has_breakout}, breakout_price: {breakout_price}, confidence: {confidence}, broken_level: {broken_level}"
+        )
         return {
             "has_breakout": has_breakout,
             "breakout_price": breakout_price,
@@ -1331,7 +1335,7 @@ class AggressiveScalpingStrategy:
 
         # Step 2: Detect breakout from balance edge - CPU-intensive, move to thread
         breakout = await asyncio.to_thread(
-            self.detect_breakout, df_analysis, direction, profile
+            self.detect_breakout, df_analysis, direction, profile, symbol
         )
 
         if not breakout["has_breakout"] and self.breakout_confirmation:
@@ -1372,61 +1376,6 @@ class AggressiveScalpingStrategy:
         session = self._get_current_session(timestamp)
         self.logger.debug(f"[{symbol}] 📅 SESSION: {session} at {timestamp}")
 
-        # Get real order book data (no fallback to volume approximation)
-        from ..core.price_cache import get_price_cache
-
-        price_cache = get_price_cache()
-        order_book = price_cache.get_order_book(symbol)
-
-        if order_book:
-            # Use real order book data for superior analysis
-            self.logger.debug(
-                f"[{symbol}] 📊 Using REAL order book data for aggression detection"
-            )
-            # CPU-intensive order flow analysis, move to thread
-            aggression = await asyncio.to_thread(
-                self.order_flow.detect_aggression_with_order_book,
-                order_book,
-                session=session,
-            )
-        else:
-            # No order book data available from any source
-            self.logger.debug(
-                f"[{symbol}] ❌ No order book data available - cannot detect aggression"
-            )
-            aggression = {
-                "has_aggression": False,
-                "buy_aggression": False,
-                "sell_aggression": False,
-                "aggression_level": 0,
-                "big_orders": [],
-                "buy_count": 0,
-                "sell_count": 0,
-                "order_book_imbalance": 0,
-            }
-
-        # DEBUG: Log aggression detection results
-        self.logger.debug(
-            f"[{symbol}] 🔍 ORDER FLOW: direction={direction}, aggression={aggression}"
-        )
-
-        # Check for order-flow confirmation in the expected direction
-        has_order_flow = False
-        if direction == "long" and aggression.get("buy_aggression", False):
-            has_order_flow = True
-        elif direction == "short" and aggression.get("sell_aggression", False):
-            has_order_flow = True
-
-        if not has_order_flow and self.order_flow_confirmation:
-            self.logger.debug(
-                f"[{symbol}] ❌ No order-flow confirmation detected. Waiting for aggression."
-            )
-            return None
-
-        self.logger.info(
-            f"[{symbol}] 💥 ORDER-FLOW CONFIRMED: {direction.upper()} aggression detected (mode: {self.fabian_mode}) order_flow_confirmation: {self.order_flow_confirmation}"
-        )
-
         # Step 4: Check for failure conditions (Fabian acceptance vs failure)
         profile = market_state["profile"]
         current_price = (
@@ -1455,32 +1404,20 @@ class AggressiveScalpingStrategy:
         current_order_book = price_cache.get_order_book(symbol)
 
         if current_order_book:
-            recent_aggression = self.order_flow.detect_aggression_with_order_book(
-                current_order_book, session=session
+            liquidity_block = self.order_flow.detect_liquidity_block(
+                current_order_book,
+                direction=direction,
+                symbol=symbol,
             )
-        else:
-            # No order book data - assume no aggression (can't detect flip)
-            recent_aggression = {
-                "has_aggression": False,
-                "buy_aggression": False,
-                "sell_aggression": False,
-            }
-        order_flow_flipped = False
+            if liquidity_block["block_trade"]:
+                self.logger.debug(
+                    f"[{symbol}] ❌ BLOCKED by order book: {liquidity_block['reason']}"
+                )
+                return None
 
-        if direction == "long" and recent_aggression.get("sell_aggression", False):
-            # Long setup but recent selling pressure
-            order_flow_flipped = True
-        elif direction == "short" and recent_aggression.get("buy_aggression", False):
-            # Short setup but recent buying pressure
-            order_flow_flipped = True
-
-        if order_flow_flipped:
-            self.logger.debug(
-                f"[{symbol}] ❌ FAILURE: Order flow flipped against {direction} direction"
-            )
-            return None
-
-        self.logger.info(f"[{symbol}] ✅ SETUP VALID: No failure conditions detected")
+        self.logger.debug(
+            f"[{symbol}] ✅ ORDER BOOK CHECK PASSED: No opposing liquidity blocking {direction.upper()}"
+        )
 
         # Find entry location using volume profile (pullback to broken level)
         location = await self.find_entry_location(

@@ -521,9 +521,9 @@ strategy:
     entry_zone_buffer_pct: 0.001  # Entry zone buffer as percentage (0.1%)
     small_candle_threshold: 0.7  # Small candle threshold vs average range (70%)
     require_micro_conditions: false  # Require micro-conditions for entry
-    fabian_mode: "strict"  # "lightweight" or "strict" - strict enables advanced Fabian logic
-    order_flow_confirmation: false  # Require order flow confirmation for entry if set to true
-    breakout_confirmation: false  # Require breakout confirmation for entry if set to true
+    fabian_mode: "lightweight"  # "lightweight" or "strict" - strict enables advanced Fabian logic
+    order_flow_confirmation: true  # Require order flow confirmation for entry if set to true
+    breakout_confirmation: true  # Require breakout confirmation for entry if set to true
 
     # Analysis window sizes (candles) - OPTIMIZED FOR FABIAN PRINCIPLES
     momentum_window_short: 8      # Recent momentum analysis window (40min - more stable than 5)

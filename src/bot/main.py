@@ -109,7 +109,9 @@ class TradingBot:
         )
 
         # Initialize strategy
-        self.strategy = AggressiveScalpingStrategy(self.config, logger=self.logger)
+        self.strategy: AggressiveScalpingStrategy = AggressiveScalpingStrategy(
+            self.config, logger=self.logger
+        )
 
         # Trading config
         self.trading_config = self.config.get("trading", {})
@@ -152,6 +154,10 @@ class TradingBot:
         self.websocket_ping_task = None
         self.websocket_reconnection_task = None
         self.websocket_reconnection_attempts = {}  # Track reconnection attempts per symbol
+
+        # Full order book state per symbol (maintained from snapshot + incremental updates)
+        # Format: {symbol: {"bids": [[price, size], ...], "asks": [[price, size], ...]}}
+        self.order_book_state: Dict[str, Dict[str, List[List[float]]]] = {}
 
         # Websocket connection details
         self.websocket_endpoint = "wss://stream.coindcx.com"
@@ -448,27 +454,97 @@ class TradingBot:
             except Exception as e:
                 self.logger.error(f"❌ Error processing {symbol} price update: {e}")
 
-        @sio.on("depth-update")  # pyright: ignore[reportOptionalCall]
-        async def on_order_book_update(response):
+        @sio.on("depth-snapshot")  # pyright: ignore[reportOptionalCall]
+        async def on_order_book_snapshot(response):
+            """
+            Handle depth-snapshot: Full order book snapshot (initial state).
+            This gives us the complete order book with 50 levels.
+            """
             try:
                 if "data" not in response:
                     return
 
-                # Parse the data - it might be a string that needs JSON parsing
+                # Parse the data
                 data_str = response["data"]
-                # self.logger.debug(
-                #     f"Raw data_str type: {type(data_str)}, content: {data_str[:200]}..."
-                # )
-
                 if isinstance(data_str, str):
                     try:
                         data = json.loads(data_str)
-                        # self.logger.debug(
-                        #     f"Parsed data type: {type(data)}, keys: {list(data.keys()) if isinstance(data, dict) else 'not dict'}"
-                        # )
                     except json.JSONDecodeError as e:
                         self.logger.error(
-                            f"Failed to parse JSON: {e}, data: {data_str[:500]}"
+                            f"Failed to parse depth-snapshot JSON: {e}, data: {data_str[:500]}"
+                        )
+                        return
+                else:
+                    data = data_str
+
+                if not isinstance(data, dict):
+                    self.logger.error(
+                        f"depth-snapshot data is not a dict: {type(data)}, content: {data}"
+                    )
+                    return
+
+                if "asks" not in data or "bids" not in data or "s" not in data:
+                    self.logger.warning(
+                        f"Missing asks/bids/symbol in depth-snapshot: {data}"
+                    )
+                    return
+
+                # Extract symbol from the data
+                symbol = data["s"]
+
+                # Convert asks and bids from dict format to list of [price, size] pairs
+                # Filter out zero sizes
+                asks = [
+                    [float(price), float(size)]
+                    for price, size in data.get("asks", {}).items()
+                    if float(size) > 0
+                ]
+                bids = [
+                    [float(price), float(size)]
+                    for price, size in data.get("bids", {}).items()
+                    if float(size) > 0
+                ]
+
+                # Sort asks ascending (lowest price first), bids descending (highest price first)
+                asks.sort(key=lambda x: x[0])
+                bids.sort(key=lambda x: x[0], reverse=True)
+
+                # Store full order book state
+                self.order_book_state[symbol] = {"asks": asks, "bids": bids}
+
+                # Cache and persist to Redis
+                await price_cache.update_order_book(
+                    symbol, self.order_book_state[symbol]
+                )
+
+                # self.logger.info(
+                #     f"📊 Order book SNAPSHOT for {symbol}: {len(bids)} bids, {len(asks)} asks"
+                # )
+
+            except Exception as e:
+                self.logger.error(f"❌ Error processing depth-snapshot: {e}")
+                import traceback
+
+                self.logger.error(f"Traceback: {traceback.format_exc()}")
+
+        @sio.on("depth-update")  # pyright: ignore[reportOptionalCall]
+        async def on_order_book_update(response):
+            """
+            Handle depth-update: Incremental order book changes.
+            Apply these changes to the existing order book state.
+            """
+            try:
+                if "data" not in response:
+                    return
+
+                # Parse the data
+                data_str = response["data"]
+                if isinstance(data_str, str):
+                    try:
+                        data = json.loads(data_str)
+                    except json.JSONDecodeError as e:
+                        self.logger.error(
+                            f"Failed to parse depth-update JSON: {e}, data: {data_str[:500]}"
                         )
                         return
                 else:
@@ -479,44 +555,83 @@ class TradingBot:
 
                 if not isinstance(data, dict):
                     self.logger.error(
-                        f"Data is not a dict after parsing: {type(data)}, content: {data}"
+                        f"depth-update data is not a dict: {type(data)}, content: {data}"
                     )
                     return
 
                 if "asks" not in data or "bids" not in data or "s" not in data:
                     self.logger.warning(
-                        f"Missing asks/bids/symbol in depth data: {data}"
+                        f"Missing asks/bids/symbol in depth-update: {data}"
                     )
                     return
 
                 # Extract symbol from the data
                 symbol = data["s"]
 
-                # Convert asks and bids from dict format to list of [price, size] pairs
+                # Initialize order book state if snapshot hasn't arrived yet
+                if symbol not in self.order_book_state:
+                    self.logger.debug(
+                        f"⚠️ {symbol}: depth-update received before snapshot, initializing empty state"
+                    )
+                    self.order_book_state[symbol] = {"asks": [], "bids": []}
+
+                # Get current order book state
+                current_bids = {
+                    price: size for price, size in self.order_book_state[symbol]["bids"]
+                }
+                current_asks = {
+                    price: size for price, size in self.order_book_state[symbol]["asks"]
+                }
+
+                # Apply incremental updates from depth-update
+                # Update bids: if size is 0, remove; otherwise add/update
+                for price_str, size_str in data.get("bids", {}).items():
+                    price = float(price_str)
+                    size = float(size_str)
+                    if size == 0:
+                        # Remove level if size is 0
+                        current_bids.pop(price, None)
+                    else:
+                        # Add or update level
+                        current_bids[price] = size
+
+                # Update asks: if size is 0, remove; otherwise add/update
+                for price_str, size_str in data.get("asks", {}).items():
+                    price = float(price_str)
+                    size = float(size_str)
+                    if size == 0:
+                        # Remove level if size is 0
+                        current_asks.pop(price, None)
+                    else:
+                        # Add or update level
+                        current_asks[price] = size
+
+                # Convert back to sorted lists
                 asks = [
-                    [float(price), float(size)]
-                    for price, size in data.get("asks", {}).items()
+                    [price, size] for price, size in current_asks.items() if size > 0
                 ]
                 bids = [
-                    [float(price), float(size)]
-                    for price, size in data.get("bids", {}).items()
+                    [price, size] for price, size in current_bids.items() if size > 0
                 ]
 
                 # Sort asks ascending (lowest price first), bids descending (highest price first)
                 asks.sort(key=lambda x: x[0])
                 bids.sort(key=lambda x: x[0], reverse=True)
 
-                order_book = {"asks": asks, "bids": bids}
+                # Update full order book state
+                self.order_book_state[symbol] = {"asks": asks, "bids": bids}
 
                 # Cache and persist to Redis
-                await price_cache.update_order_book(symbol, order_book)
+                await price_cache.update_order_book(
+                    symbol, self.order_book_state[symbol]
+                )
 
                 # self.logger.debug(
-                #     f"📊 Order book update for {symbol}: {len(bids)} bids, {len(asks)} asks"
+                #     f"📊 Order book UPDATE for {symbol}: {len(bids)} bids, {len(asks)} asks"
                 # )
 
             except Exception as e:
-                self.logger.error(f"❌ Error processing order book update: {e}")
+                self.logger.error(f"❌ Error processing depth-update: {e}")
                 import traceback
 
                 self.logger.error(f"Traceback: {traceback.format_exc()}")
@@ -1262,7 +1377,7 @@ class TradingBot:
             # Store signal in MongoDB if generated
             if signal:
                 self.logger.debug(
-                    f"[{symbol}] 📊 Signal generated: {signal.get('direction', 'unknown')} @ {signal.get('entry_price', 'unknown')}"
+                    f"[{symbol}] 📊 Signal generated: {signal.get('side', 'unknown')} @ {signal.get('entry_price', 'unknown')}"
                 )
 
                 if self.mongodb_storage:

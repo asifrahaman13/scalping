@@ -206,7 +206,10 @@ class PriceCache:
             await self.redis_client.expire(self._redis_keys["order_books"], 60)  # type: ignore
 
             # if self.logger.isEnabledFor(logging.DEBUG):
-            #     self.logger.debug(f"📊 Persisted order book update for {symbol} to Redis")
+            #     self.logger.debug(
+            #         f"📊 Persisted order book update for {symbol} to Redis: "
+            #         f"{order_book_data['bid_count']} bids, {order_book_data['ask_count']} asks"
+            #     )
 
         except Exception as e:
             self.logger.error(f"Error persisting order book to Redis for {symbol}: {e}")
@@ -630,6 +633,42 @@ class PriceCache:
         except Exception as e:
             self.logger.error(f"Error getting Redis stats: {e}")
             return {}
+
+    async def verify_order_book_in_redis(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """
+        Verify if order book data exists in Redis for a symbol.
+
+        Args:
+            symbol: Trading symbol to check
+
+        Returns:
+            Order book data from Redis if available, None otherwise
+        """
+        try:
+            raw_data = await self.redis_client.hget(
+                self._redis_keys["order_books"], symbol
+            )  # type: ignore
+
+            if not raw_data:
+                return None
+
+            data = json.loads(raw_data)
+            age_seconds = time.time() - data["timestamp"]
+
+            return {
+                "symbol": symbol,
+                "exists": True,
+                "age_seconds": age_seconds,
+                "fresh": age_seconds <= self.cache_timeout,
+                "bid_count": data.get("bid_count", 0),
+                "ask_count": data.get("ask_count", 0),
+                "timestamp": data.get("timestamp"),
+                "formatted_time": data.get("formatted_time"),
+            }
+
+        except Exception as e:
+            self.logger.error(f"Error verifying order book in Redis for {symbol}: {e}")
+            return None
 
 
 # Global price cache instance
