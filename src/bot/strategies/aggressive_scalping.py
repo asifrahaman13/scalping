@@ -760,7 +760,7 @@ class AggressiveScalpingStrategy:
             )
 
             # FABIAN TAKE PROFIT: Where auction likely pauses or balances
-            take_profit = await self._calculate_fabian_take_profit(
+            take_profit = self._calculate_fabian_take_profit(
                 entry_price, direction, profile, atr_1m, pivot_points, symbol
             )
 
@@ -780,16 +780,13 @@ class AggressiveScalpingStrategy:
             # Let volume profile structure define TP, use RR as guideline
             sl_distance = abs(entry_price - float(stop_loss))  # Always positive
 
-            # If TP is too close (RR < config minimum), log warning but don't force adjustment
+            # Fabian RR validation: reject trades with insufficient risk-reward
             if sl_distance > 0:
                 current_rr = abs(take_profit - entry_price) / sl_distance
                 if current_rr < self.rr_min_ratio:
                     self.logger.debug(
-                        f"[{direction.upper()}] Warning: TP gives RR {current_rr:.2f} (< {self.rr_min_ratio:.1f} minimum). "
-                        f"This trade will be skipped."
+                        f"[FABIAN_TP] RR too low ({current_rr:.2f} < {self.rr_min_ratio:.1f}), skipping trade"
                     )
-                    # Don't force adjustment - let structure decide
-
                     return {
                         "entry_price": None,
                         "stop_loss": None,
@@ -821,7 +818,7 @@ class AggressiveScalpingStrategy:
             )
 
             # FABIAN TAKE PROFIT: Where auction likely pauses or balances
-            take_profit = await self._calculate_fabian_take_profit(
+            take_profit = self._calculate_fabian_take_profit(
                 entry_price, direction, profile, atr_1m, pivot_points, symbol
             )
 
@@ -841,19 +838,14 @@ class AggressiveScalpingStrategy:
             # Let volume profile structure define TP, use RR as guideline
             sl_distance = abs(entry_price - float(stop_loss))  # Always positive
 
-            # If TP is too close (RR < config minimum), log warning but don't force adjustment
+            # Fabian RR validation: reject trades with insufficient risk-reward
             if sl_distance > 0:
                 current_rr = abs(take_profit - entry_price) / sl_distance
                 if current_rr < self.rr_min_ratio:
                     self.logger.debug(
-                        f"[{direction.upper()}] Warning: TP gives RR {current_rr:.2f} (< {self.rr_min_ratio:.1f} minimum). "
-                        f"This trade will be skipped."
+                        f"[FABIAN_TP] RR too low ({current_rr:.2f} < {self.rr_min_ratio:.1f}), skipping trade"
                     )
-                    # Don't force adjustment - let structure decide
-
                     return {
-                        "skipped": True,
-                        "reason": "TP too close to SL",
                         "entry_price": None,
                         "stop_loss": None,
                         "take_profit": None,
@@ -1646,39 +1638,10 @@ class AggressiveScalpingStrategy:
 
         # Create signal data for limit order placement
 
-        current_price = await price_cache.get_price(symbol)
-        if current_price is None:
-            # Fallback to REST API if websocket price is not available
-            if self.api:
-                try:
-                    rest_ticker = await self.api._get_ticker_rest(symbol)
-                    if rest_ticker and "last_price" in rest_ticker:
-                        current_price = float(rest_ticker["last_price"])
-                        self.logger.info(
-                            f"[{symbol}] ✅ Got fresh REST price for {symbol}: {current_price:.6f}"
-                        )
-                    else:
-                        self.logger.warning(
-                            f"[{symbol}] ❌ REST API returned no price data"
-                        )
-                except Exception as e:
-                    self.logger.error(
-                        f"[{symbol}] ❌ Error fetching price from REST API: {e}"
-                    )
-            else:
-                self.logger.debug(
-                    f"[{symbol}] ⚠️ No API instance available for REST fallback"
-                )
-
-            if current_price is None:
-                self.logger.debug(
-                    f"[{symbol}] ❌ No current price available from cache or REST API, skipping trade"
-                )
-                return None
         signal_data = {
             "symbol": symbol,
             "side": direction,  # Use "side" to match _execute_signal expectations
-            "entry_price": current_price,
+            "entry_price": location["entry_price"],
             "stop_loss": location["stop_loss"],
             "take_profit": location["take_profit"],
             "confidence": market_state["confidence"],
@@ -2693,8 +2656,9 @@ class AggressiveScalpingStrategy:
             if valid_swings:
                 invalidation_levels.extend(valid_swings)
 
-            # 4. CONTEXT: Nearest pivot support (confirmation only)
-            if pivot_points:
+            # 4. CONTEXT: Nearest pivot support (confirmation only) - only if no other levels
+            # Fabian: Pivots are context, not primary invalidation
+            if not invalidation_levels and pivot_points:  # Only use pivot as fallback
                 nearest_pivot = min(
                     [
                         p
@@ -2711,40 +2675,47 @@ class AggressiveScalpingStrategy:
                 if nearest_pivot:
                     invalidation_levels.append(nearest_pivot)
 
-            # Choose closest structural invalidation level (ignore micro-invalidations)
+            # Choose closest structural invalidation level (Fabian: closest invalidation below entry)
             if invalidation_levels:
-                # Fabian filter: ignore levels inside noise (within 0.5 * ATR)
-                meaningful_levels = [
-                    lvl
-                    for lvl in invalidation_levels
-                    if abs(entry_price - lvl) >= 0.5 * atr_1m
-                ]
-                structural_sl = (
-                    min(meaningful_levels)
-                    if meaningful_levels
-                    else min(invalidation_levels)
-                )
+                # Fabian filter: ignore levels inside noise (within 0.5 * ATR), but ALWAYS keep VAL
+                meaningful_levels = []
+                for lvl in invalidation_levels:
+                    if lvl == val_low:  # VAL is NEVER noise in Fabian
+                        meaningful_levels.append(lvl)
+                    elif abs(entry_price - lvl) >= 0.5 * atr_1m:
+                        meaningful_levels.append(lvl)
+
+                # For LONG: Choose HIGHEST invalidation level BELOW entry (closest invalidation)
+                below_entry = [lvl for lvl in meaningful_levels if lvl < entry_price]
+                if below_entry:
+                    structural_sl = max(below_entry)  # Closest invalidation below entry
+                else:
+                    # Fallback to any meaningful level if none below
+                    structural_sl = (
+                        min(meaningful_levels)
+                        if meaningful_levels
+                        else min(invalidation_levels)
+                    )
+
                 self.logger.debug(
-                    f"[SL] LONG invalidation levels: {sorted(invalidation_levels)[:3]} (VAL first, filtered noise)"
+                    f"[SL][LONG] candidates={sorted(invalidation_levels)}, "
+                    f"meaningful={sorted(meaningful_levels)}, chosen={structural_sl:.4f}"
                 )
             else:
                 structural_sl = entry_price * 0.98  # Fallback 2% below
 
-            # FABIAN: Push SL outside noise
-            # SL ≥ max(structural_distance, 1.2-1.5 × ATR_1m)
-            structural_distance = entry_price - structural_sl
-            atr_buffer = 1.3 * atr_1m  # 1.3x ATR buffer
-            required_sl_distance = max(structural_distance, atr_buffer)
+            # FABIAN: Small buffer beyond structural invalidation (0.3x ATR)
+            buffer = 0.3 * atr_1m
+            stop_loss = structural_sl - buffer
 
-            stop_loss = entry_price - required_sl_distance
-
-            # If SL becomes too large: skip trade (don't force RR)
-            max_sl_distance = entry_price * self.sl_max_percent  # Configurable max
-            if required_sl_distance > max_sl_distance:
+            # Separate risk control: reject if SL distance exceeds max allowed
+            sl_distance = abs(entry_price - stop_loss)
+            max_sl_distance = entry_price * self.sl_max_percent
+            if sl_distance > max_sl_distance:
                 self.logger.debug(
-                    f"[FABIAN_SL] SL too large ({required_sl_distance:.4f} > {max_sl_distance:.4f}), skipping trade"
+                    f"[FABIAN_SL] LONG SL too far ({sl_distance:.4f} > {max_sl_distance:.4f}), skipping trade"
                 )
-                return None  # Skip trade
+                return None  # Skip trade - don't force RR by widening SL
 
             return stop_loss
 
@@ -2767,8 +2738,9 @@ class AggressiveScalpingStrategy:
             if valid_swings:
                 invalidation_levels.extend(valid_swings)
 
-            # 4. CONTEXT: Nearest pivot resistance (confirmation only)
-            if pivot_points:
+            # 4. CONTEXT: Nearest pivot resistance (confirmation only) - only if no other levels
+            # Fabian: Pivots are context, not primary invalidation
+            if not invalidation_levels and pivot_points:  # Only use pivot as fallback
                 nearest_pivot = min(
                     [
                         p
@@ -2785,43 +2757,51 @@ class AggressiveScalpingStrategy:
                 if nearest_pivot:
                     invalidation_levels.append(nearest_pivot)
 
-            # Choose closest structural invalidation level (ignore micro-invalidations)
+            # Choose closest structural invalidation level (Fabian: closest invalidation above entry)
             if invalidation_levels:
-                # Fabian filter: ignore levels inside noise (within 0.5 * ATR)
-                meaningful_levels = [
-                    lvl
-                    for lvl in invalidation_levels
-                    if abs(entry_price - lvl) >= 0.5 * atr_1m
-                ]
-                structural_sl = (
-                    max(meaningful_levels)
-                    if meaningful_levels
-                    else max(invalidation_levels)
-                )
+                # Fabian filter: ignore levels inside noise (within 0.5 * ATR), but ALWAYS keep VAH
+                meaningful_levels = []
+                for lvl in invalidation_levels:
+                    if lvl == val_high:  # VAH is NEVER noise in Fabian
+                        meaningful_levels.append(lvl)
+                    elif abs(entry_price - lvl) >= 0.5 * atr_1m:
+                        meaningful_levels.append(lvl)
+
+                # For SHORT: Choose LOWEST invalidation level ABOVE entry (closest invalidation)
+                above_entry = [lvl for lvl in meaningful_levels if lvl > entry_price]
+                if above_entry:
+                    structural_sl = min(above_entry)  # Closest invalidation above entry
+                else:
+                    # Fallback to any meaningful level if none above
+                    structural_sl = (
+                        max(meaningful_levels)
+                        if meaningful_levels
+                        else max(invalidation_levels)
+                    )
+
                 self.logger.debug(
-                    f"[SL] SHORT invalidation levels: {sorted(invalidation_levels)[-3:]} (VAH first, filtered noise)"
+                    f"[SL][SHORT] candidates={sorted(invalidation_levels)}, "
+                    f"meaningful={sorted(meaningful_levels)}, chosen={structural_sl:.4f}"
                 )
             else:
                 structural_sl = entry_price * 1.02  # Fallback 2% above
 
-            # Push SL outside noise
-            structural_distance = structural_sl - entry_price
-            atr_buffer = 1.3 * atr_1m
-            required_sl_distance = max(structural_distance, atr_buffer)
+            # FABIAN: Small buffer beyond structural invalidation (0.3x ATR)
+            buffer = 0.3 * atr_1m
+            stop_loss = structural_sl + buffer
 
-            stop_loss = entry_price + required_sl_distance
-
-            # If SL becomes too large: skip trade
+            # Separate risk control: reject if SL distance exceeds max allowed
+            sl_distance = abs(entry_price - stop_loss)
             max_sl_distance = entry_price * self.sl_max_percent
-            if required_sl_distance > max_sl_distance:
+            if sl_distance > max_sl_distance:
                 self.logger.debug(
-                    f"[FABIAN_SL] SL too large ({required_sl_distance:.4f} > {max_sl_distance:.4f}), skipping trade"
+                    f"[FABIAN_SL] SHORT SL too far ({sl_distance:.4f} > {max_sl_distance:.4f}), skipping trade"
                 )
-                return None  # Skip trade
+                return None  # Skip trade - don't force RR by widening SL
 
             return stop_loss
 
-    async def _calculate_fabian_take_profit(
+    def _calculate_fabian_take_profit(
         self,
         entry_price: float,
         direction: str,
@@ -2836,10 +2816,12 @@ class AggressiveScalpingStrategy:
 
         if direction == "long":
             # LONG TP: Fabian hierarchical priority (not additive)
-            take_profit = entry_price + (0.8 * atr_1m)  # Default fallback
+            take_profit = entry_price + (
+                0.6 * atr_1m
+            )  # Default fallback (reduced from 0.8)
 
-            # 1. VWAP (primary fair value)
-            real_vwap = await self._calculate_real_vwap_from_trades(symbol)
+            # 1. VWAP (primary fair value) - precomputed from profile, not async
+            real_vwap = profile.get("vwap")
             if real_vwap and real_vwap > entry_price:
                 take_profit = real_vwap
                 self.logger.debug(f"[TP] LONG selected VWAP: {take_profit:.4f}")
@@ -2867,17 +2849,27 @@ class AggressiveScalpingStrategy:
                     take_profit = min(lvns_above)
                     self.logger.debug(f"[TP] LONG selected LVN: {take_profit:.4f}")
 
-            # 5. ATR fallback (volatility target)
+            # 5. ATR fallback (volatility target) - reduced from 0.8 to 0.6, capped by structure
             else:
-                take_profit = entry_price + (0.8 * atr_1m)
+                fallback_tp = entry_price + (0.6 * atr_1m)
+                # ATR TP must not cross back into value area (Fabian structural violation)
+                vah = profile.get("value_area_high", fallback_tp)
+                if fallback_tp <= vah:
+                    fallback_tp = vah + (0.1 * atr_1m)  # Small buffer above VAH
+                    self.logger.debug(
+                        f"[TP] LONG ATR fallback capped above VAH: {fallback_tp:.4f}"
+                    )
+                take_profit = fallback_tp
                 self.logger.debug(f"[TP] LONG selected ATR fallback: {take_profit:.4f}")
 
         else:  # direction == "short"
             # SHORT TP: Fabian hierarchical priority (not additive)
-            take_profit = entry_price - (0.8 * atr_1m)  # Default fallback
+            take_profit = entry_price - (
+                0.6 * atr_1m
+            )  # Default fallback (reduced from 0.8)
 
-            # 1. VWAP (primary fair value)
-            real_vwap = await self._calculate_real_vwap_from_trades(symbol)
+            # 1. VWAP (primary fair value) - precomputed from profile, not async
+            real_vwap = profile.get("vwap")
             if real_vwap and real_vwap < entry_price:
                 take_profit = real_vwap
                 self.logger.debug(f"[TP] SHORT selected VWAP: {take_profit:.4f}")
@@ -2907,9 +2899,17 @@ class AggressiveScalpingStrategy:
                     take_profit = max(lvns_below)
                     self.logger.debug(f"[TP] SHORT selected LVN: {take_profit:.4f}")
 
-            # 5. ATR fallback (volatility target)
+            # 5. ATR fallback (volatility target) - reduced from 0.8 to 0.6, capped by structure
             else:
-                take_profit = entry_price - (0.8 * atr_1m)
+                fallback_tp = entry_price - (0.6 * atr_1m)
+                # ATR TP must not cross back into value area (Fabian structural violation)
+                val = profile.get("value_area_low", fallback_tp)
+                if fallback_tp >= val:
+                    fallback_tp = val - (0.1 * atr_1m)  # Small buffer below VAL
+                    self.logger.debug(
+                        f"[TP] SHORT ATR fallback capped below VAL: {fallback_tp:.4f}"
+                    )
+                take_profit = fallback_tp
                 self.logger.debug(
                     f"[TP] SHORT selected ATR fallback: {take_profit:.4f}"
                 )

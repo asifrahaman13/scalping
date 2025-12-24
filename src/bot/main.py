@@ -1435,9 +1435,9 @@ class TradingBot:
         signal_type = signal.get("signal_type", "fabian_limit")
 
         # Get risk management config for SL/TP percentages
-        risk_config = self.config.get("risk_management", {})
-        stop_loss_percent = risk_config.get("stop_loss_percent", 0.005)  # 0.5%
-        take_profit_percent = risk_config.get("take_profit_percent", 0.017)  # 1.7%
+        # risk_config = self.config.get("risk_management", {})
+        # stop_loss_percent = risk_config.get("stop_loss_percent", 0.005)  # 0.5%
+        # take_profit_percent = risk_config.get("take_profit_percent", 0.017)  # 1.7%
 
         # Initialize variables
         entry_price = 0.0
@@ -1453,12 +1453,15 @@ class TradingBot:
                 entry_price = current_price  # FIX: Set entry_price for validation
 
                 # Calculate SL/TP as percentages from current price
-                if side.lower() == "long":
-                    calculated_stop_loss = current_price * (1 - stop_loss_percent)
-                    calculated_take_profit = current_price * (1 + take_profit_percent)
-                else:  # short
-                    calculated_stop_loss = current_price * (1 + stop_loss_percent)
-                    calculated_take_profit = current_price * (1 - take_profit_percent)
+                # if side.lower() == "long":
+                #     calculated_stop_loss = current_price * (1 - stop_loss_percent)
+                #     calculated_take_profit = current_price * (1 + take_profit_percent)
+                # else:  # short
+                #     calculated_stop_loss = current_price * (1 + stop_loss_percent)
+                #     calculated_take_profit = current_price * (1 - take_profit_percent)
+
+                calculated_stop_loss = signal["stop_loss"]
+                calculated_take_profit = signal["take_profit"]
 
                 self.logger.info(
                     f"🔥 EXECUTING MARKET SIGNAL: {symbol} {side.upper()} @ {current_price:.4f} "
