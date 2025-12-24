@@ -476,15 +476,15 @@ class CoinDCXAPI:
 
                 # Response is an array of recent trades
                 if isinstance(data, list) and len(data) > 0:
-                    # Get the most recent trade (first in array)
-                    latest_trade = data[0]
+                    # Get the most recent trade (last in array)
+                    latest_trade = data[-1]
                     latest_price = latest_trade.get("price")
 
                     if latest_price is not None:
                         try:
                             price = float(latest_price)
                             self.logger.info(
-                                f"Got latest trade price for {symbol}: {price} (from {len(data)} trades)"
+                                f"Got latest trade price for {symbol}: {price} (from {len(data)} trades using rest api for price)"
                             )
                             return {
                                 "last_price": price,

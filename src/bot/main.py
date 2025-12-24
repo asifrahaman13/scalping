@@ -110,7 +110,7 @@ class TradingBot:
 
         # Initialize strategy
         self.strategy: AggressiveScalpingStrategy = AggressiveScalpingStrategy(
-            self.config, logger=self.logger
+            self.config, logger=self.logger, api=self.api
         )
 
         # Trading config

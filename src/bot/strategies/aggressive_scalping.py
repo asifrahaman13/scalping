@@ -59,16 +59,18 @@ class AggressiveScalpingStrategy:
     6. Target: Previous balance area (POC)
     """
 
-    def __init__(self, config: dict, logger: Optional[logging.Logger] = None):
+    def __init__(self, config: dict, logger: Optional[logging.Logger] = None, api=None):
         """
         Initialize the aggressive scalping strategy.
 
         Args:
             config: Bot configuration dict
             logger: Optional logger instance
+            api: CoinDCX API instance for fallback REST calls
         """
         self.config = config
         self.logger = logger or logging.getLogger(__name__)
+        self.api = api
 
         # Strategy config
         strategy_config = config.get("strategy", {}).get("aggressive_scalping", {})
@@ -1299,7 +1301,7 @@ class AggressiveScalpingStrategy:
         # ======================= LONG =============================
         # ==========================================================
         if direction == "long":
-            breakout_levels = [val_high] + [l for l in lvns if l > val_high]
+            breakout_levels = [val_high] + [lvn for lvn in lvns if lvn > val_high]
 
             for level in breakout_levels:
                 buffer = level * buffer_pct
@@ -1333,7 +1335,7 @@ class AggressiveScalpingStrategy:
         # ======================= SHORT ============================
         # ==========================================================
         elif direction == "short":
-            breakout_levels = [val_low] + [l for l in lvns if l < val_low]
+            breakout_levels = [val_low] + [lvn for lvn in lvns if lvn < val_low]
 
             for level in breakout_levels:
                 buffer = level * buffer_pct
@@ -1643,10 +1645,40 @@ class AggressiveScalpingStrategy:
             return None
 
         # Create signal data for limit order placement
+
+        current_price = await price_cache.get_price(symbol)
+        if current_price is None:
+            # Fallback to REST API if websocket price is not available
+            if self.api:
+                try:
+                    rest_ticker = await self.api._get_ticker_rest(symbol)
+                    if rest_ticker and "last_price" in rest_ticker:
+                        current_price = float(rest_ticker["last_price"])
+                        self.logger.info(
+                            f"[{symbol}] ✅ Got fresh REST price for {symbol}: {current_price:.6f}"
+                        )
+                    else:
+                        self.logger.warning(
+                            f"[{symbol}] ❌ REST API returned no price data"
+                        )
+                except Exception as e:
+                    self.logger.error(
+                        f"[{symbol}] ❌ Error fetching price from REST API: {e}"
+                    )
+            else:
+                self.logger.debug(
+                    f"[{symbol}] ⚠️ No API instance available for REST fallback"
+                )
+
+            if current_price is None:
+                self.logger.debug(
+                    f"[{symbol}] ❌ No current price available from cache or REST API, skipping trade"
+                )
+                return None
         signal_data = {
             "symbol": symbol,
             "side": direction,  # Use "side" to match _execute_signal expectations
-            "entry_price": location["entry_price"],
+            "entry_price": current_price,
             "stop_loss": location["stop_loss"],
             "take_profit": location["take_profit"],
             "confidence": market_state["confidence"],
@@ -1655,7 +1687,7 @@ class AggressiveScalpingStrategy:
             "location": location,
             "session": self._get_current_session(timestamp),
             "signal_type": "fabian_market",
-            "timestamp": datetime.now(),
+            "timestamp": datetime.now(timezone.utc),
         }
 
         self.logger.info(
