@@ -44,12 +44,12 @@ risk_management:
   # =========================
   # STRATEGY (RR-FOCUSED SCALPING)
   # =========================
-  sl_min_percent: 0.005        # 0.5% minimum stop (balance width vs RR)
+  sl_min_percent: 0.002        # 0.5% minimum stop (balance width vs RR)
   sl_max_percent: 0.025        # 1.2% absolute max (RR protection)
-  tp_min_percent: 0.004        # 0.4% first profit target
+  tp_min_percent: 0.0025        # 0.4% first profit target
   tp_max_percent: 0.030        # 1.0% max target (RR optimization)
   rr_min_ratio: 0.7            # Minimum 1:1.4 RR ratio (key focus)
-  rr_max_ratio: 3.0            # Maximum 1:1.8 RR ratio (sweet spot)
+  rr_max_ratio: 5.0            # Maximum 1:1.8 RR ratio (sweet spot)
 
   # =========================
   # ALTERNATIVE RR-FOCUSED APPROACHES
