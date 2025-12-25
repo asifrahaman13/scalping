@@ -1497,14 +1497,10 @@ class AggressiveScalpingStrategy:
 
         # STRICT MODE: Additional breakout validation - CPU-intensive, move to thread
         if self.fabian_mode == "strict":
-            validation_passed = await asyncio.to_thread(
-                self._strict_breakout_validation,
-                df_analysis,
-                direction,
-                market_state,
-                breakout,
-                symbol,
+            validation_passed = await self._strict_breakout_validation(
+                df_analysis, direction, market_state, breakout, symbol
             )
+
             if not validation_passed:
                 self.logger.debug(
                     f"[{symbol}] ❌ STRICT MODE: Breakout failed advanced validation."
@@ -1823,7 +1819,7 @@ class AggressiveScalpingStrategy:
 
         return False
 
-    def _strict_breakout_validation(
+    async def _strict_breakout_validation(
         self,
         df_analysis: pd.DataFrame,
         direction: str,
@@ -1888,7 +1884,7 @@ class AggressiveScalpingStrategy:
             return False
 
         # 3. BREAKOUT TIMING - evaluate using real market data
-        session_quality = self._evaluate_breakout_timing(df_analysis, symbol)
+        session_quality = await self._evaluate_breakout_timing(df_analysis, symbol)
         self.logger.debug(f"[STRICT] ⏰ Session timing quality: {session_quality:.2f}")
         if session_quality < self.breakout_timing_threshold:
             self.logger.debug(

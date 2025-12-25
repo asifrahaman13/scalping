@@ -118,7 +118,7 @@ market:
     - HEMIUSDT
     - EIGENUSDT
     - THETAUSDT
-    - ALGOUSDT
+    # - ALGOUSDT
     - KNCUSDT
     - COMPUSDT
     - DIAUSDT
@@ -345,7 +345,7 @@ market:
     - FIOUSDT
     - APTUSDT
     - USTCUSDT
-    - C98USDT
+    # - C98USDT
     - QNTUSDT
     - FETUSDT
     - FXSUSDT
@@ -361,7 +361,7 @@ market:
     - ASTRUSDT
     - PHBUSDT
     - GMXUSDT
-    - GTCUSDT
+    # - GTCUSDT
     - 1000CATUSDT
     - GOATUSDT
     - LQTYUSDT
@@ -445,7 +445,7 @@ market:
     - NXPCUSDT
     - AUCTIONUSDT
     - ZROUSDT
-    - CELOUSDT
+    # - CELOUSDT
     - 1000RATSUSDT
     - BANANAUSDT
     - MOVRUSDT
@@ -458,7 +458,7 @@ market:
     - LSKUSDT
     - ZKCUSDT
     - DYMUSDT
-    - IOTAUSDT
+    # - IOTAUSDT
     - IOSTUSDT
     - DOGEUSDT
     - RUNEUSDT
@@ -495,7 +495,7 @@ strategy:
     min_confidence: 0.8  # Minimum confidence threshold (0-1)
     analysis_timeframe: "5m"  # Timeframe for breakout detection
     execution_timeframe: "1m"  # Timeframe for entry timing
-    profile_timeframe: "30m"  # Timeframe for volume profile computation (configurable: 15m, 30m, 1h, etc.)
+    profile_timeframe: "15m"  # Timeframe for volume profile computation (configurable: 15m, 30m, 1h, etc.)
     profile_window: 20  # Volume profile window (candles) - 10 hours of 30m data for better structure
     profile_bins: 24  # Number of price bins for volume profile
     # Candle depth per timeframe (Fabian-optimized horizons)
@@ -520,8 +520,8 @@ strategy:
     value_area_ratio: 0.65  # Volume profile value area ratio (balanced: wide enough for balance duration, narrow enough for imbalance detection)
     entry_zone_buffer_pct: 0.001  # Entry zone buffer as percentage (0.1%)
     small_candle_threshold: 0.7  # Small candle threshold vs average range (70%)
-    require_micro_conditions: false  # Require micro-conditions for entry
-    fabian_mode: "lightweight"  # "lightweight" or "strict" - strict enables advanced Fabian logic
+    require_micro_conditions: true  # Require micro-conditions for entry
+    fabian_mode: "strict"  # "lightweight" or "strict" - strict enables advanced Fabian logic
     breakout_confirmation: true  # Require breakout confirmation for entry if set to true
 
     # Analysis window sizes (candles) - OPTIMIZED FOR FABIAN PRINCIPLES
@@ -568,7 +568,7 @@ strategy:
 
 
 execution:
-  execute_orders: true  # Set to false to disable order execution (testing)
+  execute_orders: false  # Set to false to disable order execution (testing)
   order_type: "MARKET"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
   limit_price_max_buffer_pct: 0.002  # 0.2% maximum buffer for limit orders
