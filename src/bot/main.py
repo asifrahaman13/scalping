@@ -1444,7 +1444,7 @@ class TradingBot:
         stop_loss = 0.0
         take_profit = 0.0
 
-        if signal_type == "fabian_market":
+        if signal_type in ["fabian_market", "trend_momentum_breakout"]:
             # MARKET ORDER: Get current price and use as entry price
             # SL/TP calculated as percentages from entry price
             ticker = await self.api.get_ticker(symbol)

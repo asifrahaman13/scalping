@@ -109,8 +109,11 @@ class VolumeProfile:
         self, window_df: pd.DataFrame, val_low: float, val_high: float
     ) -> Tuple[int, float]:
         """
-        Calculate how many consecutive candles the market has been in balance
-        (close price within value area).
+        Calculate balance metrics for breakout detection.
+
+        For Fabian scalping, we need both:
+        1. Recent balance state (consecutive candles at end of window)
+        2. Overall balance ratio (minimum balance requirement)
 
         Args:
             window_df: DataFrame with price data
@@ -118,41 +121,44 @@ class VolumeProfile:
             val_high: Value area high
 
         Returns:
-            Number of consecutive candles where close was within value area
+            Tuple of (consecutive_balance_candles, overall_balance_ratio)
         """
         if window_df is None or len(window_df) == 0:
             return 0, 0.0
 
-        # Count TOTAL balance candles in window (not just consecutive from end)
-        # This gives a better measure of overall balance in the profile
-        balance_count = 0
         total_candles = len(window_df)
+
+        # 1. Calculate CONSECUTIVE balance from the END (most recent balance state)
+        consecutive_balance = 0
+        for i in range(len(window_df) - 1, -1, -1):  # Start from most recent
+            close_price = window_df.iloc[i]["close"]
+            is_in_balance = val_low <= close_price <= val_high
+            if is_in_balance:
+                consecutive_balance += 1
+            else:
+                break  # Stop at first out-of-balance candle
+
+        # 2. Calculate OVERALL balance ratio (for minimum balance requirement)
+        overall_balance_count = 0
+        for i in range(len(window_df)):
+            close_price = window_df.iloc[i]["close"]
+            is_in_balance = val_low <= close_price <= val_high
+            if is_in_balance:
+                overall_balance_count += 1
+
+        overall_balance_ratio = (
+            overall_balance_count / total_candles if total_candles > 0 else 0
+        )
 
         # DEBUG: Log balance calculation details for first few symbols
         debug_symbol = getattr(self, "_debug_count", 0) < 3
         if debug_symbol:
             self._debug_count = getattr(self, "_debug_count", 0) + 1
-
-        # Count all candles in balance across the entire window
-        for i in range(len(window_df)):
-            close_price = window_df.iloc[i]["close"]
-            is_in_balance = val_low <= close_price <= val_high
-            if is_in_balance:
-                balance_count += 1
-                if debug_symbol and balance_count <= 5:  # Log first 5 balanced candles
-                    self.logger.debug(
-                        f"[BALANCE_CALC] Candle {i}: {close_price:.6f} IN balance [{val_low:.6f}, {val_high:.6f}]"
-                    )
-
-        # Calculate balance ratio (percentage of candles in balance)
-        balance_ratio = balance_count / total_candles if total_candles > 0 else 0
-
-        if debug_symbol:
             self.logger.debug(
-                f"[BALANCE_CALC] FINAL: balance_count={balance_count}/{total_candles} ({balance_ratio:.1%}), val_area=[{val_low:.6f}, {val_high:.6f}]"
+                f"[BALANCE_CALC] Consecutive: {consecutive_balance}, Overall: {overall_balance_count}/{total_candles} ({overall_balance_ratio:.1%}), val_area=[{val_low:.6f}, {val_high:.6f}]"
             )
 
-        return balance_count, balance_ratio
+        return consecutive_balance, overall_balance_ratio
 
     def compute(self, df: pd.DataFrame) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
         """
@@ -178,8 +184,8 @@ class VolumeProfile:
         val_low, val_high = self._value_area(hist, edges)
         lvns = self._lvns(hist, edges)
 
-        # Calculate balance duration (consecutive candles within value area)
-        balance_candles, balance_ratio = self._calculate_balance_duration(
+        # Calculate balance metrics (consecutive and overall)
+        consecutive_balance, overall_balance_ratio = self._calculate_balance_duration(
             window_df, val_low, val_high
         )
 
@@ -191,13 +197,13 @@ class VolumeProfile:
             "hist": hist,
             "edges": edges,
             "window": self.window,
-            "balance_candles": balance_candles,
-            "balance_ratio": balance_ratio,
+            "balance_candles": consecutive_balance,  # Consecutive candles in balance (for breakout detection)
+            "balance_ratio": overall_balance_ratio,  # Overall balance ratio (for minimum requirements)
         }
         self.logger.debug(
             f"[PROFILE] window={self.window} bins={self.bins} "
             f"poc={poc_price:.4f} va=[{val_low:.4f}, {val_high:.4f}] lvns={len(lvns)} "
-            f"balance_candles={balance_candles}"
+            f"balance_candles={consecutive_balance}"
         )
         return out
 

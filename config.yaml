@@ -492,83 +492,32 @@ market:
 strategy:
   aggressive_scalping:
     enabled: true
-    min_confidence: 0.8  # Minimum confidence threshold (0-1)
-    analysis_timeframe: "5m"  # Timeframe for breakout detection
-    execution_timeframe: "1m"  # Timeframe for entry timing
-    profile_timeframe: "30m"  # Timeframe for volume profile computation (configurable: 15m, 30m, 1h, etc.)
-    profile_window: 20  # Volume profile window (candles) - 10 hours of 30m data for better structure
-    profile_bins: 24  # Number of price bins for volume profile
-    # Candle depth per timeframe (Fabian-optimized horizons)
-    analysis_candles: 40     # Number of 5m candles for analysis (3.3 hours - current regime only)
-    profile_candles: 30      # Number of 30m candles for volume profile (15 hours - better VA ranges)
-    execution_candles: 20         # Number of 1m candles for VWAP/execution (20 minutes - broader context)
-    execution_decision_candles: 12  # Number of 1m candles for decision-making (12 minutes - absorption/rejection)
 
-    incremental_candles: 1  # Number of latest candles to fetch in subsequent cycles
-    max_concurrent_fetches: 10  # Maximum concurrent API calls per symbol (to avoid rate limits)
-    volume_expansion_multiplier: 1.2  # Volume expansion threshold for breakout detection (relaxed from 1.2)
-    breakout_size_multiplier: 1.2  # Range expansion threshold for breakout detection (relaxed from 1.2)
-    min_balance_duration: 1  # Minimum candles in balance before allowing breakout (reduced from 2) (reduced from 5)
-    allow_weak_breakouts: false  # Allow breakouts with minimal initiative (set to true for testing)
-    breakout_timing_threshold: 0.5  # Minimum timing quality for breakout validation (0-1)
-    volatility_increase_threshold: 1.1  # Minimum volatility increase ratio for breakout validation
-    structural_level_tolerance_pct: 0.002  # Structural level tolerance percentage (0.2%)
-    near_balance_tolerance_pct: 0.02  # Near balance tolerance percentage (2%)
-    base_confidence_score: 0.6  # Base confidence score for breakouts
-    volume_confirmation_bonus: 0.2  # Confidence bonus for volume confirmation
-    structure_confirmation_bonus: 0.2  # Confidence bonus for structure confirmation
-    value_area_ratio: 0.65  # Volume profile value area ratio (balanced: wide enough for balance duration, narrow enough for imbalance detection)
-    entry_zone_buffer_pct: 0.001  # Entry zone buffer as percentage (0.1%)
-    small_candle_threshold: 0.7  # Small candle threshold vs average range (70%)
-    require_micro_conditions: false  # Require micro-conditions for entry
-    fabian_mode: "lightweight"  # "lightweight" or "strict" - strict enables advanced Fabian logic
-    breakout_confirmation: true  # Require breakout confirmation for entry if set to true
+    # Indicator configurations
+    rsi_period: 14
+    atr_period: 14
 
-    # Analysis window sizes (candles) - OPTIMIZED FOR FABIAN PRINCIPLES
-    momentum_window_short: 8      # Recent momentum analysis window (40min - more stable than 5)
-    momentum_window_long: 15      # Older momentum comparison window (75min - better context)
-    trend_analysis_window: 25     # Trend analysis window size (125min - broader structural trends)
-    breakout_analysis_window: 12  # Breakout detection window (60min - more breakout confirmation)
-    volatility_short_window: 12   # Recent volatility analysis (60min - stable volatility measure)
-    volatility_long_window: 24    # Older volatility comparison (120min - good volatility context)
-    wick_check_window: 12         # Wick rejection check window (12min - matches decision window)
-    range_expansion_window: 13    # Range expansion analysis window (current + 12 prior)
-    min_prev_candle_check: 1      # Minimum candles needed for previous candle analysis (more robust)
-    absorption_min_trades: 1      # Minimum trades needed for absorption detection (higher quality)
+    # RSI thresholds
+    rsi_oversold: 35     # Buy when RSI < 35 and rising
+    rsi_overbought: 65   # Sell when RSI > 65 and falling
 
-    # Micro-condition analysis thresholds
-    micro_movement_threshold: 0.0001    # Minimum price movement for meaningful micro-analysis (0.01%)
-    micro_reversal_threshold: 0.0002    # Minimum price reversal for failed continuation (0.02%)
-    failed_continuation_multiplier: 1.5  # Volume multiplier for failed continuation detection
-    weak_trend_strength_threshold: 0.1  # Trend strength below which breakouts are allowed even if misaligned
-    volatility_decrease_allowance: 0.9  # Volatility ratio threshold for breakout allowance (0.9 = 10% decrease allowed)
+    # Volume spike detection
+    volume_spike_multiplier: 1.5  # Volume must be 1.5x average for optional confirmation
 
-    # Micro-condition trade analysis
-    micro_trades_window: 15             # Number of recent trades for micro-condition analysis (absorption, rejection)
+    # Pullback detection
+    pullback_tolerance_pct: 0.002  # 0.2% tolerance for pullback to EMA levels
 
-    # Fabian heat exit (early loss protection)
-    heat_exit_atr_multiplier: 0.3       # ATR multiplier for unrealized loss heat exit trigger
+    # Risk management (ATR-based)
+    stop_loss_atr_multiplier: 1.5   # Stop loss = entry_price ± (ATR × 1.5)
+    take_profit_atr_multiplier: 3.0 # Take profit = entry_price ± (ATR × 3.0)
 
-    # Liquidity analysis thresholds
-    spread_score_multiplier: 100        # Spread multiplier for liquidity scoring (tighter spread = higher score)
-    max_orderbook_depth: 20             # Maximum orderbook depth for normalization (20 levels = perfect score)
-    preferred_trade_interval: 60.0      # Preferred maximum trade interval in seconds (< 60s = higher score)
-
-    # Timing analysis normalization factors
-    timing_normalization_factor: 0.25   # Factor multiplier for timing score normalization (0.25)
-    timing_normalization_base: 0.5      # Base value for timing score normalization (0.5)
-
-    london_filter: 20  # Minimum contract size for London session - Lowered from 20 to get more trades
-    new_york_filter: 30  # Minimum contract size for New York session - Lowered from 30 to get more trades
-    bid_defense_multiplier: 2.5  # Threshold for strong bid defense in order flow veto
-    ask_defense_multiplier: 2.5  # Threshold for strong ask defense in order flow veto
-    breakout_volume_multiplier: 1.2  # Volume multiplier for breakout detection - Lowered from 1.2 to get more trades
-    out_of_balance_buffer: 0.0015  # Buffer for breakout detection (0.05% instead of 0.15%) - Reduced for wider VA
-    vwap_min_distance_percent: 0.02  # Minimum percentage distance between VWAP and current price (1% = 0.01)
+    # Timeframe config
+    analysis_timeframe: "5m"  # EMA and trend analysis
+    execution_timeframe: "1m"  # Entry confirmation and volume spikes
 
 
 execution:
-  execute_orders: true  # Set to false to disable order execution (testing)
+  execute_orders: false  # Set to false to disable order execution (testing)
   order_type: "MARKET"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
   limit_price_max_buffer_pct: 0.002  # 0.2% maximum buffer for limit orders

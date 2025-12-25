@@ -32,7 +32,10 @@ def _convert_numpy_types(obj: Any) -> Any:
     elif isinstance(obj, np.floating):
         return float(obj)
     elif isinstance(obj, dict):
-        return {key: _convert_numpy_types(value) for key, value in obj.items()}
+        return {
+            str(key) if isinstance(key, int) else key: _convert_numpy_types(value)
+            for key, value in obj.items()
+        }
     elif isinstance(obj, (list, tuple)):
         return [_convert_numpy_types(item) for item in obj]
     else:
