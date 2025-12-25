@@ -196,7 +196,7 @@ class VolumeProfile:
         }
         self.logger.debug(
             f"[PROFILE] window={self.window} bins={self.bins} "
-            f"poc={poc_price:.4f} va=[{val_low:.4f}, {val_high:.4f}] lvns={len(lvns)} "
+            f"poc={poc_price:.8f} va=[{val_low:.8f}, {val_high:.8f}] lvns={len(lvns)} "
             f"balance_candles={balance_candles}"
         )
         return out

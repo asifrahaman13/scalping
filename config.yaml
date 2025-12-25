@@ -4,7 +4,7 @@ trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
   max_open_positions: 4  # Maximum concurrent positions
-  cycle_interval: 5  # Seconds between trading cycles (increased to reduce frequency)
+  cycle_interval: 10  # Seconds between trading cycles (increased to reduce frequency)
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
   max_balance_per_trade: 0.2  # Maximum percentage of account balance to use per trade (1.0 = 100%)
@@ -495,9 +495,9 @@ strategy:
     min_confidence: 0.8  # Minimum confidence threshold (0-1)
     analysis_timeframe: "5m"  # Timeframe for breakout detection
     execution_timeframe: "1m"  # Timeframe for entry timing
-    profile_timeframe: "15m"  # Timeframe for volume profile computation (configurable: 15m, 30m, 1h, etc.)
-    profile_window: 20  # Volume profile window (candles) - 10 hours of 30m data for better structure
-    profile_bins: 24  # Number of price bins for volume profile
+    profile_timeframe: "5m"  # Timeframe for volume profile computation (configurable: 15m, 30m, 1h, etc.)
+    profile_window: 50  # Volume profile window (candles) - 10 hours of 30m data for better structure
+    profile_bins: 30  # Number of price bins for volume profile
     # Candle depth per timeframe (Fabian-optimized horizons)
     analysis_candles: 40     # Number of 5m candles for analysis (3.3 hours - current regime only)
     profile_candles: 30      # Number of 30m candles for volume profile (15 hours - better VA ranges)
@@ -523,6 +523,11 @@ strategy:
     require_micro_conditions: true  # Require micro-conditions for entry
     fabian_mode: "strict"  # "lightweight" or "strict" - strict enables advanced Fabian logic
     breakout_confirmation: true  # Require breakout confirmation for entry if set to true
+
+    # Fabian swing point requirements (New York session)
+    fabian_require_swing_points: false  # Require swing points before imbalance for Fabian signals
+    fabian_swing_tolerance_pct: 0.05   # Tolerance for nearby swing points (0.05% = price levels within 0.05% are considered swing-like)
+    fabian_lvn_tolerance_pct: 0.1     # Tolerance for nearby LVN levels (0.1% = levels within 0.1% of actual LVNs are considered LVN-like)
 
     # Analysis window sizes (candles) - OPTIMIZED FOR FABIAN PRINCIPLES
     momentum_window_short: 8      # Recent momentum analysis window (40min - more stable than 5)

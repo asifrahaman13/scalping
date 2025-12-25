@@ -1370,6 +1370,539 @@ class AggressiveScalpingStrategy:
             "broken_level": broken_level,
         }
 
+    async def _generate_new_york_fabian_signal(
+        self,
+        symbol: str,
+        df_analysis: pd.DataFrame,
+        df_1m: pd.DataFrame,
+        df_profile: Optional[pd.DataFrame] = None,
+        current_price: Optional[float] = None,
+    ) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
+        """
+        Simple 4-step Fabian algorithm for New York session.
+
+        Step 1: Find value area, check if market is out of value area
+        Step 2: Find swing point from back, check if there were swing points and now out of value area
+        Step 3: Check LVN (low volume node)
+        Step 4: Check aggression in LVN (seller for short, buyer for long)
+        """
+        self.logger.debug(f"[{symbol}] 🔍 Starting New York Fabian analysis")
+
+        # Step 1: Find value area and check if market is out of value area
+        # Use profile data if available, otherwise fallback to analysis data
+        min_candles = 15  # Minimum candles for reliable volume profile (reduced for better coverage)
+        profile_df = (
+            df_profile
+            if df_profile is not None and len(df_profile) >= min_candles
+            else df_analysis
+        )
+
+        if len(profile_df) < min_candles:
+            self.logger.debug(
+                f"[{symbol}] Insufficient data for Fabian analysis ({len(profile_df)} < {min_candles} candles)"
+            )
+            return None
+
+        # Compute volume profile
+        volume_profile = self.volume_profile.compute(profile_df)
+        if not volume_profile:
+            self.logger.debug(f"[{symbol}] Could not compute volume profile")
+            return None
+
+        val_low = volume_profile.get("value_area_low", 0)
+        val_high = volume_profile.get("value_area_high", 0)
+        lvns = volume_profile.get("lvns", [])
+
+        if not val_low or not val_high:
+            self.logger.debug(f"[{symbol}] Invalid value area: [{val_low}, {val_high}]")
+            return None
+
+        # Use real-time price or last candle close
+        if current_price is None:
+            current_price = profile_df.iloc[-1]["close"]
+
+        # Check if market is out of value area
+        is_out_of_balance = not (val_low <= current_price <= val_high)
+        if not is_out_of_balance:
+            self.logger.debug(
+                f"[{symbol}] Market in balance (price {current_price:.8f} within VA [{val_low:.8f}, {val_high:.8f}])"
+            )
+            return None
+
+        self.logger.debug(
+            f"[{symbol}] ✅ Step 1 PASSED: Market out of balance (price {current_price:.8f} outside VA [{val_low:.8f}, {val_high:.8f}])"
+        )
+
+        # Step 2: Find swing point from back, check if there were swing points and now out of value area
+        swing_points = self.order_flow.find_swing_points(df_analysis, lookback=20)
+
+        # Check if swing points are required (configurable)
+        require_swing_points = (
+            self.config.get("strategy", {})
+            .get("aggressive_scalping", {})
+            .get("fabian_require_swing_points", False)
+        )
+
+        # Get swing point tolerance from config (default 0.05% = 0.0005)
+        swing_tolerance_pct = (
+            self.config.get("strategy", {})
+            .get("aggressive_scalping", {})
+            .get("fabian_swing_tolerance_pct", 0.05)
+            / 100.0
+        )  # Convert percentage to decimal
+
+        # Use analysis timeframe for current price comparison
+        analysis_price = (
+            df_analysis.iloc[-1]["close"] if len(df_analysis) > 0 else current_price
+        )
+
+        if analysis_price is None:
+            self.logger.debug(f"[{symbol}] No valid analysis price available")
+            return None
+
+        # Check for swing points with tolerance (not strictly exact)
+        has_nearby_swings = self._check_nearby_swing_points(
+            df_analysis, swing_points, swing_tolerance_pct, symbol
+        )
+
+        if not has_nearby_swings and require_swing_points:
+            self.logger.debug(
+                f"[{symbol}] No swing points or nearby structural levels found in recent data (tolerance: {swing_tolerance_pct:.3%})"
+            )
+            return None
+
+        if has_nearby_swings:
+            self.logger.debug(
+                f"[{symbol}] ✅ Swing points or nearby structural levels validated (tolerance: {swing_tolerance_pct:.3%})"
+            )
+
+        # Determine direction based on where price is relative to value area
+        direction = None
+        if analysis_price > val_high:
+            direction = "short"  # Above VAH = potential short
+        elif analysis_price < val_low:
+            direction = "long"  # Below VAL = potential long
+
+        if not direction:
+            self.logger.debug(
+                f"[{symbol}] Cannot determine direction from value area position (price: {analysis_price:.8f}, VA: [{val_low:.8f}, {val_high:.8f}])"
+            )
+            return None
+
+        if require_swing_points:
+            # Check if there were swing points before moving out of value area
+            had_swing_before_imbalance = self._check_swing_before_imbalance(
+                df_analysis, swing_points, val_low, val_high, direction
+            )
+
+            if not had_swing_before_imbalance:
+                self.logger.debug(
+                    f"[{symbol}] No swing points before imbalance for {direction} direction"
+                )
+                return None
+
+            self.logger.debug(
+                f"[{symbol}] ✅ Step 2 PASSED: Swing points found before imbalance ({direction})"
+            )
+        else:
+            self.logger.debug(
+                f"[{symbol}] ⏭️ Step 2 SKIPPED: Swing point requirement disabled in config"
+            )
+
+        self.logger.debug(
+            f"[{symbol}] ✅ Step 2 COMPLETED: Direction determined ({direction})"
+        )
+
+        # Step 3: Check LVN (low volume node) with tolerance
+        lvn_tolerance_pct = (
+            self.config.get("strategy", {})
+            .get("aggressive_scalping", {})
+            .get("fabian_lvn_tolerance_pct", 0.1)
+            / 100.0
+        )  # Convert percentage to decimal
+
+        # First try to find exact LVNs
+        relevant_lvns = []
+        if direction == "long":
+            # For longs, look for LVNs below analysis price (potential support)
+            relevant_lvns = [
+                lvn for lvn in lvns if lvn < analysis_price and lvn >= val_low
+            ]
+        else:  # short
+            # For shorts, look for LVNs above analysis price (potential resistance)
+            relevant_lvns = [
+                lvn for lvn in lvns if lvn > analysis_price and lvn <= val_high
+            ]
+
+        # If no exact LVNs, look for nearby LVN-like levels
+        if not relevant_lvns:
+            relevant_lvns = self._find_nearby_lvn_levels(
+                lvns,
+                analysis_price,
+                direction,
+                val_low,
+                val_high,
+                lvn_tolerance_pct,
+                symbol,
+            )
+
+        if not relevant_lvns:
+            self.logger.debug(
+                f"[{symbol}] No relevant LVNs or nearby LVN levels found for {direction} direction"
+            )
+            return None
+
+        # Find the closest LVN to analysis price
+        closest_lvn = min(relevant_lvns, key=lambda x: abs(x - analysis_price))
+
+        self.logger.debug(
+            f"[{symbol}] ✅ Step 3 PASSED: Found LVN at {closest_lvn:.8f} for {direction} (relevant LVNs: {len(relevant_lvns)}, tolerance: {lvn_tolerance_pct:.3%})"
+        )
+
+        # Step 4: Check aggression in LVN
+        aggression_detected = await self._check_lvn_aggression(
+            symbol, closest_lvn, direction, df_1m
+        )
+
+        if not aggression_detected:
+            self.logger.debug(
+                f"[{symbol}] No aggression detected at LVN {closest_lvn:.8f}"
+            )
+            return None
+
+        self.logger.debug(
+            f"[{symbol}] ✅ Step 4 PASSED: Aggression detected at LVN {closest_lvn:.8f}"
+        )
+
+        # All Fabian conditions met - generate signal
+        entry_price = closest_lvn
+
+        # Calculate stop loss and take profit using ATR
+        atr_value = self._calculate_atr(df_analysis, period=14)
+
+        stop_loss = self._calculate_fabian_stop_loss(
+            entry_price, direction, volume_profile, swing_points, atr_value, None
+        )
+
+        take_profit = self._calculate_fabian_take_profit(
+            entry_price, direction, volume_profile, atr_value, None, symbol
+        )
+
+        if stop_loss is None or take_profit is None:
+            self.logger.debug(f"[{symbol}] Could not calculate valid SL/TP")
+            return None
+
+        signal_data = {
+            "symbol": symbol,
+            "side": direction,
+            "entry_price": entry_price,
+            "stop_loss": stop_loss,
+            "take_profit": take_profit,
+            "confidence": 0.9,  # High confidence for pure Fabian signals
+            "reason": f"New York Fabian: {direction.upper()} at LVN {entry_price:.8f} with aggression",
+            "market_state": {
+                "is_imbalanced": True,
+                "direction": direction,
+                "confidence": 0.9,
+                "profile": volume_profile,
+                "current_price": analysis_price,
+            },
+            "location": {
+                "entry_price": entry_price,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "lvns": lvns,
+                "poc": volume_profile.get("poc", current_price),
+                "value_area": (val_low, val_high),
+            },
+            "session": "new_york",
+            "signal_type": "new_york_fabian",
+            "timestamp": datetime.now(timezone.utc),
+        }
+
+        self.logger.info(
+            f"[{symbol}] 🎯🎯🎯🎯🎯 NEW YORK FABIAN SIGNAL: {direction.upper()} @ {entry_price:.8f} "
+            f"(SL: {stop_loss:.8f}, TP: {take_profit:.8f})"
+        )
+
+        return signal_data
+
+    def _check_nearby_swing_points(
+        self,
+        df_analysis: pd.DataFrame,
+        swing_points: Dict[str, List[float]],
+        tolerance_pct: float,
+        symbol: str = "",
+    ) -> bool:
+        """
+        Check for swing points with tolerance - not strictly exact.
+
+        Fabian analysis doesn't require perfect swing points. Nearby levels
+        (within tolerance) can serve the same structural purpose.
+        """
+        if len(df_analysis) < 10:
+            return False
+
+        # First check if we have actual swing points
+        has_exact_swings = (
+            swing_points.get("swing_highs") and len(swing_points["swing_highs"]) > 0
+        ) or (swing_points.get("swing_lows") and len(swing_points["swing_lows"]) > 0)
+
+        if has_exact_swings:
+            self.logger.debug(
+                f"[{symbol}] Found exact swing points: highs={len(swing_points.get('swing_highs', []))}, lows={len(swing_points.get('swing_lows', []))}"
+            )
+            return True
+
+        # If no exact swing points, check for nearby structural levels
+        # Look for local highs/lows within tolerance of potential swing areas
+        recent_candles = df_analysis.tail(min(30, len(df_analysis)))
+
+        # Check for local swing-like behavior
+        local_highs = []
+        local_lows = []
+
+        for i in range(2, len(recent_candles) - 2):
+            current_high = recent_candles.iloc[i]["high"]
+            current_low = recent_candles.iloc[i]["low"]
+
+            # Check if this candle has higher highs than surrounding candles (local high)
+            is_local_high = (
+                current_high > recent_candles.iloc[i - 1]["high"]
+                and current_high > recent_candles.iloc[i - 2]["high"]
+                and current_high > recent_candles.iloc[i + 1]["high"]
+                and current_high > recent_candles.iloc[i + 2]["high"]
+            )
+
+            # Check if this candle has lower lows than surrounding candles (local low)
+            is_local_low = (
+                current_low < recent_candles.iloc[i - 1]["low"]
+                and current_low < recent_candles.iloc[i - 2]["low"]
+                and current_low < recent_candles.iloc[i + 1]["low"]
+                and current_low < recent_candles.iloc[i + 2]["low"]
+            )
+
+            if is_local_high:
+                local_highs.append(current_high)
+            if is_local_low:
+                local_lows.append(current_low)
+
+        has_nearby_levels = len(local_highs) > 0 or len(local_lows) > 0
+
+        if has_nearby_levels:
+            self.logger.debug(
+                f"[{symbol}] Found nearby structural levels: highs={len(local_highs)}, lows={len(local_lows)} (tolerance-based)"
+            )
+
+        return has_nearby_levels
+
+    def _check_swing_before_imbalance(
+        self,
+        df_analysis: pd.DataFrame,
+        swing_points: Dict[str, List[float]],
+        val_low: float,
+        val_high: float,
+        direction: str,
+    ) -> bool:
+        """Check if there were swing points before the market moved out of balance."""
+        if len(df_analysis) < 10:
+            return False
+
+        # Look back through recent candles to see if price was in balance before moving out
+        lookback_period = min(20, len(df_analysis))
+
+        for i in range(len(df_analysis) - lookback_period, len(df_analysis)):
+            close_price = df_analysis.iloc[i]["close"]
+
+            # Check if this candle was in balance
+            was_in_balance = val_low <= close_price <= val_high
+
+            if was_in_balance:
+                # Check if there are swing points around this area
+                if direction == "long" and swing_points.get("swing_lows"):
+                    # For longs, check if there were swing lows near this balanced area
+                    for swing_low in swing_points["swing_lows"]:
+                        if (
+                            abs(swing_low - close_price) / close_price < 0.005
+                        ):  # Within 0.5%
+                            return True
+                elif direction == "short" and swing_points.get("swing_highs"):
+                    # For shorts, check if there were swing highs near this balanced area
+                    for swing_high in swing_points["swing_highs"]:
+                        if (
+                            abs(swing_high - close_price) / close_price < 0.005
+                        ):  # Within 0.5%
+                            return True
+
+        return False
+
+    async def _check_lvn_aggression(
+        self,
+        symbol: str,
+        lvn_price: float,
+        direction: str,
+        df_1m: pd.DataFrame,
+    ) -> bool:
+        """Check for aggression at the LVN level using order flow and recent trades."""
+        try:
+            # Get recent trades to check for aggression at LVN level
+            from ..core.price_cache import get_price_cache
+
+            price_cache = get_price_cache()
+            recent_trades = await price_cache.get_recent_trades(symbol, limit=100)
+
+            if not recent_trades or len(recent_trades) < 10:
+                self.logger.debug(
+                    f"[{symbol}] Insufficient trade data for LVN aggression check"
+                )
+                return False
+
+            # Define LVN zone (small range around LVN price)
+            lvn_buffer = lvn_price * 0.001  # 0.1% buffer
+            lvn_low = lvn_price - lvn_buffer
+            lvn_high = lvn_price + lvn_buffer
+
+            # Count aggressive trades at LVN level
+            aggressive_trades = 0
+            total_volume_at_lvn = 0
+
+            for trade in recent_trades:
+                trade_price = trade.get("price", 0)
+                trade_qty = trade.get("quantity", 0)
+
+                if lvn_low <= trade_price <= lvn_high and trade_qty > 0:
+                    total_volume_at_lvn += trade_qty
+
+                    # Check for aggression based on direction
+                    if direction == "long":
+                        # For longs, look for buying aggression (large buys at LVN)
+                        if trade.get("is_buy", True):  # Assuming buy side
+                            aggressive_trades += 1
+                    else:  # short
+                        # For shorts, look for selling aggression (large sells at LVN)
+                        if not trade.get("is_buy", False):  # Assuming sell side
+                            aggressive_trades += 1
+
+            # Check if there's sufficient aggression
+            avg_trade_size = sum(t.get("quantity", 0) for t in recent_trades) / len(
+                recent_trades
+            )
+            min_aggressive_trades = 3
+            min_volume_threshold = avg_trade_size * 2
+
+            has_aggression = (
+                aggressive_trades >= min_aggressive_trades
+                and total_volume_at_lvn >= min_volume_threshold
+            )
+
+            if has_aggression:
+                self.logger.debug(
+                    f"[{symbol}] LVN aggression detected: {aggressive_trades} trades, "
+                    f"volume {total_volume_at_lvn:.2f} at {lvn_price:.8f}"
+                )
+
+            return has_aggression
+
+        except Exception as e:
+            self.logger.debug(f"[{symbol}] Error checking LVN aggression: {e}")
+            return False
+
+    def _find_nearby_lvn_levels(
+        self,
+        lvns: List[float],
+        analysis_price: float,
+        direction: str,
+        val_low: float,
+        val_high: float,
+        tolerance_pct: float,
+        symbol: str = "",
+    ) -> List[float]:
+        """
+        Find LVN-like levels within tolerance of actual LVNs.
+
+        When exact LVNs don't exist in the right location, look for nearby
+        levels that could serve as LVN-like areas for Fabian entry.
+        """
+        nearby_lvns = []
+
+        if direction == "long":
+            # For longs: Look for levels below analysis_price that are near actual LVNs
+            target_range_low = val_low
+            target_range_high = analysis_price
+
+            # Check each actual LVN and find nearby levels in the target range
+            for lvn in lvns:
+                # Find levels within tolerance of this LVN that are in our target range
+                tolerance_amount = lvn * tolerance_pct
+                nearby_low = lvn - tolerance_amount
+                nearby_high = lvn + tolerance_amount
+
+                # Look for nearby levels in the target range
+                if nearby_low <= target_range_high and nearby_high >= target_range_low:
+                    # Create candidate levels within the tolerance band
+                    candidates = []
+                    # Add the LVN itself if it's in range
+                    if target_range_low <= lvn <= target_range_high:
+                        candidates.append(lvn)
+
+                    # Add boundary points of the tolerance range that are in our target
+                    if target_range_low <= nearby_low <= target_range_high:
+                        candidates.append(nearby_low)
+                    if target_range_low <= nearby_high <= target_range_high:
+                        candidates.append(nearby_high)
+
+                    # Also add midpoint of tolerance range if in target
+                    midpoint = (nearby_low + nearby_high) / 2
+                    if target_range_low <= midpoint <= target_range_high:
+                        candidates.append(midpoint)
+
+                    nearby_lvns.extend(candidates)
+
+        else:  # short
+            # For shorts: Look for levels above analysis_price that are near actual LVNs
+            target_range_low = analysis_price
+            target_range_high = val_high
+
+            # Check each actual LVN and find nearby levels in the target range
+            for lvn in lvns:
+                # Find levels within tolerance of this LVN that are in our target range
+                tolerance_amount = lvn * tolerance_pct
+                nearby_low = lvn - tolerance_amount
+                nearby_high = lvn + tolerance_amount
+
+                # Look for nearby levels in the target range
+                if nearby_low <= target_range_high and nearby_high >= target_range_low:
+                    # Create candidate levels within the tolerance band
+                    candidates = []
+                    # Add the LVN itself if it's in range
+                    if target_range_low <= lvn <= target_range_high:
+                        candidates.append(lvn)
+
+                    # Add boundary points of the tolerance range that are in target
+                    if target_range_low <= nearby_low <= target_range_high:
+                        candidates.append(nearby_low)
+                    if target_range_low <= nearby_high <= target_range_high:
+                        candidates.append(nearby_high)
+
+                    # Also add midpoint of tolerance range if in target
+                    midpoint = (nearby_low + nearby_high) / 2
+                    if target_range_low <= midpoint <= target_range_high:
+                        candidates.append(midpoint)
+
+                    nearby_lvns.extend(candidates)
+
+        # Remove duplicates and sort
+        nearby_lvns = list(set(nearby_lvns))
+        nearby_lvns.sort()
+
+        if nearby_lvns:
+            self.logger.debug(
+                f"[{symbol}] Found {len(nearby_lvns)} nearby LVN levels for {direction} "
+                f"(tolerance: {tolerance_pct:.3%}, original LVNs: {len(lvns)})"
+            )
+
+        return nearby_lvns
+
     async def generate_signal(
         self,
         symbol: str,
@@ -1405,9 +1938,29 @@ class AggressiveScalpingStrategy:
             return None
 
         # Check session
-        if not self._is_valid_session(timestamp):
-            self.logger.debug(f"[{symbol}] Outside trading session")
+        current_session = self._get_current_session(timestamp)
+        if current_session not in ["new_york", "london"]:
+            self.logger.debug(f"[{symbol}] Outside trading session ({current_session})")
             return None
+
+        # NEW YORK SESSION: Use simple 4-step Fabian algorithm
+        if current_session == "new_york":
+            self.logger.debug(
+                f"[{symbol}] 🗽 New York session detected - using simple Fabian algorithm"
+            )
+            # Fetch current price for New York Fabian
+            from ..core.price_cache import get_price_cache
+
+            price_cache = get_price_cache()
+            current_price = await price_cache.get_price(symbol)
+            return await self._generate_new_york_fabian_signal(
+                symbol, df_analysis, df_1m, df_profile, current_price
+            )
+
+        # LONDON SESSION: Use existing complex algorithm (for now)
+        self.logger.debug(
+            f"[{symbol}] 🇬🇧 London session detected - using complex Fabian algorithm"
+        )
 
         # Fetch current price before thread execution (async call)
         from ..core.price_cache import get_price_cache
