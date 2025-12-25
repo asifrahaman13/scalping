@@ -1479,6 +1479,9 @@ class TradingBot:
                     account_balance=balance,
                     order_type="MARKET",
                 )
+
+                # Market order executed successfully
+                return
             else:
                 self.logger.warning(
                     f"❌ Could not get current price for {symbol} market order"
@@ -1494,8 +1497,6 @@ class TradingBot:
             self.logger.info(
                 f"🔥 EXECUTING LIMIT SIGNAL: {symbol} {side.upper()} @ {entry_price:.4f} SL={stop_loss:.4f} TP={take_profit:.4f}"
             )
-
-            # Validate signal against current market price to prevent stale signals
             try:
                 ticker = await self.api.get_ticker(symbol)
                 if ticker and "last_price" in ticker:
