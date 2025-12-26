@@ -306,6 +306,7 @@ class PriceCache:
         redis_book = await self._get_order_book_from_redis(symbol)
         if redis_book:
             order_book, _ = redis_book
+            self.logger.debug(f"[{symbol}] Order book fetched from Redis: {order_book}")
             return order_book
         return None
 
