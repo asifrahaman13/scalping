@@ -46,6 +46,7 @@ class FabianMeanReversionStrategy:
         self.max_va_width_pct = (
             strat.get("max_va_width_pct", 0.9) / 100.0
         )  # Convert to decimal
+        self.risk_reward_ratio = strat.get("rr_min_ratio", 0.7)
 
         # Order flow for liquidity defense detection
         self.orderflow = OrderFlowAnalyzer(
@@ -117,7 +118,10 @@ class FabianMeanReversionStrategy:
         # 8️⃣ Risk validation
         risk = abs(entry_price - stop_loss)
         reward = abs(entry_price - take_profit)
-        if risk <= 0 or reward / risk < 1.0:
+        if risk <= 0 or reward / risk < self.risk_reward_ratio:
+            self.logger.debug(
+                f"[{symbol}] Risk validation failed: risk={risk}, reward={reward}, risk/reward={risk / reward}"
+            )
             return None
 
         # 9️⃣ Orderbook liquidity defense check
@@ -362,7 +366,7 @@ class FabianMeanReversionStrategy:
         avg_qty = sum(float(t.get("quantity", 0)) for t in trades) / len(trades)
         aggression_ratio = total_aggressive_qty / (avg_qty * len(trades))
 
-        if aggression_ratio < 1.2:
+        if aggression_ratio < 0.9:
             self.logger.debug(
                 f"[{symbol}] Absorption not detected in aggression ratio: {aggression_ratio} < 1.2"
             )

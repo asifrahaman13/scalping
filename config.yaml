@@ -48,7 +48,7 @@ risk_management:
   sl_max_percent: 0.025        # 1.2% absolute max (RR protection)
   tp_min_percent: 0.0025        # 0.4% first profit target
   tp_max_percent: 0.030        # 1.0% max target (RR optimization)
-  rr_min_ratio: 0.7            # Minimum 1:1.4 RR ratio (key focus)
+  rr_min_ratio: 0.45            # Minimum 1:1.4 RR ratio (key focus)
   rr_max_ratio: 5.0            # Maximum 1:1.8 RR ratio (sweet spot)
 
   # =========================
