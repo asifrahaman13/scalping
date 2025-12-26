@@ -42,7 +42,7 @@ class FabianMeanReversionStrategy:
         self.structural_tolerance = strat["structural_level_tolerance_pct"]
         self.micro_trades_window = strat["micro_trades_window"]
         self.absorption_min_trades = strat["absorption_min_trades"]
-        self.min_balance_candles = strat.get("min_balance_candles", 25)
+        self.min_balance_ratio = strat.get("min_balance_ratio", 0.7)
         self.max_va_width_pct = (
             strat.get("max_va_width_pct", 0.9) / 100.0
         )  # Convert to decimal
@@ -65,13 +65,14 @@ class FabianMeanReversionStrategy:
         current_price: Optional[float] = None,
     ) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
         # 1️⃣ Build profile
-        if len(df_5m) < 30:
+        if len(df_5m) < 10:
             return None
 
         if not current_price:
             return None
 
-        profile = self.profile.compute(df_5m)
+        # We only need last 24 candles for the profile
+        profile = self.profile.compute(df_5m.tail(24))
         if not profile:
             return None
 
@@ -90,7 +91,7 @@ class FabianMeanReversionStrategy:
         )
 
         # 3️⃣ Detect FAILED auction
-        direction = self._detect_failed_auction(df_1m, vah, val)
+        direction = self._detect_failed_auction(symbol, df_1m, vah, val)
         if not direction:
             self.logger.debug(f"[{symbol}] No failed auction detected")
             return None
@@ -184,24 +185,28 @@ class FabianMeanReversionStrategy:
             )
             return False
 
-        # Check balance duration - count consecutive candles within value area
+        # Check if most of the profile period shows balance (ratio-based)
         vah = profile["value_area_high"]
         val = profile["value_area_low"]
 
+        total_candles = len(df_5m)
         balance_count = 0
-        for i in range(len(df_5m) - 1, -1, -1):  # Check from most recent backwards
+        for i in range(len(df_5m)):
             candle = df_5m.iloc[i]
             if val <= candle["high"] and candle["low"] <= vah:
                 balance_count += 1
-            else:
-                break  # Stop at first candle outside value area
+
+        balance_ratio = balance_count / total_candles
 
         self.logger.debug(
-            f"[{symbol}] Balance duration: {balance_count} candles (required: {self.min_balance_candles})"
+            f"[{symbol}] Balance ratio: {balance_count}/{total_candles} = {balance_ratio:.2f} "
+            f"(required: {self.min_balance_ratio})"
         )
 
-        if balance_count < self.min_balance_candles:
-            self.logger.debug(f"[{symbol}] Insufficient balance duration")
+        if balance_ratio < self.min_balance_ratio:
+            self.logger.debug(
+                f"[{symbol}] ❌ Insufficient balance ratio {balance_ratio:.2f} < {self.min_balance_ratio}"
+            )
             return False
 
         return True
@@ -209,6 +214,7 @@ class FabianMeanReversionStrategy:
     # ---------------------------------------------------------
     def _detect_failed_auction(
         self,
+        symbol: str,
         df_1m: pd.DataFrame,
         vah: float,
         val: float,
@@ -220,16 +226,51 @@ class FabianMeanReversionStrategy:
         c2 = df_1m.iloc[-2]  # failure
         c3 = df_1m.iloc[-1]  # re-entry
 
+        self.logger.debug(
+            f"The candles for {symbol} are as follows: c1={c1['close']:.6f}, c2={c2['close']:.6f}, c3={c3['close']:.6f}"
+        )
+
         # ----- FAILED DOWNSIDE AUCTION → LONG -----
+        # Price breaks below VAL, attempts to continue down, then reverses back above VAL
         if (
             c1["close"] < val  # acceptance below value
-            and c2["low"] < c1["low"]  # attempted continuation
+            and c2["low"] < c1["low"]  # attempted continuation lower
             and c3["close"] > val  # re-entry into value
         ):
+            self.logger.debug(f"[{symbol}] ✅ FAILED DOWNSIDE AUCTION detected → LONG")
             return "long"
 
         # ----- FAILED UPSIDE AUCTION → SHORT -----
-        if c1["close"] > vah and c2["high"] > c1["high"] and c3["close"] < vah:
+        # Price breaks above VAH, attempts to continue up, then reverses back below VAH
+        if (
+            c1["close"] > vah  # acceptance above value
+            and c2["high"] > c1["high"]  # attempted continuation higher
+            and c3["close"] < vah  # re-entry into value
+        ):
+            self.logger.debug(f"[{symbol}] ✅ FAILED UPSIDE AUCTION detected → SHORT")
+            return "short"
+
+        # ----- ALTERNATIVE: Price rejection patterns -----
+        # LONG: Recent low followed by rejection up into value area
+        if (
+            c3["close"] > val  # closes above VAL
+            and c2["low"] < val  # recent low below VAL
+            and c3["close"] > c2["high"]  # rejection up
+        ):
+            self.logger.debug(
+                f"[{symbol}] ✅ ALTERNATIVE LONG: Rejection up into value area"
+            )
+            return "long"
+
+        # SHORT: Recent high followed by rejection down into value area
+        if (
+            c3["close"] < vah  # closes below VAH
+            and c2["high"] > vah  # recent high above VAH
+            and c3["close"] < c2["low"]  # rejection down
+        ):
+            self.logger.debug(
+                f"[{symbol}] ✅ ALTERNATIVE SHORT: Rejection down into value area"
+            )
             return "short"
 
         return None

@@ -501,19 +501,26 @@ strategy:
     execution_timeframe: "1m"
 
     # =========================
+    # DATA FETCHING (CANDLE DEPTH)
+    # =========================
+    analysis_candles: 24          # 5m candles for analysis (10 hours)
+    profile_candles: 24           # Profile timeframe candles (if different)
+    execution_candles: 60          # 1m candles for execution (1 hour)
+
+    # =========================
     # VOLUME PROFILE (CORE EDGE)
     # =========================
     profile_timeframe: "5m"
     profile_window: 24            # ↑ more structure (5h of data)
-    profile_bins: 30              # ↑ smoother VA / POC
+    profile_bins:  24             # ↑ smoother VA / POC
     value_area_ratio: 0.65        # Sweet spot for crypto balance detection
     lvn_threshold_ratio: 0.6      # LVN cutoff (0.6 = more permissive than default 0.45)
 
     # =========================
     # BALANCE FILTER (CRITICAL)
     # =========================
-    min_balance_candles: 25       # REQUIRED balance duration
-    max_va_width_pct: 0.9         # VA must be tight (<0.9%)
+    min_balance_ratio: 0.7        # 70% of profile candles must be in balance
+    max_va_width_pct: 1.9         # VA must be tight (<0.9%)
     max_poc_drift_pct: 0.15       # POC cannot migrate aggressively
 
     # =========================

@@ -1338,10 +1338,10 @@ class TradingBot:
 
             # Check minimum data requirements (Fabian-optimized)
             min_analysis_data = max(
-                30, self.analysis_candles // 2
+                15, self.analysis_candles // 2
             )  # At least half of requested analysis candles
             min_execution_data = max(
-                15, self.execution_candles // 2
+                10, self.execution_candles // 2
             )  # At least half of requested execution candles
 
             if len(df_analysis) < min_analysis_data or len(df_1m) < min_execution_data:
