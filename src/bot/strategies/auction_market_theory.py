@@ -51,13 +51,24 @@ class AuctionMarketTheoryStrategy:
         self.logger = logger or logging.getLogger(__name__)
 
         # Get AMT strategy config
+        self.logger.debug(f"AMT Strategy received config keys: {list(config.keys()) if config else 'None'}")
         amt_config = config.get("strategy", {}).get("auction_market_theory", {})
+        self.logger.debug(f"AMT config found: {bool(amt_config)} - keys: {list(amt_config.keys()) if amt_config else 'None'}")
+
+        if not amt_config:
+            amt_config = {}  # Ensure we have a dict even if config is missing
+            self.logger.warning("⚠️ AMT config not found in config['strategy']['auction_market_theory'], using defaults")
 
         # Core AMT parameters
         self.enabled = amt_config.get("enabled", False)
         self.auction_timeframe = amt_config.get("auction_timeframe", "5m")
         self.execution_timeframe = amt_config.get("execution_timeframe", "1m")
-        self.analysis_candles = amt_config.get("analysis_candles", 24)
+
+        # AMT requires LONG timeframes for proper initiative detection
+        # Cannot assume any imbalance = initiative (too aggressive)
+        # Need 14+ hours to distinguish true directional initiative from noise
+        # 14 hours * 12 candles/hour = 168 candles for comprehensive analysis
+        self.analysis_candles = amt_config.get("analysis_candles", 168)  # 14 hours default
         self.execution_candles = amt_config.get("execution_candles", 60)
 
         # Add analysis_timeframe attribute for compatibility with main bot
@@ -75,7 +86,7 @@ class AuctionMarketTheoryStrategy:
         )  # Initiative detection
         self.value_area_buffer = amt_config.get(
             "value_area_buffer", 0.001
-        )  # 0.1% buffer
+            )  # 0.1% buffer
 
         # Auction analysis
         self.fair_auction_min_candles = amt_config.get("fair_auction_min_candles", 5)
@@ -95,8 +106,8 @@ class AuctionMarketTheoryStrategy:
 
         # Volume profile setup
         self.volume_profile = VolumeProfile(
-            window=amt_config.get("profile_window", 24),
-            bins=amt_config.get("profile_bins", 24),
+            window=self.analysis_candles,  # Use same 14-hour timeframe as AMT analysis
+            bins=amt_config.get("profile_bins", 50),
             value_area_ratio=amt_config.get("value_area_ratio", 0.7),
             lvn_threshold_ratio=amt_config.get("lvn_threshold_ratio", 0.45),
             logger=self.logger,
@@ -121,7 +132,12 @@ class AuctionMarketTheoryStrategy:
             "enable_auction_exhaustion", False
         )
 
-        self.logger.info("🎯 Auction Market Theory Strategy initialized")
+        # Debug: Log the attribute values to ensure they're set
+        self.logger.debug(f"AMT Config loaded - Initiative: {self.enable_initiative_breakouts}, Responsive: {self.enable_responsive_fades}, Structural: {self.enable_structural_breaks}, Exhaustion: {self.enable_auction_exhaustion}")
+
+        self.logger.info(
+            f"🎯 Auction Market Theory Strategy initialized | Analysis timeframe: {self.analysis_candles} candles (~{self.analysis_candles // 12} hours for comprehensive initiative detection)"
+        )
 
     # -------------------------------------------------------------------
     async def initialize_pivot_points(self, symbols: List[str]) -> None:
@@ -149,7 +165,7 @@ class AuctionMarketTheoryStrategy:
             return None
 
         self.logger.info(
-            f"[{symbol}] 🔍 STARTING AMT ANALYSIS | Initial Price: {current_price} | 5m candles: {len(df_5m)} | 1m candles: {len(df_1m)}"
+            f"[{symbol}] 🔍 STARTING AMT ANALYSIS | Price: {current_price} | 5m candles: {len(df_5m)} | Analysis timeframe: ~{len(df_5m) // 12} hours"
         )
         self.logger.debug(
             f"[{symbol}] 📊 Data validation - 5m shape: {df_5m.shape} | 1m shape: {df_1m.shape} | 5m range: {df_5m.index[0] if len(df_5m) > 0 else 'empty'} to {df_5m.index[-1] if len(df_5m) > 0 else 'empty'}"

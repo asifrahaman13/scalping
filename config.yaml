@@ -500,7 +500,7 @@ strategy:
     # Core AMT parameters
     auction_timeframe: "5m"
     execution_timeframe: "1m"
-    analysis_candles: 24
+    analysis_candles: 168      # 14 hours * 12 candles/hour = 168 candles for proper AMT analysis (distinguish initiative from noise)
     execution_candles: 60
 
     # Market state detection
@@ -514,7 +514,7 @@ strategy:
     initiative_strength_threshold: 1.5  # Minimum strength for directional initiative
 
     # Volume profile settings
-    profile_window: 24              # Candles for volume profile calculation
+    profile_window: 168             # Candles for volume profile calculation (matches analysis_candles)
     profile_bins: 24                # Number of price bins for profile
     value_area_ratio: 0.7           # % of volume in value area (70% = standard)
     lvn_threshold_ratio: 0.45       # Low volume node threshold
