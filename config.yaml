@@ -490,8 +490,52 @@ market:
   min_trade_size: 5  # Minimum trade size in USDT
 
 strategy:
-  aggressive_scalping:
+  # Primary strategy selection (choose one)
+  active_strategy: "auction_market_theory"  # Options: "auction_market_theory", "aggressive_scalping", "london_mean_reversion"
+
+  # Auction Market Theory Strategy
+  auction_market_theory:
     enabled: true
+
+    # Core AMT parameters
+    auction_timeframe: "5m"
+    execution_timeframe: "1m"
+    analysis_candles: 24
+    execution_candles: 60
+
+    # Market state detection
+    balance_threshold: 0.7          # % of time price must be in value area for balance
+    imbalance_sensitivity: 0.3      # Minimum initiative strength for imbalance detection
+    value_area_buffer: 0.001        # 0.1% buffer around value area edges
+
+    # Auction analysis
+    fair_auction_min_candles: 5     # Minimum candles for fair auction classification
+    unfair_auction_max_candles: 3   # Maximum candles for unfair auction before exhaustion
+    initiative_strength_threshold: 1.5  # Minimum strength for directional initiative
+
+    # Volume profile settings
+    profile_window: 24              # Candles for volume profile calculation
+    profile_bins: 24                # Number of price bins for profile
+    value_area_ratio: 0.7           # % of volume in value area (70% = standard)
+    lvn_threshold_ratio: 0.45       # Low volume node threshold
+
+    # Trading edges (enable/disable specific AMT setups)
+    enable_initiative_breakouts: true   # Trade initiative moves breaking value area
+    enable_responsive_fades: true       # Trade responsive moves back to value
+    enable_structural_breaks: true      # Trade breaks of market structure
+    enable_auction_exhaustion: false    # Trade exhaustion of initiative moves
+
+    # Order flow settings
+    london_filter: 18               # Minimum order size for London session
+    new_york_filter: 28             # Minimum order size for New York session
+    bid_defense_multiplier: 2.5     # Bid defense threshold multiplier
+    ask_defense_multiplier: 2.5     # Ask defense threshold multiplier
+
+    # Risk and confidence
+    min_confidence: 0.75            # Minimum confidence for signal generation
+
+  aggressive_scalping:
+    enabled: false
 
     # =========================
     # SIGNAL QUALITY CONTROL
@@ -513,7 +557,7 @@ strategy:
     profile_timeframe: "5m"
     profile_window: 24            # ↑ more structure (5h of data)
     profile_bins:  24             # ↑ smoother VA / POC
-    value_area_ratio: 0.65        # Sweet spot for crypto balance detection
+    value_area_ratio: 0.75        # Sweet spot for crypto balance detection
     lvn_threshold_ratio: 0.6      # LVN cutoff (0.6 = more permissive than default 0.45)
 
     # =========================

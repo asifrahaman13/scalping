@@ -25,6 +25,7 @@ from bot.core.price_cache import get_price_cache
 from bot.exchange.coindcx_api import CoinDCXAPI
 from bot.exchange.order_manager import OrderManager
 from bot.strategies.aggressive_scalping import AggressiveScalpingStrategy
+from bot.strategies.auction_market_theory import AuctionMarketTheoryStrategy
 from bot.indicators.volume_profile import VolumeProfile
 from bot.indicators.atr import ATR
 
@@ -108,10 +109,31 @@ class TradingBot:
             indicators=self.indicators,
         )
 
-        # Initialize strategy
-        self.strategy: AggressiveScalpingStrategy = AggressiveScalpingStrategy(
-            self.config, logger=self.logger, api=self.api
+        # Initialize strategy (selected based on config)
+        active_strategy = self.config.get("strategy", {}).get(
+            "active_strategy", "auction_market_theory"
         )
+
+        if active_strategy == "auction_market_theory":
+            self.strategy = AuctionMarketTheoryStrategy(self.config, logger=self.logger)
+            self.logger.info("🎯 Using Auction Market Theory Strategy")
+        elif active_strategy == "aggressive_scalping":
+            self.strategy = AggressiveScalpingStrategy(
+                self.config, logger=self.logger, api=self.api
+            )
+            self.logger.info("🎯 Using Aggressive Scalping Strategy")
+        elif active_strategy == "london_mean_reversion":
+            # Import here to avoid circular imports
+            from bot.strategies.london_mean_reversion import FabianMeanReversionStrategy
+
+            self.strategy = FabianMeanReversionStrategy(self.config, logger=self.logger)
+            self.logger.info("🎯 Using London Mean Reversion Strategy")
+        else:
+            # Default to AMT
+            self.strategy = AuctionMarketTheoryStrategy(self.config, logger=self.logger)
+            self.logger.warning(
+                f"⚠️ Unknown strategy '{active_strategy}', defaulting to Auction Market Theory"
+            )
 
         # Trading config
         self.trading_config = self.config.get("trading", {})

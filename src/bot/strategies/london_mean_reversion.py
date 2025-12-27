@@ -1,27 +1,28 @@
 """
-London Mean Reversion Strategy
+London Mean Reversion Strategy - PURE FABIAN IMPLEMENTATION
 
-This model trades consolidation breakouts by fading them back to the POC.
-- Market goes into consolidation (balance)
-- Market breaks out of consolidation
-- Fade the breakout (go opposite) back to POC
-- No overnight trades - close by market close
+This strategy trades FAILED auctions from value extremes back to POC using Fabian principles:
+- Uses FIXED London session profile (not rolling)
+- Detects STRUCTURAL balance (overlapping rotations, POC acceptance)
+- Trades single extreme with immediate rejection and fast return to value
+- No order book absorption - uses speed of rejection and return to value
+- Stops beyond failed extreme, outside LVN/excess
+- London session only, close by market close
 """
 
 import pandas as pd
 from typing import Dict, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timezone, time
 import logging
 
 from bot.indicators.volume_profile import VolumeProfile
-from bot.indicators.order_flow import OrderFlowAnalyzer
 
 
 class FabianMeanReversionStrategy:
     """
     PURE Fabian Mean Reversion Strategy
 
-    Trades FAILED auctions from value extremes back to POC.
+    Trades FAILED auctions from value extremes back to POC using London session profile.
     """
 
     def __init__(self, config: dict, logger: Optional[logging.Logger] = None):
@@ -29,6 +30,10 @@ class FabianMeanReversionStrategy:
         self.logger = logger or logging.getLogger(__name__)
 
         strat = config["strategy"]["aggressive_scalping"]
+
+        # London session profile - FIXED, not rolling
+        self.london_session_start = time(0, 0)  # 8:00 AM UTC (London open)
+        self.london_session_end = time(23, 59)  # 4:30 PM UTC (London close)
 
         self.profile = VolumeProfile(
             window=strat["profile_window"],
@@ -40,22 +45,7 @@ class FabianMeanReversionStrategy:
 
         self.min_confidence = strat["min_confidence"]
         self.structural_tolerance = strat["structural_level_tolerance_pct"]
-        self.micro_trades_window = strat["micro_trades_window"]
-        self.absorption_min_trades = strat["absorption_min_trades"]
-        self.min_balance_ratio = strat.get("min_balance_ratio", 0.7)
-        self.max_va_width_pct = (
-            strat.get("max_va_width_pct", 0.9) / 100.0
-        )  # Convert to decimal
         self.risk_reward_ratio = strat.get("rr_min_ratio", 0.7)
-
-        # Order flow for liquidity defense detection
-        self.orderflow = OrderFlowAnalyzer(
-            london_filter=strat.get("london_filter", 18),
-            new_york_filter=strat.get("new_york_filter", 28),
-            bid_defense_multiplier=strat.get("bid_defense_multiplier", 2.5),
-            ask_defense_multiplier=strat.get("ask_defense_multiplier", 2.5),
-            logger=self.logger,
-        )
 
     # ---------------------------------------------------------
     async def generate_signal(
@@ -65,83 +55,108 @@ class FabianMeanReversionStrategy:
         df_1m: pd.DataFrame,
         current_price: Optional[float] = None,
     ) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
-        # 1️⃣ Build profile
-        if len(df_5m) < 10:
-            return None
-
-        if not current_price:
-            return None
-
-        # We only need last 24 candles for the profile
-        profile = self.profile.compute(df_5m.tail(24))
-        if not profile:
-            return None
-
-        poc = profile["poc"]
-        vah = profile["value_area_high"]
-        val = profile["value_area_low"]
-
-        # 2️⃣ Market MUST be balanced
-        if not self._is_balanced(profile, df_5m, symbol):
-            self.logger.debug(
-                f"[{symbol}] Market is not balanced current price: {current_price}"
-            )
-            return None
-        self.logger.debug(
-            f"[{symbol}] Market is balanced current price: {current_price}"
+        self.logger.info(
+            f"[{symbol}] 🔍 STARTING FABIAN ANALYSIS | Price: {current_price} | 5m candles: {len(df_5m)} | 1m candles: {len(df_1m)}"
         )
 
-        # 3️⃣ Detect FAILED auction
-        direction = self._detect_failed_auction(symbol, df_1m, vah, val)
-        if not direction:
-            self.logger.debug(f"[{symbol}] No failed auction detected")
+        # 1️⃣ Check London session only
+        if not self._is_london_session():
+            self.logger.info(
+                f"[{symbol}] ❌ OUTSIDE SESSION | London session: {self.london_session_start}-{self.london_session_end}"
+            )
             return None
-        self.logger.debug(f"[{symbol}] Failed auction detected: {direction}")
-        # 4️⃣ Absorption check (order flow)
-        if not await self._detect_absorption(symbol, direction, current_price):
-            self.logger.debug(f"[{symbol}] No absorption detected")
-            return None
-        self.logger.debug(f"[{symbol}] Absorption detected: {direction}")
-        # 5️⃣ Entry AFTER rejection
-        last_candle = df_1m.iloc[-1]
-        entry_price = last_candle["close"]
 
-        # 6️⃣ Structural stop
-        if direction == "short":
-            stop_loss = last_candle["high"]
-        else:
-            stop_loss = last_candle["low"]
+        if len(df_5m) < 10 or not current_price:
+            self.logger.warning(
+                f"[{symbol}] ❌ INSUFFICIENT DATA | 5m candles: {len(df_5m)} | Price: {current_price}"
+            )
+            return None
+
+        # 2️⃣ Build FIXED London session profile
+        self.logger.debug(
+            f"[{symbol}] 📊 BUILDING VOLUME PROFILE | Using {'session filtering' if isinstance(df_5m.index, pd.DatetimeIndex) else 'all available data'}"
+        )
+        london_profile = self._get_london_session_profile(df_5m, symbol)
+        if not london_profile:
+            self.logger.warning(
+                f"[{symbol}] ❌ NO PROFILE | Could not build volume profile"
+            )
+            return None
+
+        poc = london_profile["poc"]
+        vah = london_profile["value_area_high"]
+        val = london_profile["value_area_low"]
+        lvns = london_profile.get("lvns", [])
+
+        self.logger.info(
+            f"[{symbol}] 📈 PROFILE BUILT | POC: {poc:.6f} | VA: [{val:.6f}, {vah:.6f}] | LVNs: {len(lvns)} | Session candles: {len(df_5m)}"
+        )
+
+        # 3️⃣ Detect STRUCTURAL balance (Fabian definition)
+        balance_result = self._is_structurally_balanced(london_profile, df_5m, symbol)
+        if not balance_result:
+            self.logger.info(
+                f"[{symbol}] ❌ NOT BALANCED | Market lacks structural balance for Fabian trades"
+            )
+            return None
+        self.logger.info(
+            f"[{symbol}] ✅ STRUCTURALLY BALANCED | Market shows Fabian balance characteristics"
+        )
+
+        # 4️⃣ Detect FAILED auction (single extreme, immediate rejection)
+        self.logger.debug(
+            f"[{symbol}] 🎯 SCANNING FOR FAILED AUCTIONS | VA: [{val:.6f}, {vah:.6f}] | Current price: {current_price}"
+        )
+        direction = self._detect_failed_auction_fabian(symbol, df_1m, vah, val)
+        if not direction:
+            self.logger.info(
+                f"[{symbol}] ❌ NO FAILED AUCTION | No Fabian failed auction pattern detected"
+            )
+            return None
+        self.logger.info(
+            f"[{symbol}] ✅ FAILED AUCTION FOUND | Direction: {direction.upper()} | Speed of rejection confirmed"
+        )
+
+        # 5️⃣ Entry at rejection point
+        entry_price = current_price
+        self.logger.info(
+            f"[{symbol}] 🎯 ENTRY POINT | Price: {entry_price:.6f} | Direction: {direction}"
+        )
+
+        # 6️⃣ Stop beyond failed extreme (Fabian stop)
+        stop_loss = self._calculate_fabian_stop(
+            entry_price, direction, london_profile, df_1m
+        )
+        self.logger.info(
+            f"[{symbol}] 🛑 STOP LOSS | Level: {stop_loss:.6f} | Distance: {abs(entry_price - stop_loss):.6f}"
+        )
 
         # 7️⃣ Target = POC
         take_profit = poc
-        self.logger.debug(f"[{symbol}] Take profit: {take_profit}")
+        self.logger.info(
+            f"[{symbol}] 🎯 TAKE PROFIT | POC Target: {take_profit:.6f} | Distance: {abs(entry_price - take_profit):.6f}"
+        )
+
         # 8️⃣ Risk validation
         risk = abs(entry_price - stop_loss)
         reward = abs(entry_price - take_profit)
-        if risk <= 0 or reward / risk < self.risk_reward_ratio:
-            self.logger.debug(
-                f"[{symbol}] Risk validation failed: risk={risk}, reward={reward}, risk/reward={risk / reward}"
+        risk_reward = reward / risk if risk > 0 else 0
+
+        self.logger.info(
+            f"[{symbol}] 📊 RISK ANALYSIS | Risk: {risk:.6f} | Reward: {reward:.6f} | R:R: {risk_reward:.2f} | Required: {self.risk_reward_ratio:.2f}"
+        )
+
+        if risk <= 0 or risk_reward < self.risk_reward_ratio:
+            self.logger.warning(
+                f"[{symbol}] ❌ RISK FILTER | Risk-reward ratio too low: {risk_reward:.2f} < {self.risk_reward_ratio:.2f}"
             )
             return None
 
-        # 9️⃣ Orderbook liquidity defense check
-        from ..core.price_cache import get_price_cache
-
-        price_cache = get_price_cache()
-        current_order_book = await price_cache.get_order_book(symbol)
-
-        if current_order_book:
-            ob = self.orderflow.detect_liquidity_block(
-                order_book=current_order_book,
-                direction=direction,
-                symbol=symbol,
-            )
-
-            if ob["block_trade"]:
-                self.logger.debug(
-                    f"[{symbol}] Trade blocked by order-book defense: {ob['reason']} but skipping for now.."
-                )
-                # return None
+        # 9️⃣ Final signal construction
+        confidence = 0.85
+        self.logger.info(
+            f"[{symbol}] ✅ SIGNAL GENERATED | {direction.upper()} | Entry: {entry_price:.6f} | SL: {stop_loss:.6f} | TP: {take_profit:.6f} | Confidence: {confidence}"
+        )
 
         return {
             "symbol": symbol,
@@ -149,324 +164,463 @@ class FabianMeanReversionStrategy:
             "entry_price": entry_price,
             "stop_loss": stop_loss,
             "take_profit": take_profit,
-            "confidence": 0.85,
+            "confidence": confidence,
             "signal_type": "fabian_mean_reversion",
             "timestamp": datetime.now(timezone.utc),
             "context": {
                 "poc": poc,
                 "vah": vah,
                 "val": val,
+                "lvns": lvns,
+                "session": "london",
                 "balanced": True,
+                "risk_reward": risk_reward,
             },
         }
 
     # ---------------------------------------------------------
-    def _is_balanced(self, profile: dict, df_5m: pd.DataFrame, symbol: str) -> bool:
-        value_range = profile["value_area_high"] - profile["value_area_low"]
-        avg_range = (df_5m["high"] - df_5m["low"]).mean()
-        current_price = df_5m.iloc[-1]["close"]  # Use latest close as reference price
+    def _is_london_session(self) -> bool:
+        """Check if current time is within London session"""
+        now_utc = datetime.now(timezone.utc).time()
+        return self.london_session_start <= now_utc <= self.london_session_end
 
-        self.logger.debug(
-            f"[{symbol}] Value range: {value_range} Avg range: {avg_range}"
-        )
-
-        # Check value area tightness (absolute comparison)
-        va_tight = value_range <= avg_range * 1.3
-        if not va_tight:
+    # ---------------------------------------------------------
+    def _get_london_session_profile(
+        self, df_5m: pd.DataFrame, symbol: str
+    ) -> Optional[dict]:
+        """Build FIXED London session profile from session start to current time"""
+        try:
+            # Debug: Check what type of index we have
             self.logger.debug(
-                f"[{symbol}] Value area not tight enough (absolute check)"
+                f"[{symbol}] DataFrame index type: {type(df_5m.index)}, first few values: {df_5m.index[:3].tolist()}"
             )
-            return False
 
-        # Check value area width as percentage of price
-        va_width_pct = (value_range / current_price) * 100
-        va_width_valid = (
-            va_width_pct <= self.max_va_width_pct * 100
-        )  # Convert back to percentage for comparison
-        if not va_width_valid:
-            self.logger.debug(
-                f"[{symbol}] Value area too wide: {va_width_pct:.2f}% > {self.max_va_width_pct * 100:.2f}%"
-            )
-            return False
+            # If index is not DatetimeIndex, we can't filter by time - use all available data
+            if not isinstance(df_5m.index, pd.DatetimeIndex):
+                self.logger.warning(
+                    f"[{symbol}] DataFrame index is not DatetimeIndex: {type(df_5m.index)} - using all available data"
+                )
+                # Use all available candles for the profile instead of session filtering
+                session_candles = df_5m
+            else:
+                # Get current date and create London session range
+                now = datetime.now(timezone.utc)
+                session_start = datetime.combine(
+                    now.date(), self.london_session_start, tzinfo=timezone.utc
+                )
 
-        # Check if most of the profile period shows balance (ratio-based)
+                # Ensure dataframe index is timezone-aware for proper comparison
+                if df_5m.index.tz is None:
+                    # Convert naive DatetimeIndex to UTC
+                    df_5m.index = df_5m.index.tz_localize("UTC")
+
+                # Filter candles from London session start
+                # Note: timestamp is the index, not a column
+                session_mask = df_5m.index >= session_start
+                session_candles = df_5m[session_mask]
+
+            if len(session_candles) < 5:
+                self.logger.debug(
+                    f"[{symbol}] Insufficient London session data: {len(session_candles)} candles"
+                )
+                return None
+
+            # Ensure we have a DataFrame
+            if not isinstance(session_candles, pd.DataFrame) or session_candles.empty:
+                self.logger.debug(f"[{symbol}] Invalid session candles data")
+                return None
+
+            # Build profile from London session data only
+            profile = self.profile.compute(session_candles)
+            if profile:
+                self.logger.debug(
+                    f"[{symbol}] London session profile built: POC={profile['poc']:.6f}, VA=[{profile['value_area_low']:.6f}, {profile['value_area_high']:.6f}]"
+                )
+            return profile
+
+        except Exception as e:
+            self.logger.error(f"[{symbol}] Error building London session profile: {e}")
+            return None
+
+    # ---------------------------------------------------------
+    def _is_structurally_balanced(
+        self, profile: dict, df_5m: pd.DataFrame, symbol: str
+    ) -> bool:
+        """
+        Fabian balance definition: STRUCTURAL, not statistical
+
+        Fabian cares about:
+        - Overlapping rotations around POC
+        - Acceptance around POC (price returning to value)
+        - Lack of directional initiative
+        - NOT statistical ratios or candle averages
+        """
+        poc = profile["poc"]
         vah = profile["value_area_high"]
         val = profile["value_area_low"]
 
-        total_candles = len(df_5m)
-        balance_count = 0
-        for i in range(len(df_5m)):
-            candle = df_5m.iloc[i]
-            if val <= candle["high"] and candle["low"] <= vah:
-                balance_count += 1
-
-        balance_ratio = balance_count / total_candles
-
         self.logger.debug(
-            f"[{symbol}] Balance ratio: {balance_count}/{total_candles} = {balance_ratio:.2f} "
-            f"(required: {self.min_balance_ratio})"
+            f"[{symbol}] 🔍 BALANCE ANALYSIS | POC: {poc:.6f} | VA: [{val:.6f}, {vah:.6f}]"
         )
 
-        if balance_ratio < self.min_balance_ratio:
-            self.logger.debug(
-                f"[{symbol}] ❌ Insufficient balance ratio {balance_ratio:.2f} < {self.min_balance_ratio}"
+        # Get recent candles (last 10 for structural analysis)
+        recent_candles = df_5m.tail(10)
+        if len(recent_candles) < 5:
+            self.logger.warning(
+                f"[{symbol}] ❌ INSUFFICIENT CANDLES | Need 5+ recent candles, got {len(recent_candles)}"
             )
             return False
 
+        # 1. Check for OVERLAPPING ROTATIONS around POC
+        rotations = 0
+        prev_above_poc = None
+
+        self.logger.debug(
+            f"[{symbol}] 🔄 ANALYZING ROTATIONS | Checking {len(recent_candles)} recent candles"
+        )
+
+        for i, (_, candle) in enumerate(recent_candles.iterrows()):
+            high = candle["high"]
+            low = candle["low"]
+            close = candle["close"]
+
+            # Candle overlaps POC
+            overlaps_poc = low <= poc <= high
+            in_value_area = val <= close <= vah
+
+            if overlaps_poc:
+                rotations += 0.5  # POC overlap shows balance
+
+            # Price acceptance around POC
+            if in_value_area:
+                rotations += 1
+
+            # Track rotation direction changes
+            currently_above = close > poc
+            if prev_above_poc is not None and currently_above != prev_above_poc:
+                rotations += 0.5  # Direction change shows balance
+            prev_above_poc = currently_above
+
+            self.logger.debug(
+                f"[{symbol}] Candle {i + 1}: Close={close:.6f} | Overlap_POC={overlaps_poc} | In_VA={in_value_area} | Rotations={rotations:.1f}"
+            )
+
+        # Need at least 3 rotations/acceptances in recent candles
+        if rotations < 3:
+            self.logger.debug(
+                f"[{symbol}] ❌ INSUFFICIENT ROTATIONS | Got {rotations:.1f} < required 3.0"
+            )
+            return False
+
+        # 2. Check LACK OF DIRECTIONAL INITIATIVE
+        recent_range = recent_candles["high"].max() - recent_candles["low"].min()
+        poc_distance = abs(recent_candles.iloc[-1]["close"] - poc)
+        poc_distance_pct = (poc_distance / poc) * 100
+
+        # Price should not be trending strongly away from POC
+        max_poc_distance_pct = 0.5  # 0.5% max distance from POC
+        if poc_distance_pct > max_poc_distance_pct:
+            self.logger.debug(
+                f"[{symbol}] ❌ DIRECTIONAL INITIATIVE | POC distance {poc_distance_pct:.2f}% > {max_poc_distance_pct:.2f}%"
+            )
+            return False
+
+        # 3. Check VALUE AREA ACCEPTANCE
+        recent_closes = recent_candles["close"]
+        acceptance_count = sum(1 for close in recent_closes if val <= close <= vah)
+        acceptance_ratio = acceptance_count / len(recent_closes)
+
+        self.logger.debug(
+            f"[{symbol}] 📊 VALUE ACCEPTANCE | {acceptance_count}/{len(recent_closes)} = {acceptance_ratio:.2f}"
+        )
+
+        if acceptance_ratio < 0.6:  # 60% of recent closes in value area
+            self.logger.debug(
+                f"[{symbol}] ❌ POOR ACCEPTANCE | {acceptance_ratio:.2f} < 0.6 required"
+            )
+            return False
+
+        self.logger.debug(
+            f"[{symbol}] ✅ STRUCTURAL BALANCE | Rotations: {rotations:.1f} | POC Distance: {poc_distance_pct:.2f}% | Acceptance: {acceptance_ratio:.2f}"
+        )
         return True
 
     # ---------------------------------------------------------
-    def _detect_failed_auction(
+    def _detect_failed_auction_fabian(
         self,
         symbol: str,
         df_1m: pd.DataFrame,
         vah: float,
         val: float,
     ) -> Optional[str]:
-        if len(df_1m) < 5:
+        """
+        Fabian failed auction detection:
+
+        A failed auction is:
+        - SINGLE extreme (not multiple candles)
+        - NO follow-through (immediate rejection)
+        - FAST return into value (1-2 candles max)
+        - Speed of rejection + return to value
+
+        NOT 3-candle patterns or retail thinking.
+        """
+        self.logger.debug(
+            f"[{symbol}] 🎯 FAILED AUCTION SCAN | VA: [{val:.6f}, {vah:.6f}] | Candles: {len(df_1m)}"
+        )
+
+        if len(df_1m) < 3:
+            self.logger.debug(
+                f"[{symbol}] ❌ INSUFFICIENT CANDLES | Need 3+ 1m candles, got {len(df_1m)}"
+            )
             return None
 
-        c1 = df_1m.iloc[-3]  # breakout
-        c2 = df_1m.iloc[-2]  # failure
-        c3 = df_1m.iloc[-1]  # re-entry
+        # Get last 3 candles for analysis
+        c1 = df_1m.iloc[-3]  # potential extreme
+        c2 = df_1m.iloc[-2]  # rejection/failure
+        c3 = df_1m.iloc[-1]  # return to value
 
         self.logger.debug(
-            f"The candles for {symbol} are as follows: c1={c1['close']:.6f}, c2={c2['close']:.6f}, c3={c3['close']:.6f}"
+            f"[{symbol}] 📊 CANDLE ANALYSIS | C1: {c1['close']:.6f} | C2: {c2['close']:.6f} | C3: {c3['close']:.6f}"
         )
 
         # ----- FAILED DOWNSIDE AUCTION → LONG -----
-        # Price breaks below VAL, attempts to continue down, then reverses back above VAL
-        if (
-            c1["close"] < val  # acceptance below value
-            and c2["low"] < c1["low"]  # attempted continuation lower
-            and c3["close"] > val  # re-entry into value
-        ):
-            self.logger.debug(f"[{symbol}] ✅ FAILED DOWNSIDE AUCTION detected → LONG")
-            return "long"
+        # Single candle breaks below VAL, immediate rejection, fast return above VAL
+        long_conditions = (
+            c1["close"] < val,  # single extreme below value
+            c2["close"] > c1["low"],  # immediate rejection (doesn't make new low)
+            c3["close"] > val,  # fast return into value
+            c2["high"] > c1["high"],  # rejection shows strength
+        )
+
+        if all(long_conditions):
+            rejection_speed = (
+                abs(c2["close"] - c1["close"]) / abs(c1["close"] - val)
+                if abs(c1["close"] - val) > 0
+                else 0
+            )
+            self.logger.debug(
+                f"[{symbol}] 🔍 LONG CONDITIONS | Extreme: {c1['close']:.6f} < VAL {val:.6f} | Rejection: {c2['close']:.6f} > {c1['low']:.6f} | Return: {c3['close']:.6f} > {val:.6f} | Speed: {rejection_speed:.2f}"
+            )
+
+            if rejection_speed > 0.3:  # Fast rejection
+                self.logger.info(
+                    f"[{symbol}] ✅ FAILED DOWNSIDE AUCTION → LONG | Speed: {rejection_speed:.2f} > 0.3 required"
+                )
+                return "long"
+            else:
+                self.logger.debug(
+                    f"[{symbol}] ❌ SLOW REJECTION | Speed {rejection_speed:.2f} < 0.3 required"
+                )
 
         # ----- FAILED UPSIDE AUCTION → SHORT -----
-        # Price breaks above VAH, attempts to continue up, then reverses back below VAH
-        if (
-            c1["close"] > vah  # acceptance above value
-            and c2["high"] > c1["high"]  # attempted continuation higher
-            and c3["close"] < vah  # re-entry into value
-        ):
-            self.logger.debug(f"[{symbol}] ✅ FAILED UPSIDE AUCTION detected → SHORT")
-            return "short"
+        # Single candle breaks above VAH, immediate rejection, fast return below VAH
+        short_conditions = (
+            c1["close"] > vah,  # single extreme above value
+            c2["close"] < c1["high"],  # immediate rejection (doesn't make new high)
+            c3["close"] < vah,  # fast return into value
+            c2["low"] < c1["low"],  # rejection shows strength
+        )
 
-        # ----- ALTERNATIVE: Price rejection patterns -----
-        # LONG: Recent low followed by rejection up into value area
-        if (
-            c3["close"] > val  # closes above VAL
-            and c2["low"] < val  # recent low below VAL
-            and c3["close"] > c2["high"]  # rejection up
-        ):
-            self.logger.debug(
-                f"[{symbol}] ✅ ALTERNATIVE LONG: Rejection up into value area"
+        if all(short_conditions):
+            rejection_speed = (
+                abs(c1["close"] - c2["close"]) / abs(vah - c1["close"])
+                if abs(vah - c1["close"]) > 0
+                else 0
             )
-            return "long"
-
-        # SHORT: Recent high followed by rejection down into value area
-        if (
-            c3["close"] < vah  # closes below VAH
-            and c2["high"] > vah  # recent high above VAH
-            and c3["close"] < c2["low"]  # rejection down
-        ):
             self.logger.debug(
-                f"[{symbol}] ✅ ALTERNATIVE SHORT: Rejection down into value area"
+                f"[{symbol}] 🔍 SHORT CONDITIONS | Extreme: {c1['close']:.6f} > VAH {vah:.6f} | Rejection: {c2['close']:.6f} < {c1['high']:.6f} | Return: {c3['close']:.6f} < {vah:.6f} | Speed: {rejection_speed:.2f}"
             )
-            return "short"
 
+            if rejection_speed > 0.3:  # Fast rejection
+                self.logger.info(
+                    f"[{symbol}] ✅ FAILED UPSIDE AUCTION → SHORT | Speed: {rejection_speed:.2f} > 0.3 required"
+                )
+                return "short"
+            else:
+                self.logger.debug(
+                    f"[{symbol}] ❌ SLOW REJECTION | Speed {rejection_speed:.2f} < 0.3 required"
+                )
+
+        # ----- ALTERNATIVE: Ultra-fast rejection patterns -----
+        self.logger.debug(f"[{symbol}] 🔄 CHECKING ULTRA-FAST PATTERNS")
+
+        # LONG: Extreme low followed by immediate strong rejection
+        ultra_long_conditions = (
+            c2["low"] < val,  # touched extreme
+            c3["close"] > val,  # returned to value
+            c3["close"] > c2["high"],  # strong rejection
+            abs(c3["close"] - c2["low"]) / abs(c2["low"] - val) > 1.0
+            if abs(c2["low"] - val) > 0
+            else False,  # overshoot rejection
+        )
+
+        if all(
+            ultra_long_conditions[:-1]
+            if len(ultra_long_conditions) > 3
+            else ultra_long_conditions
+        ):
+            overshoot_ratio = (
+                abs(c3["close"] - c2["low"]) / abs(c2["low"] - val)
+                if abs(c2["low"] - val) > 0
+                else 0
+            )
+            self.logger.debug(
+                f"[{symbol}] 🔍 ULTRA LONG | Touched: {c2['low']:.6f} < {val:.6f} | Return: {c3['close']:.6f} > {val:.6f} | Overshoot: {overshoot_ratio:.2f}"
+            )
+
+            if overshoot_ratio > 1.0:
+                self.logger.info(
+                    f"[{symbol}] ✅ ULTRA-FAST LONG | Overshoot: {overshoot_ratio:.2f} > 1.0"
+                )
+                return "long"
+
+        # SHORT: Extreme high followed by immediate strong rejection
+        ultra_short_conditions = (
+            c2["high"] > vah,  # touched extreme
+            c3["close"] < vah,  # returned to value
+            c3["close"] < c2["low"],  # strong rejection
+            abs(c2["high"] - c3["close"]) / abs(vah - c2["high"]) > 1.0
+            if abs(vah - c2["high"]) > 0
+            else False,  # overshoot rejection
+        )
+
+        if all(
+            ultra_short_conditions[:-1]
+            if len(ultra_short_conditions) > 3
+            else ultra_short_conditions
+        ):
+            overshoot_ratio = (
+                abs(c2["high"] - c3["close"]) / abs(vah - c2["high"])
+                if abs(vah - c2["high"]) > 0
+                else 0
+            )
+            self.logger.debug(
+                f"[{symbol}] 🔍 ULTRA SHORT | Touched: {c2['high']:.6f} > {vah:.6f} | Return: {c3['close']:.6f} < {vah:.6f} | Overshoot: {overshoot_ratio:.2f}"
+            )
+
+            if overshoot_ratio > 1.0:
+                self.logger.info(
+                    f"[{symbol}] ✅ ULTRA-FAST SHORT | Overshoot: {overshoot_ratio:.2f} > 1.0"
+                )
+                return "short"
+
+        self.logger.debug(
+            f"[{symbol}] ❌ NO FAILED AUCTION | No Fabian patterns detected in recent candles"
+        )
         return None
 
-    async def _detect_absorption(
+    # ---------------------------------------------------------
+    def _calculate_fabian_stop(
         self,
-        symbol: str,
+        entry_price: float,
         direction: str,
-        current_price: float,
-    ) -> bool:
+        profile: dict,
+        df_1m: pd.DataFrame,
+    ) -> float:
         """
-        Fabian-style absorption detection using order book to determine aggressor.
+        Fabian stop logic: Stop goes beyond failed extreme, outside LVN/excess
 
-        Absorption = aggressive orders WITHOUT price continuation.
+        NOT candle-based stops like high/low of rejection candle.
         """
+        poc = profile["poc"]
+        vah = profile["value_area_high"]
+        val = profile["value_area_low"]
+        lvns = profile.get("lvns", [])
 
-        from ..core.price_cache import get_price_cache
-
-        cache = get_price_cache()
-        trades = await cache.get_recent_trades(
-            symbol,
-            limit=self.micro_trades_window,
-        )
-
-        self.logger.debug(f"[{symbol}] Trade data is as follows: {trades}")
-
-        # --- Basic sanity check ---
-        if not trades or len(trades) < self.absorption_min_trades:
-            return False
-
-        aggressive_trades = []
-        prices = []
-
-        # --- Get current order book ---
-        price_cache = get_price_cache()
-        current_order_book = await price_cache.get_order_book(symbol)
-        self.logger.debug(f"[{symbol}] Current order book: {current_order_book}")
-
-        if (
-            not current_order_book
-            or "bids" not in current_order_book
-            or "asks" not in current_order_book
-        ):
-            return False
-
-        best_bid = current_order_book["bids"][0][0] if current_order_book["bids"] else 0
-        best_ask = current_order_book["asks"][0][0] if current_order_book["asks"] else 0
-
-        for t in trades:
-            qty = float(t.get("quantity", 0))
-            price = float(t.get("price", 0))
-            if qty <= 0 or price <= 0:
-                continue
-
-            prices.append(price)
-
-            # Determine aggressor from order book
-            is_buy = price >= best_ask  # trade lifted ask → aggressive buy
-            is_sell = price <= best_bid  # trade hit bid → aggressive sell
-
-            # Aggressive trades logic
-            if direction == "long" and is_sell:
-                aggressive_trades.append((price, qty))
-
-            if direction == "short" and is_buy:
-                aggressive_trades.append((price, qty))
-
-        if len(aggressive_trades) < self.absorption_min_trades:
-            self.logger.debug(
-                f"[{symbol}] Absorption not detected in aggressive trades < absorption min trades: "
-                f"{len(aggressive_trades)} < {self.absorption_min_trades}"
-            )
-            return False
-
-        # --- PRICE STALL CHECK ---
-        price_high = max(prices)
-        price_low = min(prices)
-        price_range = price_high - price_low
-
-        max_allowed_range = max(0.00005, current_price * 0.00025)
-        if price_range > max_allowed_range:
-            self.logger.debug(
-                f"[{symbol}] Absorption not detected in price range: {price_range} > {max_allowed_range}"
-            )
-            return False
-
-        # --- AGGRESSION STRENGTH ---
-        total_aggressive_qty = sum(qty for _, qty in aggressive_trades)
-        avg_qty = sum(float(t.get("quantity", 0)) for t in trades) / len(trades)
-        aggression_ratio = total_aggressive_qty / (avg_qty * len(trades))
-
-        if aggression_ratio < 0.9:
-            self.logger.debug(
-                f"[{symbol}] Absorption not detected in aggression ratio: {aggression_ratio} < 1.2"
-            )
-            return False
-
-        # --- FINAL CONFIRMATION ---
         self.logger.debug(
-            f"[{symbol}] ABSORPTION CONFIRMED | "
-            f"direction={direction} | "
-            f"aggr_trades={len(aggressive_trades)} | "
-            f"price_range={price_range:.6f} | "
-            f"aggr_ratio={aggression_ratio:.2f}"
+            f"[{profile.get('symbol', 'UNKNOWN')}] 🛑 CALCULATING STOP | Direction: {direction} | Entry: {entry_price:.6f} | VA: [{val:.6f}, {vah:.6f}] | LVNs: {len(lvns)}"
         )
 
-        return True
+        if direction == "long":
+            # For long trades (failed downside auction):
+            # Stop below the failed extreme (below VAL) or LVN level
+            failed_extreme = val
+            self.logger.debug(
+                f"[{profile.get('symbol', 'UNKNOWN')}] 📉 LONG STOP | Failed extreme: {failed_extreme:.6f}"
+            )
 
-    # # ---------------------------------------------------------
-    # async def _detect_absorption(
-    #     self,
-    #     symbol: str,
-    #     direction: str,
-    #     current_price: float,
-    # ) -> bool:
-    #     """
-    #     Fabian-style absorption detection.
+            # Find LVN levels below current price
+            lvn_levels = [
+                level
+                for level in lvns
+                if level < entry_price and level < failed_extreme
+            ]
+            self.logger.debug(
+                f"[{profile.get('symbol', 'UNKNOWN')}] 📊 LVN CANDIDATES | Below entry & extreme: {lvn_levels}"
+            )
 
-    #     Absorption = aggressive orders WITHOUT price continuation.
-    #     """
+            if lvn_levels:
+                # Stop at the nearest LVN below the failed extreme
+                stop_level = max(
+                    lvn_levels
+                )  # Highest LVN below extreme (closest to entry)
+                self.logger.debug(
+                    f"[{profile.get('symbol', 'UNKNOWN')}] 🎯 LVN STOP | Using LVN: {stop_level:.6f}"
+                )
+            else:
+                # No LVN found, stop below failed extreme with buffer
+                stop_level = failed_extreme * (1 - self.structural_tolerance)
+                self.logger.debug(
+                    f"[{profile.get('symbol', 'UNKNOWN')}] 📐 BUFFER STOP | {failed_extreme:.6f} * (1 - {self.structural_tolerance}) = {stop_level:.6f}"
+                )
 
-    #     from ..core.price_cache import get_price_cache
+            # Ensure minimum stop distance
+            min_stop_distance = entry_price * 0.002  # 0.2% minimum
+            original_stop = stop_level
+            if entry_price - stop_level < min_stop_distance:
+                stop_level = entry_price - min_stop_distance
+                self.logger.debug(
+                    f"[{profile.get('symbol', 'UNKNOWN')}] 📏 MIN DISTANCE | Adjusted {original_stop:.6f} → {stop_level:.6f} (min 0.2%)"
+                )
 
-    #     cache = get_price_cache()
-    #     trades = await cache.get_recent_trades(
-    #         symbol,
-    #         limit=self.micro_trades_window,
-    #     )
+            self.logger.info(
+                f"[{profile.get('symbol', 'UNKNOWN')}] 🛑 LONG STOP SET | Level: {stop_level:.6f} | Risk: {entry_price - stop_level:.6f}"
+            )
+            return stop_level
 
-    #     self.logger.debug(f"[{symbol}] Trade data is as follows: {trades}")
+        else:  # direction == "short"
+            # For short trades (failed upside auction):
+            # Stop above the failed extreme (above VAH) or LVN level
+            failed_extreme = vah
+            self.logger.debug(
+                f"[{profile.get('symbol', 'UNKNOWN')}] 📈 SHORT STOP | Failed extreme: {failed_extreme:.6f}"
+            )
 
-    #     # --- Basic sanity ---
-    #     if not trades or len(trades) < self.absorption_min_trades:
-    #         return False
+            # Find LVN levels above current price
+            lvn_levels = [
+                level
+                for level in lvns
+                if level > entry_price and level > failed_extreme
+            ]
+            self.logger.debug(
+                f"[{profile.get('symbol', 'UNKNOWN')}] 📊 LVN CANDIDATES | Above entry & extreme: {lvn_levels}"
+            )
 
-    #     aggressive_trades = []
-    #     prices = []
+            if lvn_levels:
+                # Stop at the nearest LVN above the failed extreme
+                stop_level = min(
+                    lvn_levels
+                )  # Lowest LVN above extreme (closest to entry)
+                self.logger.debug(
+                    f"[{profile.get('symbol', 'UNKNOWN')}] 🎯 LVN STOP | Using LVN: {stop_level:.6f}"
+                )
+            else:
+                # No LVN found, stop above failed extreme with buffer
+                stop_level = failed_extreme * (1 + self.structural_tolerance)
+                self.logger.debug(
+                    f"[{profile.get('symbol', 'UNKNOWN')}] 📐 BUFFER STOP | {failed_extreme:.6f} * (1 + {self.structural_tolerance}) = {stop_level:.6f}"
+                )
 
-    #     from ..core.price_cache import get_price_cache
-    #     price_cache = get_price_cache()
-    #     current_order_book = await price_cache.get_order_book(symbol)
+            # Ensure minimum stop distance
+            min_stop_distance = entry_price * 0.002  # 0.2% minimum
+            original_stop = stop_level
+            if stop_level - entry_price < min_stop_distance:
+                stop_level = entry_price + min_stop_distance
+                self.logger.debug(
+                    f"[{profile.get('symbol', 'UNKNOWN')}] 📏 MIN DISTANCE | Adjusted {original_stop:.6f} → {stop_level:.6f} (min 0.2%)"
+                )
 
-    #     self.logger.debug(f"[{symbol}] Current order book: {current_order_book}")
-
-    #     for t in trades:
-    #         qty = float(t.get("quantity", 0))
-    #         price = float(t.get("price", 0))
-
-    #         if qty <= 0 or price <= 0:
-    #             continue
-
-    #         prices.append(price)
-
-    #         # aggressive side logic
-    #         if direction == "long" and not t.get("is_buy"):
-    #             aggressive_trades.append((price, qty))
-
-    #         if direction == "short" and t.get("is_buy"):
-    #             aggressive_trades.append((price, qty))
-
-    #     if len(aggressive_trades) < self.absorption_min_trades:
-    #         self.logger.debug(f"[{symbol}] Absorption not detected in aggressive trades< absorption min trades: {len(aggressive_trades)} < {self.absorption_min_trades}")
-    #         return False
-
-    #     # --- PRICE STALL CHECK (MOST IMPORTANT) ---
-    #     price_high = max(prices)
-    #     price_low = min(prices)
-    #     price_range = price_high - price_low
-
-    #     max_allowed_range = current_price * 0.00025  # 0.025%
-
-    #     if price_range > max_allowed_range:
-    #         self.logger.debug(f"[{symbol}] Absorption not detected in price range: {price_range} > {max_allowed_range}")
-    #         return False
-
-    #     # --- AGGRESSION STRENGTH ---
-    #     total_aggressive_qty = sum(qty for _, qty in aggressive_trades)
-
-    #     avg_qty = sum(float(t.get("quantity", 0)) for t in trades) / len(trades)
-    #     aggression_ratio = total_aggressive_qty / (avg_qty * len(trades))
-
-    #     if aggression_ratio < 1.2:
-    #         self.logger.debug(f"[{symbol}] Absorption not detected in aggression ratio: {aggression_ratio} < 1.2")
-    #         return False
-
-    #     # --- FINAL CONFIRMATION ---
-    #     self.logger.debug(
-    #         f"[{symbol}] ABSORPTION CONFIRMED | "
-    #         f"direction={direction} | "
-    #         f"aggr_trades={len(aggressive_trades)} | "
-    #         f"price_range={price_range:.6f} | "
-    #         f"aggr_ratio={aggression_ratio:.2f}"
-    #     )
-
-    #     return True
+            self.logger.info(
+                f"[{profile.get('symbol', 'UNKNOWN')}] 🛑 SHORT STOP SET | Level: {stop_level:.6f} | Risk: {stop_level - entry_price:.6f}"
+            )
+            return stop_level

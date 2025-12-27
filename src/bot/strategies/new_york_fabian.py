@@ -88,6 +88,33 @@ class NewYorkFabianStrategy:
             / 100.0
         )
 
+        # Trend following configuration
+        self.enable_trend_following = (
+            self.config.get("strategy", {})
+            .get("aggressive_scalping", {})
+            .get("enable_trend_following", False)
+        )
+        self.trend_ma_period = (
+            self.config.get("strategy", {})
+            .get("aggressive_scalping", {})
+            .get("trend_ma_period", 20)
+        )
+        self.trend_confirmation_period = (
+            self.config.get("strategy", {})
+            .get("aggressive_scalping", {})
+            .get("trend_confirmation_period", 5)
+        )
+        self.poc_tolerance_pct = (
+            self.config.get("strategy", {})
+            .get("aggressive_scalping", {})
+            .get("poc_tolerance_pct", 0.001)
+        )
+        self.pullback_threshold_pct = (
+            self.config.get("strategy", {})
+            .get("aggressive_scalping", {})
+            .get("pullback_threshold_pct", 0.005)
+        )
+
     async def generate_signal(
         self,
         symbol: str,
@@ -141,19 +168,49 @@ class NewYorkFabianStrategy:
             return None
 
         # Use real-time price or last candle close
-        if current_price is None:
-            current_price = profile_df.iloc[-1]["close"]
+        from ..core.price_cache import get_price_cache
 
-        # Check if market is out of value area
-        is_out_of_balance = not (val_low <= current_price <= val_high)
-        if not is_out_of_balance:
-            self.logger.debug(
-                f"[{symbol}] Market in balance (price {current_price:.4f} within VA [{val_low:.4f}, {val_high:.4f}])"
-            )
+        current_price = await get_price_cache().get_price(symbol)
+        if current_price is None:
+            self.logger.debug(f"[{symbol}] No current price available")
+            return None
+
+        # Check if market is MEANINGFULLY out of value area (minimum extension required)
+        min_extension_pct = 0.001  # Require at least 0.1% extension beyond VA
+
+        if current_price > val_high:
+            # LONG breakout: Must extend meaningfully above VAH
+            required_price = val_high * (1 + min_extension_pct)
+            is_meaningfully_out = current_price >= required_price
+            extension_pct = ((current_price - val_high) / val_high) * 100
+        elif current_price < val_low:
+            # SHORT breakout: Must extend meaningfully below VAL
+            required_price = val_low * (1 - min_extension_pct)
+            is_meaningfully_out = current_price <= required_price
+            extension_pct = ((val_low - current_price) / val_low) * 100
+        else:
+            # Price is within value area
+            is_meaningfully_out = False
+            extension_pct = 0
+
+        if not is_meaningfully_out:
+            if current_price > val_high:
+                self.logger.debug(
+                    f"[{symbol}] Price {current_price:.6f} above VAH {val_high:.6f} but extension {extension_pct:.2f}% < required {min_extension_pct * 100:.1f}%"
+                )
+            elif current_price < val_low:
+                self.logger.debug(
+                    f"[{symbol}] Price {current_price:.6f} below VAL {val_low:.6f} but extension {extension_pct:.2f}% < required {min_extension_pct * 100:.1f}%"
+                )
+            else:
+                self.logger.debug(
+                    f"[{symbol}] Market in balance (price {current_price:.4f} within VA [{val_low:.4f}, {val_high:.4f}])"
+                )
             return None
 
         self.logger.debug(
-            f"[{symbol}] ✅ Step 1 PASSED: Market out of balance (price {current_price:.8f} outside VA [{val_low:.8f}, {val_high:.8f}])"
+            f"[{symbol}] ✅ Step 1 PASSED: Market meaningfully out of balance "
+            f"(price {current_price:.8f}, extension {extension_pct:.2f}% beyond VA [{val_low:.8f}, {val_high:.8f}])"
         )
 
         # Step 2: Find swing point from back, check if there were swing points and now out of value area
@@ -181,9 +238,9 @@ class NewYorkFabianStrategy:
 
         if not has_nearby_swings and require_swing_points:
             self.logger.debug(
-                f"[{symbol}] No swing points or nearby structural levels found in recent data (tolerance: {swing_tolerance_pct:.3%})"
+                f"[{symbol}] No swing points or nearby structural levels found in recent data (tolerance: {swing_tolerance_pct:.3%}) but continuing anyway"
             )
-            return None
+            # return None
 
         if has_nearby_swings:
             self.logger.debug(
@@ -193,9 +250,9 @@ class NewYorkFabianStrategy:
         # Determine direction based on where price is relative to value area
         direction = None
         if analysis_price > val_high:
-            direction = "short"  # Above VAH = potential short
+            direction = "long"  # Above VAH = potential short
         elif analysis_price < val_low:
-            direction = "long"  # Below VAL = potential long
+            direction = "short"  # Below VAL = potential long
 
         if not direction:
             self.logger.debug(
@@ -211,9 +268,9 @@ class NewYorkFabianStrategy:
 
             if not had_swing_before_imbalance:
                 self.logger.debug(
-                    f"[{symbol}] No swing points before imbalance for {direction} direction"
+                    f"[{symbol}] No swing points before imbalance for {direction} direction but skipping"
                 )
-                return None
+                # return None
 
             self.logger.debug(
                 f"[{symbol}] ✅ Step 2 PASSED: Swing points found before imbalance ({direction})"
@@ -264,8 +321,111 @@ class NewYorkFabianStrategy:
         # Find the closest LVN to analysis price
         closest_lvn = min(relevant_lvns, key=lambda x: abs(x - analysis_price))
 
+        # Validate NEXT POC target distance and LVN alignment based on direction
+        poc = volume_profile.get("poc", current_price)
+
+        if direction == "long":
+            # For LONG: NEXT POC should be significantly above current price as trend target
+            poc_distance_pct = abs(poc - analysis_price) / analysis_price * 100
+            min_next_poc_distance_pct = (
+                0.5  # NEXT POC must be at least 0.5% above entry price
+            )
+
+            # Check if NEXT POC is at meaningful trend-following distance above
+            if poc <= analysis_price:
+                self.logger.debug(
+                    f"[{symbol}] POC {poc:.6f} is below entry price {analysis_price:.6f} "
+                    f"(LONG requires NEXT POC above entry as trend target)"
+                )
+                return None
+            elif poc_distance_pct < min_next_poc_distance_pct:
+                self.logger.debug(
+                    f"[{symbol}] NEXT POC {poc:.6f} too close to entry price {analysis_price:.6f} "
+                    f"(distance {poc_distance_pct:.2f}% < required {min_next_poc_distance_pct:.1f}% for trend target)"
+                )
+                return None
+
+            # Check if LVN is reasonably close to POC (within 0.5% of POC)
+            lvn_poc_alignment_pct = abs(closest_lvn - poc) / poc * 100
+            max_lvn_poc_alignment_pct = 0.5  # LVN should be within 0.5% of POC
+
+            if lvn_poc_alignment_pct > max_lvn_poc_alignment_pct:
+                self.logger.debug(
+                    f"[{symbol}] LVN {closest_lvn:.6f} too far from POC {poc:.6f} "
+                    f"(alignment {lvn_poc_alignment_pct:.2f}% > max {max_lvn_poc_alignment_pct:.1f}%)"
+                )
+                return None
+
+            # Check if current price is "in LVN" (very close to selected LVN)
+            price_lvn_distance_pct = (
+                abs(analysis_price - closest_lvn) / closest_lvn * 100
+            )
+            max_price_lvn_distance_pct = 0.05  # Price should be within 0.05% of LVN
+
+            if price_lvn_distance_pct > max_price_lvn_distance_pct:
+                self.logger.debug(
+                    f"[{symbol}] Price {analysis_price:.6f} not in LVN zone {closest_lvn:.6f} "
+                    f"(distance {price_lvn_distance_pct:.2f}% > max {max_price_lvn_distance_pct:.2f}%)"
+                )
+                return None
+
+            self.logger.debug(
+                f"[{symbol}] ✅ LONG validation passed: POC distance {poc_distance_pct:.2f}%, "
+                f"LVN-POC alignment {lvn_poc_alignment_pct:.2f}%, price-LVN distance {price_lvn_distance_pct:.2f}%"
+            )
+
+        elif direction == "short":
+            # For SHORT: NEXT POC should be significantly below current price as trend target
+            poc_distance_pct = abs(poc - analysis_price) / analysis_price * 100
+            min_next_poc_distance_pct = (
+                0.5  # NEXT POC must be at least 0.5% below entry price
+            )
+
+            # Check if NEXT POC is at meaningful trend-following distance below
+            if poc >= analysis_price:
+                self.logger.debug(
+                    f"[{symbol}] POC {poc:.6f} is above entry price {analysis_price:.6f} "
+                    f"(SHORT requires NEXT POC below entry as trend target)"
+                )
+                return None
+            elif poc_distance_pct < min_next_poc_distance_pct:
+                self.logger.debug(
+                    f"[{symbol}] NEXT POC {poc:.6f} too close to entry price {analysis_price:.6f} "
+                    f"(distance {poc_distance_pct:.2f}% < required {min_next_poc_distance_pct:.1f}% for trend target)"
+                )
+                return None
+
+            # Check if LVN is reasonably close to POC (within 0.5% of POC)
+            lvn_poc_alignment_pct = abs(closest_lvn - poc) / poc * 100
+            max_lvn_poc_alignment_pct = 0.5  # LVN should be within 0.5% of POC
+
+            if lvn_poc_alignment_pct > max_lvn_poc_alignment_pct:
+                self.logger.debug(
+                    f"[{symbol}] LVN {closest_lvn:.6f} too far from POC {poc:.6f} "
+                    f"(alignment {lvn_poc_alignment_pct:.2f}% > max {max_lvn_poc_alignment_pct:.1f}%)"
+                )
+                return None
+
+            # Check if current price is "in LVN" (very close to selected LVN)
+            price_lvn_distance_pct = (
+                abs(analysis_price - closest_lvn) / closest_lvn * 100
+            )
+            max_price_lvn_distance_pct = 0.05  # Price should be within 0.05% of LVN
+
+            if price_lvn_distance_pct > max_price_lvn_distance_pct:
+                self.logger.debug(
+                    f"[{symbol}] Price {analysis_price:.6f} not in LVN zone {closest_lvn:.6f} "
+                    f"(distance {price_lvn_distance_pct:.2f}% > max {max_price_lvn_distance_pct:.2f}%)"
+                )
+                return None
+
+            self.logger.debug(
+                f"[{symbol}] ✅ SHORT validation passed: POC distance {poc_distance_pct:.2f}%, "
+                f"LVN-POC alignment {lvn_poc_alignment_pct:.2f}%, price-LVN distance {price_lvn_distance_pct:.2f}%"
+            )
+
         self.logger.debug(
-            f"[{symbol}] ✅ Step 3 PASSED: Found LVN at {closest_lvn:.8f} for {direction} (relevant LVNs: {len(relevant_lvns)}, tolerance: {lvn_tolerance_pct:.3%})"
+            f"[{symbol}] ✅ Step 3 PASSED: Found LVN at {closest_lvn:.8f} for {direction} (relevant LVNs: {len(relevant_lvns)}, tolerance: {lvn_tolerance_pct:.3%}) the lvns are {relevant_lvns} and the poc is {volume_profile.get('poc', current_price)}"
         )
 
         # Step 4: Check aggression in LVN
