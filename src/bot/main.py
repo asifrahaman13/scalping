@@ -1,5 +1,5 @@
 """
-Main bot orchestrator for aggressive 5-minute scalping strategy.
+Main bot orchestrator for aggressive 15-minute scalping strategy.
 """
 
 import asyncio
@@ -649,8 +649,7 @@ class TradingBot:
                 else:
                     data = data_str
 
-                # CoinDCX trade format:
-                # {"T":1705516361108,"RT":1705516416271.6133,"p":"0.3473","q":"40","m":1,"s":"B-ID_USDT","pr":"f"}
+                # CoinDCX trade format
 
                 if (
                     not isinstance(data, dict)
@@ -674,6 +673,7 @@ class TradingBot:
                     "price": price,
                     "quantity": quantity,
                     "symbol": symbol,
+                    # "is_buy": is_buy,  # Temporarily disabled until we verify format
                 }
 
                 # Cache the trade data
@@ -944,11 +944,11 @@ class TradingBot:
         # Use appropriate candle count based on timeframe if limit not specified
         if limit is None:
             if interval == self.strategy.analysis_timeframe:
-                limit = self.analysis_candles  # Analysis timeframe (5m)
+                limit = self.analysis_candles  # Analysis timeframe (15m)
             elif interval == self.strategy.profile_timeframe:
                 limit = self.profile_candles  # Profile timeframe (30m)
-            elif interval == "1m":
-                limit = self.execution_candles  # Execution timeframe (1m)
+            elif interval == self.strategy.execution_timeframe:
+                limit = self.execution_candles  # Execution timeframe (5m)
             else:
                 limit = 240  # Default fallback
 
@@ -1330,28 +1330,34 @@ class TradingBot:
             df_analysis = await self._get_klines(
                 symbol, self.strategy.analysis_timeframe
             )
-            df_1m = await self._get_klines(symbol, "1m")
+            df_execution = await self._get_klines(
+                symbol, self.strategy.execution_timeframe
+            )
 
-            if df_analysis is None or df_1m is None:
+            if df_analysis is None or df_execution is None:
                 self.logger.debug(f"[{symbol}] Insufficient data")
                 return None
 
-            # Check minimum data requirements (Fabian-optimized)
+            # Check minimum data requirements (Fabian-optimized for 15m/5m)
             min_analysis_data = max(
-                15, self.analysis_candles // 2
+                6, self.analysis_candles // 2
             )  # At least half of requested analysis candles
             min_execution_data = max(
-                10, self.execution_candles // 2
+                8, self.execution_candles // 2
             )  # At least half of requested execution candles
 
-            if len(df_analysis) < min_analysis_data or len(df_1m) < min_execution_data:
-                self.logger.debug(
-                    f"[{symbol}] Not enough historical data (need {min_analysis_data} analysis, {min_execution_data} execution)"
+            if (
+                len(df_analysis) < min_analysis_data
+                or len(df_execution) < min_execution_data
+            ):
+                # Log at INFO level since this is expected for newer tokens
+                self.logger.info(
+                    f"[{symbol}] Skipping - insufficient historical data (need {min_analysis_data}×15m analysis, {min_execution_data}×5m execution, has {len(df_analysis)}×15m, {len(df_execution)}×5m)"
                 )
                 return None
 
-            # Calculate VWAP for 1-minute data (CPU-bound, move to thread)
-            df_1m = await asyncio.to_thread(self._add_vwap, df_1m)
+            # Calculate VWAP for execution timeframe data (CPU-bound, move to thread)
+            df_execution = await asyncio.to_thread(self._add_vwap, df_execution)
 
             # Get profile timeframe from strategy config
             profile_timeframe = self.strategy.profile_timeframe
@@ -1371,7 +1377,7 @@ class TradingBot:
 
             # Generate signal using strategy
             signal = await self.strategy.generate_signal(
-                symbol, df_analysis, df_1m, df_profile
+                symbol, df_analysis, df_execution, df_profile
             )
 
             # Store signal in MongoDB if generated

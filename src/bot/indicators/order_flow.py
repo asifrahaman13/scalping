@@ -339,29 +339,47 @@ class OrderFlowAnalyzer:
         Returns:
             Dict with swing highs and lows
         """
-        if len(df) < lookback * 2:
+        if (
+            len(df) < lookback + 2
+        ):  # Need at least lookback + 2 candles for proper analysis
             return {"swing_highs": [], "swing_lows": []}
 
-        recent_df = df.tail(lookback * 2).copy()
+        # Use the most recent candles, but ensure we have enough for analysis
+        analysis_length = max(lookback * 2, len(df))
+        recent_df = df.tail(analysis_length).copy()
 
         swing_highs = []
         swing_lows = []
 
         # Simple swing detection: local maxima and minima
-        for i in range(lookback, len(recent_df) - lookback):
-            window_high = recent_df.iloc[i - lookback : i + lookback]["high"].max()
-            window_low = recent_df.iloc[i - lookback : i + lookback]["low"].min()
+        # Use a smaller window for swing detection to ensure we find some points
+        swing_window = min(lookback // 2, 5)  # Use smaller window, max 5 candles
+
+        for i in range(swing_window, len(recent_df) - swing_window):
+            window_high = recent_df.iloc[i - swing_window : i + swing_window + 1][
+                "high"
+            ].max()
+            window_low = recent_df.iloc[i - swing_window : i + swing_window + 1][
+                "low"
+            ].min()
 
             current_high = recent_df.iloc[i]["high"]
             current_low = recent_df.iloc[i]["low"]
 
-            if current_high >= window_high * 0.99:  # Within 1% of max
+            # More lenient swing detection: within 2% of window extreme
+            if current_high >= window_high * 0.98:  # Within 2% of max
                 swing_highs.append(float(current_high))
-
-            if current_low <= window_low * 1.01:  # Within 1% of min
+            if current_low <= window_low * 1.02:  # Within 2% of min
                 swing_lows.append(float(current_low))
 
-        return {
-            "swing_highs": list(set(swing_highs)),
-            "swing_lows": list(set(swing_lows)),
-        }
+        # Remove duplicates and sort
+        swing_highs = sorted(list(set(swing_highs)), reverse=True)
+        swing_lows = sorted(list(set(swing_lows)))
+
+        # Debug logging
+        if swing_highs or swing_lows:
+            print(
+                f"[ORDER_FLOW] Found swing points: highs={len(swing_highs)} lows={len(swing_lows)} from {len(recent_df)} candles"
+            )
+
+        return {"swing_highs": swing_highs, "swing_lows": swing_lows}

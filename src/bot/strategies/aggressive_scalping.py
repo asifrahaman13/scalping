@@ -63,10 +63,10 @@ class AggressiveScalpingStrategy:
         )
 
         # Session times (UTC)
-        self.new_york_open = time(0, 00)  # 9:30 AM EST = 1:30 PM UTC
-        self.new_york_close = time(00, 59)  # 4:00 PM EST = 8:00 PM UTC
-        self.london_open = time(2, 00)  # 8:00 AM GMT = 8:00 AM UTC
-        self.london_close = time(23, 59)  # 4:30 PM GMT = 4:30 PM UTC
+        self.new_york_open = time(0, 1)  # 9:30 AM EST = 1:30 PM UTC
+        self.new_york_close = time(23, 59)  # 4:00 PM EST = 8:00 PM UTC
+        self.london_open = time(0, 00)  # 8:00 AM GMT = 8:00 AM UTC
+        self.london_close = time(0, 1)  # 4:30 PM GMT = 4:30 PM UTC
 
     async def initialize_pivot_points(self, symbols: list) -> None:
         """

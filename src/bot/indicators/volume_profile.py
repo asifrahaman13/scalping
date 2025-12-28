@@ -154,6 +154,85 @@ class VolumeProfile:
 
         return balance_count, balance_ratio
 
+    def _extract_multiple_pocs(
+        self, prices: np.ndarray, volumes: np.ndarray, num_bins: int = 240
+    ) -> List[float]:
+        """
+        Extract multiple POC levels from a fine-grained histogram.
+
+        Args:
+            prices: Array of closing prices
+            volumes: Array of volumes
+            num_bins: Number of bins for fine-grained histogram (default 240)
+
+        Returns:
+            List of POC price levels sorted by volume (highest first)
+        """
+        # Create fine-grained histogram with specified number of bins
+        price_min, price_max = prices.min(), prices.max()
+        if price_max == price_min:
+            price_max = price_min * 1.0001
+
+        hist, edges = np.histogram(
+            prices, bins=num_bins, range=(price_min, price_max), weights=volumes
+        )
+
+        # Find all bins with significant volume (above median)
+        median_volume = np.median(hist[hist > 0]) if np.any(hist > 0) else 0
+        significant_threshold = median_volume * 0.7  # 70% of median as threshold
+
+        poc_levels = []
+        for i, volume in enumerate(hist):
+            if volume > significant_threshold:
+                poc_price = float((edges[i] + edges[i + 1]) / 2)
+                poc_levels.append((poc_price, volume))
+
+        # Sort by volume (highest first) and return just the price levels
+        poc_levels.sort(key=lambda x: x[1], reverse=True)
+        return [poc[0] for poc in poc_levels]
+
+    def _extract_enhanced_lvns(
+        self, prices: np.ndarray, volumes: np.ndarray, num_bins: int = 240
+    ) -> List[float]:
+        """
+        Extract LVNs from a fine-grained histogram for better detection.
+
+        Args:
+            prices: Array of closing prices
+            volumes: Array of volumes
+            num_bins: Number of bins for fine-grained histogram (default 240)
+
+        Returns:
+            List of LVN price levels (low volume nodes)
+        """
+        # Create fine-grained histogram with specified number of bins
+        price_min, price_max = prices.min(), prices.max()
+        if price_max == price_min:
+            price_max = price_min * 1.0001
+
+        hist, edges = np.histogram(
+            prices, bins=num_bins, range=(price_min, price_max), weights=volumes
+        )
+
+        # Use more lenient LVN detection for enhanced analysis
+        if hist.size == 0:
+            return []
+
+        median_vol = np.median(hist[hist > 0]) if np.any(hist > 0) else 0
+        if median_vol == 0:
+            return []
+
+        # More lenient cutoff for enhanced LVN detection
+        cutoff = median_vol * self.lvn_threshold_ratio * 1.2  # Slightly more lenient
+
+        lvns = []
+        for i, vol in enumerate(hist):
+            if vol > 0 and vol <= cutoff:
+                price = float((edges[i] + edges[i + 1]) / 2)
+                lvns.append(price)
+
+        return lvns
+
     def compute(self, df: pd.DataFrame) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
         """
         Compute volume profile stats for the latest window of data.
@@ -183,11 +262,19 @@ class VolumeProfile:
             window_df, val_low, val_high
         )
 
+        # Extract multiple POC levels for enhanced analysis
+        multiple_pocs = self._extract_multiple_pocs(prices, volumes, num_bins=240)
+
+        # Extract enhanced LVNs from fine-grained histogram
+        enhanced_lvns = self._extract_enhanced_lvns(prices, volumes, num_bins=240)
+
         out = {
             "poc": poc_price,
+            "multiple_pocs": multiple_pocs,
             "value_area_low": val_low,
             "value_area_high": val_high,
             "lvns": lvns,
+            "enhanced_lvns": enhanced_lvns,  # LVNs from 240-bin histogram
             "hist": hist,
             "edges": edges,
             "window": self.window,
@@ -197,7 +284,7 @@ class VolumeProfile:
         self.logger.debug(
             f"[PROFILE] window={self.window} bins={self.bins} "
             f"poc={poc_price:.8f} va=[{val_low:.8f}, {val_high:.8f}] lvns={len(lvns)} "
-            f"balance_candles={balance_candles}"
+            f"enhanced_lvns={len(enhanced_lvns)} multiple_pocs={len(multiple_pocs)} balance_candles={balance_candles}"
         )
         return out
 

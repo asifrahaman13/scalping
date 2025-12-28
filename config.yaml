@@ -497,15 +497,15 @@ strategy:
     # SIGNAL QUALITY CONTROL
     # =========================
     min_confidence: 0.85          # ↑ Fabian is selective; 0.8 is too loose
-    analysis_timeframe: "5m"
-    execution_timeframe: "1m"
+    analysis_timeframe: "15m"
+    execution_timeframe: "5m"
 
     # =========================
     # DATA FETCHING (CANDLE DEPTH)
     # =========================
-    analysis_candles: 24          # 5m candles for analysis (10 hours)
+    analysis_candles: 12          # 15m candles for analysis (~3 hours)
     profile_candles: 24           # Profile timeframe candles (if different)
-    execution_candles: 60          # 1m candles for execution (1 hour)
+    execution_candles: 20          # 5m candles for execution (~1.5 hours)
 
     # =========================
     # VOLUME PROFILE (CORE EDGE)

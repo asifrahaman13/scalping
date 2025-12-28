@@ -92,7 +92,7 @@ class NewYorkFabianStrategy:
         self,
         symbol: str,
         df_analysis: pd.DataFrame,
-        df_1m: pd.DataFrame,
+        df_execution: pd.DataFrame,
         df_profile: Optional[pd.DataFrame] = None,
         current_price: Optional[float] = None,
     ) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
@@ -102,7 +102,7 @@ class NewYorkFabianStrategy:
         Args:
             symbol: Trading symbol
             df_analysis: Analysis timeframe candles (5m)
-            df_1m: 1-minute candles for execution
+            df_execution: Execution timeframe candles (5m)
             df_profile: Optional profile timeframe candles
             current_price: Current market price
 
@@ -134,7 +134,19 @@ class NewYorkFabianStrategy:
 
         val_low = volume_profile.get("value_area_low", 0)
         val_high = volume_profile.get("value_area_high", 0)
-        lvns = volume_profile.get("lvns", [])
+        # Use enhanced LVNs from 240-bin histogram for better detection
+        enhanced_lvns = volume_profile.get("enhanced_lvns", [])
+        regular_lvns = volume_profile.get("lvns", [])
+        lvns = enhanced_lvns if enhanced_lvns else regular_lvns
+
+        if enhanced_lvns:
+            self.logger.debug(
+                f"[{symbol}] Using enhanced LVNs: {len(enhanced_lvns)} (from 240-bin histogram)"
+            )
+        else:
+            self.logger.debug(
+                f"[{symbol}] Using regular LVNs: {len(regular_lvns)} (fallback)"
+            )
 
         if not val_low or not val_high:
             self.logger.debug(f"[{symbol}] Invalid value area: [{val_low}, {val_high}]")
@@ -144,16 +156,24 @@ class NewYorkFabianStrategy:
         if current_price is None:
             current_price = profile_df.iloc[-1]["close"]
 
-        # Check if market is out of value area
-        is_out_of_balance = not (val_low <= current_price <= val_high)
-        if not is_out_of_balance:
+        # Determine TREND FOLLOWING direction based on imbalance location
+        if current_price < val_low:
+            # Price below VAL = SHORT trend following (momentum pushing down from support)
+            trade_direction = "short"
+            imbalance_reason = f"price {current_price:.8f} below VAL {val_low:.8f} - SHORT trend following downtrend"
+        elif current_price > val_high:
+            # Price above VAH = LONG trend following (momentum pushing up from resistance)
+            trade_direction = "long"
+            imbalance_reason = f"price {current_price:.8f} above VAH {val_high:.8f} - LONG trend following uptrend"
+        else:
+            # Price within VA = market in balance
             self.logger.debug(
-                f"[{symbol}] Market in balance (price {current_price:.4f} within VA [{val_low:.4f}, {val_high:.4f}])"
+                f"[{symbol}] Market in balance (price {current_price:.8f} within VA [{val_low:.8f}, {val_high:.8f}])"
             )
             return None
 
         self.logger.debug(
-            f"[{symbol}] ✅ Step 1 PASSED: Market out of balance (price {current_price:.8f} outside VA [{val_low:.8f}, {val_high:.8f}])"
+            f"[{symbol}] ✅ Step 1 PASSED: Market imbalanced for {trade_direction.upper()} - {imbalance_reason}"
         )
 
         # Step 2: Find swing point from back, check if there were swing points and now out of value area
@@ -180,28 +200,18 @@ class NewYorkFabianStrategy:
         )
 
         if not has_nearby_swings and require_swing_points:
-            self.logger.debug(
-                f"[{symbol}] No swing points or nearby structural levels found in recent data (tolerance: {swing_tolerance_pct:.3%})"
+            self.logger.warning(
+                f"[{symbol}] ⚠️ WARNING: No swing points or nearby structural levels found (tolerance: {swing_tolerance_pct:.3%}) - proceeding anyway"
             )
-            return None
+            # Continue with trade generation despite missing swing points
 
         if has_nearby_swings:
             self.logger.debug(
                 f"[{symbol}] ✅ Swing points or nearby structural levels validated (tolerance: {swing_tolerance_pct:.3%})"
             )
 
-        # Determine direction based on where price is relative to value area
-        direction = None
-        if analysis_price > val_high:
-            direction = "short"  # Above VAH = potential short
-        elif analysis_price < val_low:
-            direction = "long"  # Below VAL = potential long
-
-        if not direction:
-            self.logger.debug(
-                f"[{symbol}] Cannot determine direction from value area position (price: {analysis_price:.8f}, VA: [{val_low:.8f}, {val_high:.8f}])"
-            )
-            return None
+        # Use the direction already determined from imbalance
+        direction = trade_direction
 
         if require_swing_points:
             # Check if there were swing points before moving out of value area
@@ -210,41 +220,61 @@ class NewYorkFabianStrategy:
             )
 
             if not had_swing_before_imbalance:
-                self.logger.debug(
-                    f"[{symbol}] No swing points before imbalance for {direction} direction"
+                self.logger.warning(
+                    f"[{symbol}] ⚠️ WARNING: No swing points found before imbalance for {direction} direction - proceeding anyway"
                 )
-                return None
-
-            self.logger.debug(
-                f"[{symbol}] ✅ Step 2 PASSED: Swing points found before imbalance ({direction})"
-            )
+                # Continue with trade generation despite missing swing points before imbalance
+            else:
+                self.logger.debug(
+                    f"[{symbol}] ✅ Step 2 PASSED: Swing points found before imbalance ({direction})"
+                )
         else:
             self.logger.debug(
                 f"[{symbol}] ⏭️ Step 2 SKIPPED: Swing point requirement disabled in config"
             )
 
         self.logger.debug(
-            f"[{symbol}] ✅ Step 2 COMPLETED: Direction determined ({direction})"
+            f"[{symbol}] ✅ Step 2 COMPLETED: Direction confirmed ({direction.upper()}) - imbalance validated"
         )
 
         # Step 3: Check LVN (low volume node) with tolerance
         lvn_tolerance_pct = self.fabian_lvn_tolerance_pct
 
-        # First try to find exact LVNs
+        # First try to find exact LVNs (TREND FOLLOWING)
         relevant_lvns = []
+        # Get all POCs for reference
+        all_pocs = volume_profile.get("multiple_pocs", [])
+
         if direction == "long":
-            # For longs, look for LVNs below analysis price (potential support)
-            relevant_lvns = [
-                lvn for lvn in lvns if lvn < analysis_price and lvn >= val_low
-            ]
+            # LONG TREND FOLLOWING: Price > VAH, LVN > current price, POC > LVN
+            # Find LVNs above current price that have a POC above them
+            relevant_lvns = []
+            for lvn in lvns:
+                if lvn > analysis_price:  # LVN above current price (support level)
+                    # Check if there's a POC above this LVN (resistance target)
+                    poc_above_lvn = any(poc > lvn for poc in all_pocs)
+                    if poc_above_lvn:
+                        relevant_lvns.append(lvn)
+            self.logger.debug(
+                f"[{symbol}] LONG TREND: Found {len(relevant_lvns)} LVNs above price {analysis_price:.8f} with POC targets above"
+            )
         else:  # short
-            # For shorts, look for LVNs above analysis price (potential resistance)
-            relevant_lvns = [
-                lvn for lvn in lvns if lvn > analysis_price and lvn <= val_high
-            ]
+            # SHORT TREND FOLLOWING: Price < VAL, LVN < current price, POC < LVN
+            # Find LVNs below current price that have a POC below them
+            relevant_lvns = []
+            for lvn in lvns:
+                if lvn < analysis_price:  # LVN below current price (resistance level)
+                    # Check if there's a POC below this LVN (support target)
+                    poc_below_lvn = any(poc < lvn for poc in all_pocs)
+                    if poc_below_lvn:
+                        relevant_lvns.append(lvn)
+            self.logger.debug(
+                f"[{symbol}] SHORT TREND: Found {len(relevant_lvns)} LVNs below price {analysis_price:.8f} with POC targets below"
+            )
 
         # If no exact LVNs, look for nearby LVN-like levels
         if not relevant_lvns:
+            all_pocs = volume_profile.get("multiple_pocs", [])
             relevant_lvns = self._find_nearby_lvn_levels(
                 lvns,
                 analysis_price,
@@ -253,6 +283,7 @@ class NewYorkFabianStrategy:
                 val_high,
                 lvn_tolerance_pct,
                 symbol,
+                all_pocs,
             )
 
         if not relevant_lvns:
@@ -265,12 +296,12 @@ class NewYorkFabianStrategy:
         closest_lvn = min(relevant_lvns, key=lambda x: abs(x - analysis_price))
 
         self.logger.debug(
-            f"[{symbol}] ✅ Step 3 PASSED: Found LVN at {closest_lvn:.8f} for {direction} (relevant LVNs: {len(relevant_lvns)}, tolerance: {lvn_tolerance_pct:.3%})"
+            f"[{symbol}] ✅ Step 3 PASSED: Found LVN at {closest_lvn:.8f} for {direction} (relevant LVNs: {len(relevant_lvns)} from {len(lvns)} total, tolerance: {lvn_tolerance_pct:.3%})"
         )
 
         # Step 4: Check aggression in LVN
         aggression_detected = await self._check_lvn_aggression(
-            symbol, closest_lvn, direction, df_1m
+            symbol, closest_lvn, direction, df_execution
         )
 
         if not aggression_detected:
@@ -281,6 +312,22 @@ class NewYorkFabianStrategy:
 
         self.logger.debug(
             f"[{symbol}] ✅ Step 4 PASSED: Aggression detected at LVN {closest_lvn:.8f}"
+        )
+
+        # Step 5: Select nearest qualifying POC target from 240-bin histogram
+        qualifying_poc = self._select_nearest_qualifying_poc(
+            volume_profile.get("multiple_pocs", []), analysis_price, direction, symbol
+        )
+
+        if qualifying_poc is None:
+            self.logger.debug(
+                f"[{symbol}] No qualifying POC found at minimum 0.5% distance for {direction} direction"
+            )
+            return None
+
+        self.logger.debug(
+            f"[{symbol}] ✅ Step 5 PASSED: Selected POC target at {qualifying_poc:.8f} for {direction} "
+            f"(distance: {abs(qualifying_poc - analysis_price) / analysis_price * 100:.2f}%)"
         )
 
         # All Fabian conditions met - generate signal
@@ -327,7 +374,7 @@ class NewYorkFabianStrategy:
             "stop_loss": stop_loss,
             "take_profit": take_profit,
             "confidence": 0.9,  # High confidence for pure Fabian signals
-            "reason": f"New York Fabian: {direction.upper()} at LVN {entry_price:.8f} with aggression",
+            "reason": f"New York Fabian: {direction.upper()} at LVN {entry_price:.8f} targeting POC {qualifying_poc:.8f}",
             "market_state": {
                 "is_imbalanced": True,
                 "direction": direction,
@@ -340,7 +387,7 @@ class NewYorkFabianStrategy:
                 "stop_loss": stop_loss,
                 "take_profit": take_profit,
                 "lvns": lvns,
-                "poc": volume_profile.get("poc", current_price),
+                "poc": qualifying_poc,  # Use selected qualifying POC target
                 "value_area": (val_low, val_high),
             },
             "session": "new_york",
@@ -350,7 +397,7 @@ class NewYorkFabianStrategy:
 
         self.logger.info(
             f"[{symbol}] 🎯🎯🎯🎯🎯 NEW YORK FABIAN SIGNAL: {direction.upper()} @ {entry_price:.8f} "
-            f"(SL: {stop_loss:.8f}, TP: {take_profit:.8f})"
+            f"targeting POC {qualifying_poc:.8f} (SL: {stop_loss:.8f}, TP: {take_profit:.8f})"
         )
 
         return signal_data
@@ -373,7 +420,7 @@ class NewYorkFabianStrategy:
 
         if has_exact_swings:
             self.logger.debug(
-                f"[{symbol}] Found exact swing points: highs={len(swing_points.get('swing_highs', []))}, lows={len(swing_points.get('swing_lows', []))}"
+                f"[{symbol}] ✅ Found exact swing points: highs={len(swing_points.get('swing_highs', []))}, lows={len(swing_points.get('swing_lows', []))}"
             )
             return True
 
@@ -384,24 +431,20 @@ class NewYorkFabianStrategy:
         local_highs = []
         local_lows = []
 
-        for i in range(2, len(recent_candles) - 2):
+        for i in range(1, len(recent_candles) - 1):
             current_high = recent_candles.iloc[i]["high"]
             current_low = recent_candles.iloc[i]["low"]
 
-            # Check if this candle has higher highs than surrounding candles (local high)
+            # Check if this candle has higher highs than immediately surrounding candles (local high)
             is_local_high = (
                 current_high > recent_candles.iloc[i - 1]["high"]
-                and current_high > recent_candles.iloc[i - 2]["high"]
                 and current_high > recent_candles.iloc[i + 1]["high"]
-                and current_high > recent_candles.iloc[i + 2]["high"]
             )
 
-            # Check if this candle has lower lows than surrounding candles (local low)
+            # Check if this candle has lower lows than immediately surrounding candles (local low)
             is_local_low = (
                 current_low < recent_candles.iloc[i - 1]["low"]
-                and current_low < recent_candles.iloc[i - 2]["low"]
                 and current_low < recent_candles.iloc[i + 1]["low"]
-                and current_low < recent_candles.iloc[i + 2]["low"]
             )
 
             if is_local_high:
@@ -413,7 +456,11 @@ class NewYorkFabianStrategy:
 
         if has_nearby_levels:
             self.logger.debug(
-                f"[{symbol}] Found nearby structural levels: highs={len(local_highs)}, lows={len(local_lows)} (tolerance-based)"
+                f"[{symbol}] ✅ Found nearby structural levels: highs={len(local_highs)}, lows={len(local_lows)} (local swing detection)"
+            )
+        else:
+            self.logger.debug(
+                f"[{symbol}] No local swing-like behavior found in recent {len(recent_candles)} candles"
             )
 
         return has_nearby_levels
@@ -463,70 +510,177 @@ class NewYorkFabianStrategy:
         symbol: str,
         lvn_price: float,
         direction: str,
-        df_1m: pd.DataFrame,
+        df_execution: pd.DataFrame,
     ) -> bool:
-        """Check for aggression at the LVN level using order flow and recent trades."""
+        """Check for aggression at the LVN level using volume analysis from execution timeframe."""
         try:
-            # Get recent trades to check for aggression at LVN level
-            from ..core.price_cache import get_price_cache
-
-            price_cache = get_price_cache()
-            recent_trades = await price_cache.get_recent_trades(symbol, limit=100)
-
-            if not recent_trades or len(recent_trades) < 10:
+            if df_execution is None or len(df_execution) < 5:
                 self.logger.debug(
-                    f"[{symbol}] Insufficient trade data for LVN aggression check"
+                    f"[{symbol}] Insufficient execution data for LVN aggression check"
                 )
                 return False
 
-            # Define LVN zone (small range around LVN price)
-            lvn_buffer = lvn_price * 0.001  # 0.1% buffer
+            # Define LVN zone (wider range for volume analysis)
+            lvn_buffer = lvn_price * 0.005  # 0.5% buffer for volume analysis
             lvn_low = lvn_price - lvn_buffer
             lvn_high = lvn_price + lvn_buffer
 
-            # Count aggressive trades at LVN level
-            aggressive_trades = 0
-            total_volume_at_lvn = 0
+            # Analyze volume in recent execution candles
+            recent_candles = df_execution.tail(
+                min(10, len(df_execution))
+            )  # Last 10 candles (50 minutes at 5m intervals)
 
-            for trade in recent_trades:
-                trade_price = trade.get("price", 0)
-                trade_qty = trade.get("quantity", 0)
+            # Track different types of volume
+            bullish_volume_at_lvn = 0  # Green candles (close > open) at LVN
+            bearish_volume_at_lvn = 0  # Red candles (close < open) at LVN
+            bullish_volume_above_lvn = 0  # Green candles above LVN
+            bearish_volume_above_lvn = 0  # Red candles above LVN
+            bullish_volume_below_lvn = 0  # Green candles below LVN
+            bearish_volume_below_lvn = 0  # Red candles below LVN
+            candles_at_lvn = 0
 
-                if lvn_low <= trade_price <= lvn_high and trade_qty > 0:
-                    total_volume_at_lvn += trade_qty
+            for idx, candle in recent_candles.iterrows():
+                candle_open = candle["open"]
+                candle_close = candle["close"]
+                candle_high = candle["high"]
+                candle_low = candle["low"]
+                candle_volume = candle["volume"]
 
-                    # Check for aggression based on direction
-                    if direction == "long":
-                        # For longs, look for buying aggression (big buys at LVN)
-                        if trade.get("is_buy", True):  # Assuming buy side
-                            aggressive_trades += 1
-                    else:  # short
-                        # For shorts, look for selling aggression (big sells at LVN)
-                        if not trade.get("is_buy", False):  # Assuming sell side
-                            aggressive_trades += 1
+                # Determine if candle is bullish (green) or bearish (red)
+                is_bullish = candle_close > candle_open
 
-            # Check if there's sufficient aggression
-            avg_trade_size = sum(t.get("quantity", 0) for t in recent_trades) / len(
-                recent_trades
-            )
-            min_aggressive_trades = 3
-            min_volume_threshold = avg_trade_size * 2
+                # Check if this candle touches the LVN zone
+                if candle_high >= lvn_low and candle_low <= lvn_high:
+                    candles_at_lvn += 1
+                    if is_bullish:
+                        bullish_volume_at_lvn += candle_volume
+                    else:
+                        bearish_volume_at_lvn += candle_volume
 
-            has_aggression = (
-                aggressive_trades >= min_aggressive_trades
-                and total_volume_at_lvn >= min_volume_threshold
-            )
+                # Track volume above and below LVN for comparison
+                if direction == "long":
+                    # For LONG trades, we want BULLISH volume at/below LVN (support buying)
+                    if candle_low < lvn_low:
+                        if is_bullish:
+                            bullish_volume_below_lvn += candle_volume
+                        else:
+                            bearish_volume_below_lvn += candle_volume
+                    elif candle_high > lvn_high:
+                        if is_bullish:
+                            bullish_volume_above_lvn += candle_volume
+                        else:
+                            bearish_volume_above_lvn += candle_volume
+                else:  # short
+                    # For SHORT trades, we want BEARISH volume at/above LVN (resistance selling)
+                    if candle_high > lvn_high:
+                        if is_bullish:
+                            bullish_volume_above_lvn += candle_volume
+                        else:
+                            bearish_volume_above_lvn += candle_volume
+                    elif candle_low < lvn_low:
+                        if is_bullish:
+                            bullish_volume_below_lvn += candle_volume
+                        else:
+                            bearish_volume_below_lvn += candle_volume
 
-            if has_aggression:
-                self.logger.debug(
-                    f"[{symbol}] LVN aggression detected: {aggressive_trades} trades, "
-                    f"volume {total_volume_at_lvn:.2f} at {lvn_price:.8f}"
+            # Calculate volume ratios
+            total_recent_volume = recent_candles["volume"].sum()
+
+            if total_recent_volume == 0:
+                self.logger.debug(f"[{symbol}] No volume data in recent candles")
+                return False
+
+            # Determine aggression based on bullish/bearish volume concentration
+            min_candles_touching = 2  # At least 2 candles should touch LVN zone
+
+            if direction == "long":
+                # LONG TREND FOLLOWING: Look for BULLISH volume at support LVN (buyers continuing uptrend)
+                # Focus on volume directly at the LVN level
+                lvn_volume_total = (
+                    bullish_volume_at_lvn + bearish_volume_at_lvn
+                )  # Total volume at LVN level
+                aggressive_volume = (
+                    bullish_volume_at_lvn  # Only bullish volume at the exact LVN level
                 )
 
-            return has_aggression
+                if lvn_volume_total == 0:
+                    self.logger.debug(
+                        f"[{symbol}] No volume at LVN level for LONG trade"
+                    )
+                    return False
+
+                bullish_ratio = float(
+                    aggressive_volume / lvn_volume_total
+                )  # Ratio of bullish to total volume at LVN
+                lvn_volume_ratio = float(
+                    lvn_volume_total / total_recent_volume
+                )  # LVN volume vs total recent volume
+
+                aggression_detected = bool(
+                    candles_at_lvn >= min_candles_touching
+                    and bullish_ratio
+                    >= 0.7  # At least 70% of LVN volume should be bullish (stricter for longs)
+                    and lvn_volume_ratio
+                    >= 0.08  # At least 8% of recent volume should be at LVN level
+                )
+
+                if aggression_detected:
+                    self.logger.debug(
+                        f"[{symbol}] ✅ LONG aggression detected: {bullish_ratio:.1%} bullish ratio at LVN "
+                        f"({candles_at_lvn} candles), LVN volume {lvn_volume_ratio:.1%} of recent total at {lvn_price:.8f}"
+                    )
+                else:
+                    self.logger.debug(
+                        f"[{symbol}] ❌ LONG aggression insufficient: bullish ratio {bullish_ratio:.1%} < 70% "
+                        f"or LVN volume ratio {lvn_volume_ratio:.1%} < 8% at {lvn_price:.8f}"
+                    )
+
+            else:  # short
+                # SHORT TREND FOLLOWING: Look for BEARISH volume at resistance LVN (sellers continuing downtrend)
+                # Focus on volume directly at the LVN level
+                lvn_volume_total = (
+                    bearish_volume_at_lvn + bullish_volume_at_lvn
+                )  # Total volume at LVN level
+                aggressive_volume = (
+                    bearish_volume_at_lvn  # Only bearish volume at the exact LVN level
+                )
+
+                if lvn_volume_total == 0:
+                    self.logger.debug(
+                        f"[{symbol}] No volume at LVN level for SHORT trade"
+                    )
+                    return False
+
+                bearish_ratio = float(
+                    aggressive_volume / lvn_volume_total
+                )  # Ratio of bearish to total volume at LVN
+                lvn_volume_ratio = float(
+                    lvn_volume_total / total_recent_volume
+                )  # LVN volume vs total recent volume
+
+                aggression_detected = bool(
+                    candles_at_lvn >= min_candles_touching
+                    and bearish_ratio
+                    >= 0.7  # At least 70% of LVN volume should be bearish (stricter for shorts)
+                    and lvn_volume_ratio
+                    >= 0.08  # At least 8% of recent volume should be at LVN level
+                )
+
+                if aggression_detected:
+                    self.logger.debug(
+                        f"[{symbol}] ✅ SHORT aggression detected: {bearish_ratio:.1%} bearish ratio at LVN "
+                        f"({candles_at_lvn} candles), LVN volume {lvn_volume_ratio:.1%} of recent total at {lvn_price:.8f}"
+                    )
+                else:
+                    self.logger.debug(
+                        f"[{symbol}] ❌ SHORT aggression insufficient: bearish ratio {bearish_ratio:.1%} < 70% "
+                        f"or LVN volume ratio {lvn_volume_ratio:.1%} < 8% at {lvn_price:.8f}"
+                    )
+
+            return aggression_detected
 
         except Exception as e:
-            self.logger.debug(f"[{symbol}] Error checking LVN aggression: {e}")
+            self.logger.debug(f"[{symbol}] Error checking LVN volume aggression: {e}")
             return False
 
     def _find_nearby_lvn_levels(
@@ -538,14 +692,17 @@ class NewYorkFabianStrategy:
         val_high: float,
         tolerance_pct: float,
         symbol: str = "",
+        all_pocs: Optional[List[float]] = None,
     ) -> List[float]:
         """Find LVN-like levels within tolerance of actual LVNs."""
         nearby_lvns = []
 
         if direction == "long":
-            # For longs: Look for levels below analysis_price that are near actual LVNs
-            target_range_low = val_low
-            target_range_high = analysis_price
+            # LONG TREND FOLLOWING: Look for support levels above current price with POC above
+            target_range_low = analysis_price
+            target_range_high = (
+                analysis_price * 1.05
+            )  # Allow up to 5% above current price
 
             # Check each actual LVN and find nearby levels in the target range
             for lvn in lvns:
@@ -558,8 +715,17 @@ class NewYorkFabianStrategy:
                 if nearby_low <= target_range_high and nearby_high >= target_range_low:
                     # Create candidate levels within the tolerance band
                     candidates = []
-                    # Add the LVN itself if it's in range
-                    if target_range_low <= lvn <= target_range_high:
+
+                    # Add the LVN itself if it's in the correct direction
+                    if (
+                        direction == "long"
+                        and lvn > analysis_price
+                        and any(poc > lvn for poc in (all_pocs or []))
+                    ) or (
+                        direction == "short"
+                        and lvn < analysis_price
+                        and any(poc < lvn for poc in (all_pocs or []))
+                    ):
                         candidates.append(lvn)
 
                     # Add boundary points of the tolerance range that are in our target
@@ -576,9 +742,11 @@ class NewYorkFabianStrategy:
                     nearby_lvns.extend(candidates)
 
         else:  # short
-            # For shorts: Look for levels above analysis_price that are near actual LVNs
-            target_range_low = analysis_price
-            target_range_high = val_high
+            # SHORT TREND FOLLOWING: Look for resistance levels below current price with POC below
+            target_range_low = (
+                analysis_price * 0.95
+            )  # Allow up to 5% below current price
+            target_range_high = analysis_price
 
             # Check each actual LVN and find nearby levels in the target range
             for lvn in lvns:
@@ -591,8 +759,16 @@ class NewYorkFabianStrategy:
                 if nearby_low <= target_range_high and nearby_high >= target_range_low:
                     # Create candidate levels within the tolerance band
                     candidates = []
-                    # Add the LVN itself if it's in range
-                    if target_range_low <= lvn <= target_range_high:
+                    # Add the LVN itself if it's in the correct direction
+                    if (
+                        direction == "long"
+                        and lvn > analysis_price
+                        and any(poc > lvn for poc in (all_pocs or []))
+                    ) or (
+                        direction == "short"
+                        and lvn < analysis_price
+                        and any(poc < lvn for poc in (all_pocs or []))
+                    ):
                         candidates.append(lvn)
 
                     # Add boundary points of the tolerance range that are in target
@@ -947,3 +1123,60 @@ class NewYorkFabianStrategy:
                 )
 
         return take_profit
+
+    def _select_nearest_qualifying_poc(
+        self,
+        multiple_pocs: List[float],
+        analysis_price: float,
+        direction: str,
+        symbol: str = "",
+    ) -> Optional[float]:
+        """
+        Select the nearest POC from 240-bin histogram that meets minimum distance requirement.
+
+        Args:
+            multiple_pocs: List of POC price levels from fine-grained histogram
+            analysis_price: Current analysis price (entry level)
+            direction: Trade direction ("long" or "short")
+            symbol: Trading symbol for logging
+
+        Returns:
+            Nearest qualifying POC price or None if no qualifying POC found
+        """
+        if not multiple_pocs:
+            self.logger.debug(f"[{symbol}] No multiple POCs available for selection")
+            return None
+
+        min_distance_pct = 0.005  # 0.5% minimum distance
+
+        if direction == "long":
+            # For LONG: Find POCs above analysis_price with minimum distance
+            qualifying_pocs = [
+                poc
+                for poc in multiple_pocs
+                if poc > analysis_price
+                and (poc - analysis_price) / analysis_price >= min_distance_pct
+            ]
+            if qualifying_pocs:
+                # Select nearest (lowest) POC above entry price
+                nearest_poc = min(qualifying_pocs, key=lambda x: x - analysis_price)
+                return nearest_poc
+
+        elif direction == "short":
+            # For SHORT: Find POCs below analysis_price with minimum distance
+            qualifying_pocs = [
+                poc
+                for poc in multiple_pocs
+                if poc < analysis_price
+                and (analysis_price - poc) / analysis_price >= min_distance_pct
+            ]
+            if qualifying_pocs:
+                # Select nearest (highest) POC below entry price
+                nearest_poc = max(qualifying_pocs, key=lambda x: analysis_price - x)
+                return nearest_poc
+
+        self.logger.debug(
+            f"[{symbol}] No qualifying POCs found for {direction} direction "
+            f"(need ≥{min_distance_pct:.2%} distance from {analysis_price:.8f})"
+        )
+        return None
