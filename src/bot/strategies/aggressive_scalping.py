@@ -1,36 +1,38 @@
 """
-Aggressive Scalping Strategy - Main Orchestrator
+Trend-Based Volume Profile Strategy - Directional Touch Entries
 
-Delegates to specialized strategies based on trading session:
-- New York Session: New York Fabian Strategy (trend following)
-- London Session: London Mean Reversion Strategy (fade breakouts)
-
-This file serves as the main entry point and session-based routing.
+Simple algorithm:
+1. Create POC/VAH/VAL levels from periods with clear institutional trends
+2. Check if price is moving towards any value area
+3. If price came from above and touches VAL/VAH/POC → LONG
+4. If price came from below and touches VAL/VAH/POC → SHORT
+5. Enter immediately at current price on touch
 """
 
 import pandas as pd
-from typing import Dict, Optional
+from typing import Dict, Optional, List, Tuple
 from datetime import datetime, time
 import logging
+import numpy as np
 
 from bot.core.price_cache import get_price_cache
 
-from .london_mean_reversion import FabianMeanReversionStrategy
-from .new_york_fabian import NewYorkFabianStrategy
 
-
-class AggressiveScalpingStrategy:
+class TrendVolumeProfileStrategy:
     """
-    Main orchestrator for aggressive scalping strategies.
+    Trend-Based Volume Profile Strategy - Directional Touch Entries
 
-    Delegates to specialized strategies based on trading session:
-    - New York Session: New York Fabian Strategy (trend following)
-    - London Session: London Mean Reversion Strategy (fade breakouts)
+    Simple algorithm:
+    1. Create POC/VAH/VAL levels from periods with clear institutional trends
+    2. Check if price is moving towards any value area
+    3. If price came from above and touches VAL/VAH/POC → LONG
+    4. If price came from below and touches VAL/VAH/POC → SHORT
+    5. Enter immediately at current price on touch
     """
 
     def __init__(self, config: dict, logger: Optional[logging.Logger] = None, api=None):
         """
-        Initialize the aggressive scalping strategy orchestrator.
+        Initialize the Trend Volume Profile strategy.
 
         Args:
             config: Bot configuration dict
@@ -41,41 +43,352 @@ class AggressiveScalpingStrategy:
         self.logger = logger or logging.getLogger(__name__)
         self.api = api
 
-        # Initialize specialized strategies
-        self.new_york_strategy = NewYorkFabianStrategy(config, logger)
-        self.london_strategy = FabianMeanReversionStrategy(config, logger)
+        # Strategy configuration
+        strategy_config = config.get("strategy", {}).get("aggressive_scalping", {})
+
+        # Trend detection settings
+        self.trend_lookback_candles = strategy_config.get("trend_lookback_candles", 20)
+        self.trend_threshold_percent = strategy_config.get(
+            "trend_threshold_percent", 0.005
+        )  # 0.5%
+        self.volume_profile_window = strategy_config.get("volume_profile_window", 50)
+
+        # Touch detection
+        self.touch_tolerance_percent = strategy_config.get(
+            "touch_tolerance_percent", 0.001
+        )  # 0.1%
+        self.min_approach_distance = strategy_config.get(
+            "min_approach_distance", 0.003
+        )  # 0.3%
+
+        # Risk management
+        self.stop_loss_buffer_percent = strategy_config.get(
+            "stop_loss_buffer_percent", 0.002
+        )  # 0.2%
+        self.take_profit_buffer_percent = strategy_config.get(
+            "take_profit_buffer_percent", 0.004
+        )  # 0.4%
+        self.max_risk_reward_ratio = strategy_config.get("max_risk_reward_ratio", 2.0)
 
         # Expose configuration attributes that main.py expects
-        self.analysis_timeframe = (
-            self.config.get("strategy", {})
-            .get("aggressive_scalping", {})
-            .get("analysis_timeframe", "5m")
-        )
-        self.execution_timeframe = (
-            self.config.get("strategy", {})
-            .get("aggressive_scalping", {})
-            .get("execution_timeframe", "1m")
-        )
-        self.profile_timeframe = (
-            self.config.get("strategy", {})
-            .get("aggressive_scalping", {})
-            .get("profile_timeframe", "5m")
+        self.analysis_timeframe = "1m"
+        self.execution_timeframe = "1m"
+        self.profile_timeframe = "1m"
+
+        # Storage for trend-based levels
+        self.trend_levels = {}  # {symbol: {'uptrend_levels': [], 'downtrend_levels': []}}
+
+        # Session times (UTC) - allow anytime
+        self.new_york_open = time(0, 0)
+        self.new_york_close = time(23, 59)
+        self.london_open = time(0, 0)
+        self.london_close = time(23, 59)
+
+    def _identify_trend_periods(self, df: pd.DataFrame) -> List[Tuple[int, int, str]]:
+        """
+        Identify periods with clear institutional uptrends or downtrends.
+        """
+        if len(df) < self.trend_lookback_candles:
+            return []
+
+        trend_periods = []
+        i = 0
+
+        while i < len(df) - self.trend_lookback_candles:
+            window = df.iloc[i : i + self.trend_lookback_candles]
+
+            # Calculate price change over the window
+            start_price = window.iloc[0]["close"]
+            end_price = window.iloc[-1]["close"]
+            price_change_pct = (end_price - start_price) / start_price
+
+            # Check for significant trend
+            if abs(price_change_pct) >= self.trend_threshold_percent:
+                trend_type = "uptrend" if price_change_pct > 0 else "downtrend"
+
+                # Extend the trend period if consecutive windows continue the trend
+                trend_start = i
+                trend_end = i + self.trend_lookback_candles
+
+                # Look ahead to extend trend
+                j = i + self.trend_lookback_candles
+                while j < len(df) - self.trend_lookback_candles:
+                    next_window = df.iloc[j : j + self.trend_lookback_candles]
+                    next_change = (
+                        next_window.iloc[-1]["close"] - next_window.iloc[0]["close"]
+                    ) / next_window.iloc[0]["close"]
+
+                    # Continue trend if same direction and significant
+                    if (
+                        (
+                            (trend_type == "uptrend" and next_change > 0)
+                            or (trend_type == "downtrend" and next_change < 0)
+                        )
+                        and abs(next_change) >= self.trend_threshold_percent * 0.5
+                    ):  # Reduced threshold for continuation
+                        trend_end = j + self.trend_lookback_candles
+                        j += self.trend_lookback_candles
+                    else:
+                        break
+
+                trend_periods.append((trend_start, trend_end, trend_type))
+                i = trend_end
+            else:
+                i += 1
+
+        return trend_periods
+
+    def _create_volume_profile_for_trend(
+        self, df: pd.DataFrame, start_idx: int, end_idx: int
+    ) -> Optional[Dict[str, float]]:
+        """
+        Create volume profile for a specific trend period.
+        """
+        if end_idx - start_idx < 10:
+            return None
+
+        trend_df = df.iloc[start_idx:end_idx]
+
+        # Simple volume profile - find price levels with highest volume
+        price_volume = {}
+
+        for _, candle in trend_df.iterrows():
+            # Use close price as representative price for volume
+            price = round(candle["close"], 6)  # Round to avoid floating point issues
+            volume = candle["volume"]
+
+            if price not in price_volume:
+                price_volume[price] = 0
+            price_volume[price] += volume
+
+        if not price_volume:
+            return None
+
+        # Find POC (price with maximum volume)
+        poc_price = max(price_volume.keys(), key=lambda p: price_volume[p])
+        poc_volume = price_volume[poc_price]
+
+        # Calculate value area (70% of total volume around POC)
+        total_volume = sum(price_volume.values())
+        target_volume = total_volume * 0.7
+
+        # Sort prices by volume descending
+        sorted_prices = sorted(
+            price_volume.keys(), key=lambda p: price_volume[p], reverse=True
         )
 
-        # Session times (UTC)
-        self.new_york_open = time(0, 1)  # 9:30 AM EST = 1:30 PM UTC
-        self.new_york_close = time(23, 59)  # 4:00 PM EST = 8:00 PM UTC
-        self.london_open = time(0, 00)  # 8:00 AM GMT = 8:00 AM UTC
-        self.london_close = time(0, 1)  # 4:30 PM GMT = 4:30 PM UTC
+        # Build value area around POC
+        va_prices = [poc_price]
+        va_volume = poc_volume
+
+        # Add prices above and below POC until we reach 70% of volume
+        above_prices = [p for p in sorted_prices if p > poc_price]
+        below_prices = [p for p in sorted_prices if p < poc_price]
+
+        # Add above POC first
+        for price in above_prices:
+            if va_volume >= target_volume:
+                break
+            va_prices.append(price)
+            va_volume += price_volume[price]
+
+        # Add below POC
+        for price in below_prices:
+            if va_volume >= target_volume:
+                break
+            va_prices.append(price)
+            va_volume += price_volume[price]
+
+        val_price = min(va_prices) if va_prices else poc_price
+        vah_price = max(va_prices) if va_prices else poc_price
+
+        return {
+            "poc": poc_price,
+            "val": val_price,
+            "vah": vah_price,
+            "volume": total_volume,
+            "trend_period_length": end_idx - start_idx,
+        }
+
+    def _update_trend_levels(self, symbol: str, df: pd.DataFrame) -> None:
+        """
+        Update trend-based levels for a symbol.
+        """
+        if symbol not in self.trend_levels:
+            self.trend_levels[symbol] = {"uptrend_levels": [], "downtrend_levels": []}
+
+        # Identify trend periods
+        trend_periods = self._identify_trend_periods(df)
+
+        # Create volume profiles for each trend period
+        for start_idx, end_idx, trend_type in trend_periods:
+            profile = self._create_volume_profile_for_trend(df, start_idx, end_idx)
+
+            if profile:
+                level_data = {
+                    "poc": profile["poc"],
+                    "val": profile["val"],
+                    "vah": profile["vah"],
+                    "start_idx": start_idx,
+                    "end_idx": end_idx,
+                    "trend_type": trend_type,
+                }
+
+                if trend_type == "uptrend":
+                    self.trend_levels[symbol]["uptrend_levels"].append(level_data)
+                else:
+                    self.trend_levels[symbol]["downtrend_levels"].append(level_data)
+
+        # Keep only recent levels (avoid too many levels)
+        for trend_type in ["uptrend_levels", "downtrend_levels"]:
+            levels = self.trend_levels[symbol][trend_type]
+            if len(levels) > 5:  # Keep max 5 levels per trend type
+                # Sort by recency (higher end_idx = more recent)
+                levels.sort(key=lambda x: x["end_idx"], reverse=True)
+                self.trend_levels[symbol][trend_type] = levels[:5]
+
+    def _check_price_approaching_level(
+        self, current_price: float, level_price: float, recent_prices: np.ndarray
+    ) -> bool:
+        """
+        Check if price is approaching a level (within touch distance).
+        """
+        if (
+            abs(current_price - level_price)
+            > self.touch_tolerance_percent * level_price
+        ):
+            return False
+
+        return True
+
+    def _confirm_level_rejection(
+        self,
+        current_price: float,
+        level_price: float,
+        recent_prices: np.ndarray,
+        approach_direction: str,
+    ) -> bool:
+        """
+        Confirm that price has been rejected at the level (failed to go further).
+        This provides entry confirmation - we only enter after seeing rejection.
+        """
+        if len(recent_prices) < 5:
+            return False
+
+        # Check recent price action around the level
+        recent_high = max(recent_prices[-5:])  # Last 5 prices
+        recent_low = min(recent_prices[-5:])
+
+        if approach_direction == "from_above":
+            # For LONG entries (price came from above)
+            # Price should have touched near the level and then reversed upward
+            level_tolerance = level_price * (1 + self.touch_tolerance_percent)
+
+            # Check if price touched the level zone
+            touched_level = recent_low <= level_tolerance
+
+            # Check if price reversed (current price > recent low, meaning it bounced)
+            if (
+                touched_level and current_price > recent_low * 1.001
+            ):  # Small bounce confirmation
+                return True
+
+        elif approach_direction == "from_below":
+            # For SHORT entries (price came from below)
+            # Price should have touched near the level and then reversed downward
+            level_tolerance = level_price * (1 - self.touch_tolerance_percent)
+
+            # Check if price touched the level zone
+            touched_level = recent_high >= level_tolerance
+
+            # Check if price reversed (current price < recent high, meaning it rejected)
+            if (
+                touched_level and current_price < recent_high * 0.999
+            ):  # Small rejection confirmation
+                return True
+
+        return False
+
+    def _get_approach_direction(
+        self, current_price: float, level_price: float, recent_prices: np.ndarray
+    ) -> str:
+        """
+        Determine if price came from above or below the level.
+        """
+        if len(recent_prices) < 5:
+            return "unknown"
+
+        # Look at recent prices to see approach direction
+        recent_high = max(recent_prices)
+        recent_low = min(recent_prices)
+
+        # If recent high is significantly above level and current price is near level
+        if recent_high > level_price * (
+            1 + self.touch_tolerance_percent * 2
+        ) and current_price <= level_price * (1 + self.touch_tolerance_percent):
+            return "from_above"
+
+        # If recent low is significantly below level and current price is near level
+        if recent_low < level_price * (
+            1 - self.touch_tolerance_percent * 2
+        ) and current_price >= level_price * (1 - self.touch_tolerance_percent):
+            return "from_below"
+
+        return "unknown"
+
+    def _calculate_stop_loss_for_touch(
+        self, direction: str, entry_price: float, touched_level: float
+    ) -> Optional[float]:
+        """Calculate stop loss for touch-based entries."""
+        if direction == "long":
+            # For LONG: stop loss below touched level
+            stop_loss = touched_level * (1 - self.stop_loss_buffer_percent)
+        elif direction == "short":
+            # For SHORT: stop loss above touched level
+            stop_loss = touched_level * (1 + self.stop_loss_buffer_percent)
+        else:
+            return None
+
+        # Ensure minimum distance from entry
+        min_distance = entry_price * 0.001  # 0.1%
+        if abs(entry_price - stop_loss) < min_distance:
+            if direction == "long":
+                stop_loss = entry_price * (1 - self.stop_loss_buffer_percent)
+            else:
+                stop_loss = entry_price * (1 + self.stop_loss_buffer_percent)
+
+        return stop_loss
+
+    def _calculate_take_profit_for_touch(
+        self, direction: str, entry_price: float, touched_level: float
+    ) -> Optional[float]:
+        """Calculate take profit for touch-based entries."""
+        if direction == "long":
+            # For LONG: target above touched level
+            take_profit = touched_level * (1 + self.take_profit_buffer_percent)
+        elif direction == "short":
+            # For SHORT: target below touched level
+            take_profit = touched_level * (1 - self.take_profit_buffer_percent)
+        else:
+            return None
+
+        # Ensure minimum reward
+        min_reward = abs(entry_price - touched_level) * 1.5
+        current_reward = abs(take_profit - entry_price)
+
+        if current_reward < min_reward:
+            if direction == "long":
+                take_profit = entry_price + min_reward
+            else:
+                take_profit = entry_price - min_reward
+
+        return take_profit
 
     async def initialize_pivot_points(self, symbols: list) -> None:
         """
         Initialize pivot points for all symbols.
-
-        This is required for the New York Fabian strategy's SL/TP calculations.
-        Pivot points are cached and reused across strategy calls.
+        Trend Volume Profile strategy doesn't use pivot points, but keep for compatibility.
         """
-        # Delegate to New York Fabian strategy since it uses pivot points
         pass
 
     def _get_current_session(self, timestamp: Optional[datetime] = None) -> str:
@@ -106,135 +419,148 @@ class AggressiveScalpingStrategy:
         timestamp: Optional[datetime] = None,
     ) -> Optional[Dict[str, any]]:  # pyright: ignore[reportGeneralTypeIssues]
         """
-        Generate trading signal by delegating to appropriate session strategy.
+        Generate Trend-Based Volume Profile signal.
+
+        Simple algorithm:
+        1. Check if price is moving towards any trend-based value area
+        2. If price came from above and touches VAL/VAH/POC → LONG
+        3. If price came from below and touches VAL/VAH/POC → SHORT
+        4. Enter immediately at current price on touch
 
         Args:
             symbol: Trading symbol
-            df_analysis: Analysis timeframe candles (5m)
+            df_analysis: 1m candles for analysis
             df_1m: 1-minute candles for execution
-            df_profile: Optional profile timeframe candles
+            df_profile: Optional (ignored)
             timestamp: Optional datetime for backtesting
 
         Returns:
             Signal dict or None
         """
-        # Determine current session
-        current_session = self._get_current_session(timestamp)
+        self.logger.debug(f"[{symbol}] 📊 Starting Trend Volume Profile analysis")
 
+        # Use df_1m for everything
+        df_master = df_1m if df_1m is not None and len(df_1m) > 0 else df_analysis
+
+        if df_master is None or len(df_master) < 50:
+            self.logger.debug(f"[{symbol}] Insufficient data")
+            return None
+
+        # Get current price
         current_price = await get_price_cache().get_price(symbol)
         if not current_price:
-            self.logger.debug(f"[{symbol}] No price data available")
+            self.logger.debug(f"[{symbol}] No current price available")
             return None
 
-        if current_session == "new_york":
-            self.logger.debug(
-                f"[{symbol}] 🗽 New York session detected - using New York Fabian strategy"
-            )
-            return await self.new_york_strategy.generate_signal(
-                symbol, df_analysis, df_1m, df_profile, current_price
-            )
+        # Update trend levels for this symbol
+        self._update_trend_levels(symbol, df_master)
 
-        elif current_session == "london":
-            self.logger.debug(
-                f"[{symbol}] 🇬🇧 London session detected - using London Mean Reversion strategy"
-            )
-            return await self.london_strategy.generate_signal(
-                symbol, df_analysis, df_1m, current_price
-            )
+        # Get recent prices for approach analysis
+        recent_prices = np.array(df_master["close"].tail(10).values, dtype=float)
 
-        else:
-            self.logger.debug(f"[{symbol}] Outside trading session ({current_session})")
-            return None
+        # Check all trend levels for touch opportunities
+        all_levels = []
+        all_levels.extend(self.trend_levels.get(symbol, {}).get("uptrend_levels", []))
+        all_levels.extend(self.trend_levels.get(symbol, {}).get("downtrend_levels", []))
 
-    async def _check_minimum_liquidity(self, symbol: str) -> bool:
-        """
-        Check if symbol has sufficient liquidity for reliable scalping.
+        for level_data in all_levels:
+            level_prices = [level_data["poc"], level_data["val"], level_data["vah"]]
 
-        This is a common method used by both strategies.
-        """
-        try:
-            from ..core.price_cache import get_price_cache
+            for level_price in level_prices:
+                # First check: Is price approaching/touching this level?
+                if not self._check_price_approaching_level(
+                    current_price, level_price, recent_prices
+                ):
+                    continue
 
-            # Liquidity thresholds for scalping
-            liquidity_mode = self.config.get("trading", {}).get(
-                "liquidity_mode", "strict"
-            )
-
-            # If liquidity mode is permissive, return True
-            if liquidity_mode == "permissive":
-                return True
-            else:
-                # Strict thresholds (default) - high quality but fewer signals
-                max_spread_pct = 1.0  # Maximum 1.0% spread
-                min_depth_usdt = 5000  # Minimum $5k depth
-                min_trade_volume = 25  # Minimum 25 units traded
-
-            price_cache = get_price_cache()
-
-            # Get real-time order book data
-            order_book = await price_cache.get_order_book(symbol)
-            if not order_book:
-                self.logger.debug(f"[{symbol}] 📊 No order book data available")
-                return False
-
-            # Get recent trades for volume assessment
-            recent_trades = await price_cache.get_recent_trades(symbol, limit=50)
-
-            # Analyze order book depth and spread
-            bids = order_book.get("bids", [])
-            asks = order_book.get("asks", [])
-
-            if not bids or not asks:
-                self.logger.debug(f"[{symbol}] 📊 Incomplete order book data")
-                return False
-
-            # Calculate spread (as percentage)
-            best_bid = bids[0][0] if bids else 0
-            best_ask = asks[0][0] if asks else float("inf")
-            spread_pct = (
-                ((best_ask - best_bid) / best_bid) * 100
-                if best_bid > 0
-                else float("inf")
-            )
-
-            # Calculate order book depth (top 5 levels)
-            bid_volume_top5 = sum(size for _, size in bids[:5])
-            ask_volume_top5 = sum(size for _, size in asks[:5])
-            total_depth_top5 = bid_volume_top5 + ask_volume_top5
-
-            # Calculate recent trade volume (last 50 trades)
-            recent_trade_volume = sum(
-                trade.get("quantity", 0) for trade in recent_trades
-            )
-
-            # Get current price for USDT conversion
-            current_price = await price_cache.get_price(symbol) or best_bid
-            depth_usdt = total_depth_top5 * current_price if current_price else 0
-
-            # Assess liquidity
-            spread_ok = spread_pct <= max_spread_pct
-            depth_ok = depth_usdt >= min_depth_usdt
-            volume_ok = recent_trade_volume >= min_trade_volume
-
-            liquidity_ok = spread_ok and depth_ok and volume_ok
-
-            if not liquidity_ok:
-                self.logger.debug(
-                    f"[{symbol}] 📊 Insufficient liquidity: "
-                    f"spread={spread_pct:.2f}%, depth=${depth_usdt:.0f}, "
-                    f"recent_trades={recent_trade_volume:.1f} "
-                    f"(required: spread≤{max_spread_pct}%, depth≥${min_depth_usdt:.0f}, volume≥{min_trade_volume})"
+                # Second check: Get approach direction
+                approach_direction = self._get_approach_direction(
+                    current_price, level_price, recent_prices
                 )
-                return False
+                if approach_direction == "unknown":
+                    continue
 
-            self.logger.debug(
-                f"[{symbol}] ✅ Liquidity sufficient: "
-                f"spread={spread_pct:.2f}%, depth=${depth_usdt:.0f}, "
-                f"recent_trades={recent_trade_volume:.1f} "
-                f"(meets scalping requirements)"
-            )
-            return True
+                # Third check: CONFIRMATION - Has price been rejected at this level?
+                if not self._confirm_level_rejection(
+                    current_price, level_price, recent_prices, approach_direction
+                ):
+                    # Price is touching but hasn't shown rejection yet - wait for confirmation
+                    self.logger.debug(
+                        f"[{symbol}] 👀 TOUCH DETECTED but waiting for rejection confirmation: "
+                        f"{approach_direction} approach to {level_price:.8f}, current={current_price:.8f}"
+                    )
+                    continue
 
-        except Exception as e:
-            self.logger.debug(f"[{symbol}] Error checking liquidity: {e}")
-            return False  # Conservative approach - skip on error
+                # All conditions met - price touched level AND showed rejection
+                if approach_direction == "from_above":
+                    direction = "long"  # Rejection from above = LONG signal
+                elif approach_direction == "from_below":
+                    direction = "short"  # Rejection from below = SHORT signal
+                else:
+                    continue
+
+                self.logger.debug(
+                    f"[{symbol}] 🎯🎯 CONFIRMED REJECTION: {direction.upper()} @ {current_price:.8f} "
+                    f"(rejected at {level_price:.8f} after {approach_direction} approach)"
+                )
+
+                # Calculate stop loss and take profit
+                stop_loss = self._calculate_stop_loss_for_touch(
+                    direction, current_price, level_price
+                )
+                take_profit = self._calculate_take_profit_for_touch(
+                    direction, current_price, level_price
+                )
+
+                if stop_loss is None or take_profit is None:
+                    continue
+
+                # Validate risk-reward
+                risk = abs(current_price - stop_loss)
+                reward = abs(take_profit - current_price)
+                rr_ratio = reward / risk if risk > 0 else 0
+
+                if rr_ratio < 1.0 or rr_ratio > self.max_risk_reward_ratio:
+                    continue
+
+                # Generate signal
+                signal_data = {
+                    "symbol": symbol,
+                    "side": direction,
+                    "entry_price": current_price,
+                    "stop_loss": stop_loss,
+                    "take_profit": take_profit,
+                    "confidence": 0.8,
+                    "reason": f"Trend Volume Touch {direction.upper()}: {approach_direction} approach to {level_price:.8f}",
+                    "market_state": {
+                        "approach_direction": approach_direction,
+                        "touched_level": level_price,
+                        "trend_type": level_data["trend_type"],
+                    },
+                    "location": {
+                        "entry_price": current_price,
+                        "touched_level": level_price,
+                        "stop_loss": stop_loss,
+                        "take_profit": take_profit,
+                    },
+                    "session": "trend_volume",
+                    "signal_type": "trend_volume_touch",
+                    "timestamp": timestamp or datetime.now(),
+                    "timeframe": "1m",
+                    "risk_reward_ratio": rr_ratio,
+                }
+
+                self.logger.info(
+                    f"[{symbol}] 🎯🎯🎯 TREND VOLUME SIGNAL: {direction.upper()} @ {current_price:.8f} "
+                    f"(touched {level_price:.8f} from {approach_direction}, "
+                    f"SL: {stop_loss:.8f}, TP: {take_profit:.8f}, RR: {rr_ratio:.2f})"
+                )
+
+                return signal_data
+
+        self.logger.debug(f"[{symbol}] No touch opportunities found")
+        return None
+
+
+# Maintain backward compatibility - main.py imports AggressiveScalpingStrategy
+AggressiveScalpingStrategy = TrendVolumeProfileStrategy

@@ -496,50 +496,36 @@ strategy:
     # =========================
     # SIGNAL QUALITY CONTROL
     # =========================
-    min_confidence: 0.85          # ↑ Fabian is selective; 0.8 is too loose
-    analysis_timeframe: "15m"
-    execution_timeframe: "5m"
+    min_confidence: 0.8           # Good confidence for touch-based signals
+    analysis_timeframe: "1m"      # ALL analysis on 1m
+    execution_timeframe: "1m"     # ALL execution on 1m
 
     # =========================
     # DATA FETCHING (CANDLE DEPTH)
     # =========================
-    analysis_candles: 12          # 15m candles for analysis (~3 hours)
-    profile_candles: 24           # Profile timeframe candles (if different)
-    execution_candles: 20          # 5m candles for execution (~1.5 hours)
+    analysis_candles: 100         # 1m candles for trend analysis
+    profile_candles: 100          # Trend analysis window
+    execution_candles: 50         # Recent candles for execution
 
     # =========================
-    # VOLUME PROFILE (CORE EDGE)
+    # TREND DETECTION
     # =========================
-    profile_timeframe: "5m"
-    profile_window: 24            # ↑ more structure (5h of data)
-    profile_bins:  24             # ↑ smoother VA / POC
-    value_area_ratio: 0.65        # Sweet spot for crypto balance detection
-    lvn_threshold_ratio: 0.6      # LVN cutoff (0.6 = more permissive than default 0.45)
+    trend_lookback_candles: 20    # Candles to analyze for trend
+    trend_threshold_percent: 0.005 # 0.5% minimum trend movement
+    volume_profile_window: 50     # Window for volume profile per trend
 
     # =========================
-    # BALANCE FILTER (CRITICAL)
+    # TOUCH DETECTION
     # =========================
-    min_balance_ratio: 0.7        # 70% of profile candles must be in balance
-    max_va_width_pct: 1.9         # VA must be tight (<0.9%)
-    max_poc_drift_pct: 0.15       # POC cannot migrate aggressively
+    touch_tolerance_percent: 0.001  # 0.1% touch tolerance
+    min_approach_distance: 0.003    # 0.3% minimum approach distance
 
     # =========================
-    # STRUCTURAL PRECISION
+    # RISK MANAGEMENT
     # =========================
-    structural_level_tolerance_pct: 0.0015  # ↓ tighter (0.15%)
-    fabian_lvn_tolerance_pct: 0.07          # LVNs must be precise
-
-    # =========================
-    # MICROSTRUCTURE (ORDER FLOW)
-    # =========================
-    micro_trades_window: 20       # ↑ better absorption detection
-    absorption_min_trades: 2      # 1 is noisy; 2 = intent
-
-    # =========================
-    # SWING POINT LOGIC
-    # =========================
-    fabian_require_swing_points: true   # IMPORTANT for NY session
-    fabian_swing_tolerance_pct: 0.03    # Tight swing relevance
+    stop_loss_buffer_percent: 0.002  # 0.2% buffer for stops
+    take_profit_buffer_percent: 0.004 # 0.4% buffer for targets
+    max_risk_reward_ratio: 2.0        # Maximum risk-reward ratio
 
     # =========================
     # SESSION ORDER FLOW FILTERS
