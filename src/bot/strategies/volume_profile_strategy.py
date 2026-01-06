@@ -243,11 +243,18 @@ class VolumeProfileStrategy:
             f"[{symbol}] 📊 Analyzing {len(trend_df)} candles after accumulation (from candle {zone_end + 1})"
         )
 
-        # Find maximum distance from POC in the trend period
+        # Find maximum distance from POC and where trend actually ends
         max_distance_up = 0.0
         max_distance_down = 0.0
         max_up_index: Optional[int] = None
         max_down_index: Optional[int] = None
+
+        # Track where trend actually ends (stops making progress in trend direction)
+        trend_end_up: Optional[int] = None
+        trend_end_down: Optional[int] = None
+        # Track the best price reached so far in trend direction
+        best_high = poc
+        best_low = poc
 
         for idx in range(len(trend_df)):
             candle_idx = zone_end + 1 + idx
@@ -261,12 +268,32 @@ class VolumeProfileStrategy:
             if distance_up > max_distance_up:
                 max_distance_up = distance_up
                 max_up_index = candle_idx
+                best_high = high
+                # Reset trend end - we're still making progress
+                trend_end_up = None
+            elif max_distance_up >= self.trend_min_move_from_poc_percent:
+                # We've reached max distance, check if trend ended
+                # Trend ends when price stops making higher highs (consolidation/reversal)
+                if trend_end_up is None:
+                    # Check if this candle's high is significantly lower than best high (trend stopped)
+                    if high < best_high * 0.998:  # 0.2% below best high - trend ended
+                        trend_end_up = candle_idx - 1
 
             # Check downward movement
             distance_down = (poc - low) / poc
             if distance_down > max_distance_down:
                 max_distance_down = distance_down
                 max_down_index = candle_idx
+                best_low = low
+                # Reset trend end - we're still making progress
+                trend_end_down = None
+            elif max_distance_down >= self.trend_min_move_from_poc_percent:
+                # We've reached max distance, check if trend ended
+                # Trend ends when price stops making lower lows (consolidation/reversal)
+                if trend_end_down is None:
+                    # Check if this candle's low is significantly higher than best low (trend stopped)
+                    if low > best_low * 1.002:  # 0.2% above best low - trend ended
+                        trend_end_down = candle_idx - 1
 
         self.logger.debug(
             f"[{symbol}] 📈 Max distance from POC: UP={max_distance_up * 100:.2f}% (candle {max_up_index}), "
@@ -275,11 +302,12 @@ class VolumeProfileStrategy:
 
         # Determine trend direction based on which moved more
         if max_distance_up >= self.trend_min_move_from_poc_percent:
-            # Uptrend detected
+            # Uptrend detected - use trend end if found, otherwise use max distance
+            trend_end = trend_end_up if trend_end_up is not None else max_up_index
             trend_info = {
                 "direction": "up",
                 "start_index": zone_end + 1,
-                "end_index": max_up_index if max_up_index else len(df) - 1,
+                "end_index": trend_end if trend_end else len(df) - 1,
                 "max_distance_percent": max_distance_up,
                 "max_price": df.iloc[max_up_index]["high"] if max_up_index else poc,
             }
@@ -289,11 +317,12 @@ class VolumeProfileStrategy:
             )
             return trend_info
         elif max_distance_down >= self.trend_min_move_from_poc_percent:
-            # Downtrend detected
+            # Downtrend detected - use trend end if found, otherwise use max distance
+            trend_end = trend_end_down if trend_end_down is not None else max_down_index
             trend_info = {
                 "direction": "down",
                 "start_index": zone_end + 1,
-                "end_index": max_down_index if max_down_index else len(df) - 1,
+                "end_index": trend_end if trend_end else len(df) - 1,
                 "max_distance_percent": max_distance_down,
                 "min_price": df.iloc[max_down_index]["low"] if max_down_index else poc,
             }
@@ -481,6 +510,79 @@ class VolumeProfileStrategy:
 
         return result
 
+    def _has_price_already_touched_level(
+        self,
+        df: pd.DataFrame,
+        level: str,
+        level_price: float,
+        tolerance_percent: float,
+        symbol: str,
+    ) -> bool:
+        """
+        Check if price has already touched/returned to a VAL/VAH level before in historical data.
+
+        This prevents trading on levels that have already been tested, as support/resistance
+        is strongest on the first test and weakens with subsequent touches.
+
+        Args:
+            df: DataFrame with OHLC data (full historical data)
+            level: "VAL" or "VAH"
+            level_price: The VAL or VAH price to check
+            tolerance_percent: Tolerance percentage (e.g., 0.003 for 0.3%)
+            symbol: Trading symbol for logging
+
+        Returns:
+            True if price has already touched this level before, False if this is the first time
+        """
+        # Exclude the last candle (current price) - we only check historical touches
+        historical_df = df.iloc[:-1] if len(df) > 1 else df
+
+        if len(historical_df) == 0:
+            self.logger.debug(
+                f"[{symbol}] 🔍 No historical data to check for previous touches to {level}"
+            )
+            return False
+
+        tolerance = level_price * tolerance_percent
+
+        if level == "VAH":
+            # For VAH: check if price high was within tolerance above VAH
+            # Price touched VAH if: high >= VAH and high <= VAH + tolerance
+            touches = historical_df[
+                (historical_df["high"] >= level_price)
+                & (historical_df["high"] <= level_price + tolerance)
+            ]
+        else:  # VAL
+            # For VAL: check if price low was within tolerance below VAL
+            # Price touched VAL if: low <= VAL and low >= VAL - tolerance
+            touches = historical_df[
+                (historical_df["low"] <= level_price)
+                & (historical_df["low"] >= level_price - tolerance)
+            ]
+
+        if len(touches) > 0:
+            # Find the most recent touch
+            most_recent_touch_idx = touches.index[-1]
+            most_recent_touch_time = (
+                historical_df.loc[most_recent_touch_idx, "timestamp"]
+                if "timestamp" in historical_df.columns
+                else "N/A"
+            )
+
+            self.logger.info(
+                f"[{symbol}] ⚠️  Price has ALREADY touched {level} {level_price:.6f} before! "
+                f"Found {len(touches)} previous touch(es). "
+                f"Most recent touch at index {most_recent_touch_idx} (time: {most_recent_touch_time}). "
+                f"This level may no longer act as support/resistance. Skipping trade."
+            )
+            return True
+
+        self.logger.debug(
+            f"[{symbol}] ✅ This is the FIRST time price is returning to {level} {level_price:.6f} "
+            f"(checked {len(historical_df)} historical candles)"
+        )
+        return False
+
     def _check_price_return_to_level(
         self,
         df: pd.DataFrame,
@@ -553,6 +655,16 @@ class VolumeProfileStrategy:
             )
 
             if recent_high > vah * 1.01:  # Price was at least 1% above VAH recently
+                # Check if price has already touched this VAH level before
+                if self._has_price_already_touched_level(
+                    df, "VAH", vah, self.entry_tolerance_above_vah_percent, symbol
+                ):
+                    self.logger.info(
+                        f"[{symbol}] ❌ Skipping LONG signal: VAH {vah:.6f} was already tested before. "
+                        f"Support/resistance may be broken."
+                    )
+                    return None
+
                 signal = {
                     "signal": "long",
                     "level": "VAH",
@@ -563,7 +675,7 @@ class VolumeProfileStrategy:
                 self.logger.info(
                     f"[{symbol}] ✅ LONG signal: Price at {current_price:.6f} returned to VAH {vah:.6f} "
                     f"(distance: {distance_to_vah * 100:.3f}%), came from above (recent high: {recent_high:.6f}). "
-                    f"Limit order will be placed at VAH={vah:.6f}"
+                    f"Limit order will be placed at VAH={vah:.6f} (FIRST TIME - level not tested before)"
                 )
                 return signal
             else:
@@ -590,6 +702,16 @@ class VolumeProfileStrategy:
             )
 
             if recent_low < val * 0.99:  # Price was at least 1% below VAL recently
+                # Check if price has already touched this VAL level before
+                if self._has_price_already_touched_level(
+                    df, "VAL", val, self.entry_tolerance_below_val_percent, symbol
+                ):
+                    self.logger.info(
+                        f"[{symbol}] ❌ Skipping SHORT signal: VAL {val:.6f} was already tested before. "
+                        f"Support/resistance may be broken."
+                    )
+                    return None
+
                 signal = {
                     "signal": "short",
                     "level": "VAL",
@@ -600,7 +722,7 @@ class VolumeProfileStrategy:
                 self.logger.info(
                     f"[{symbol}] ✅ SHORT signal: Price at {current_price:.6f} returned to VAL {val:.6f} "
                     f"(distance: {distance_to_val * 100:.3f}%), came from below (recent low: {recent_low:.6f}). "
-                    f"Limit order will be placed at VAL={val:.6f}"
+                    f"Limit order will be placed at VAL={val:.6f} (FIRST TIME - level not tested before)"
                 )
                 return signal
             else:
