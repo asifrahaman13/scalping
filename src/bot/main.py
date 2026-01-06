@@ -24,7 +24,7 @@ from bot.core.risk_manager import RiskManager
 from bot.core.price_cache import get_price_cache
 from bot.exchange.coindcx_api import CoinDCXAPI
 from bot.exchange.order_manager import OrderManager
-from bot.strategies.aggressive_scalping import AggressiveScalpingStrategy
+from bot.strategies.volume_profile_strategy import VolumeProfileStrategy
 from bot.indicators.volume_profile import VolumeProfile
 from bot.indicators.atr import ATR
 
@@ -109,7 +109,7 @@ class TradingBot:
         )
 
         # Initialize strategy
-        self.strategy: AggressiveScalpingStrategy = AggressiveScalpingStrategy(
+        self.strategy: VolumeProfileStrategy = VolumeProfileStrategy(
             self.config, logger=self.logger, api=self.api
         )
 
@@ -132,7 +132,7 @@ class TradingBot:
 
         # Strategy configuration
         self.strategy_config = self.config.get("strategy", {}).get(
-            "aggressive_scalping", {}
+            "volume_profile_strategy", {}
         )
         # Candle depth per timeframe (configurable)
         self.analysis_candles = self.strategy_config.get("analysis_candles", 240)
@@ -188,7 +188,7 @@ class TradingBot:
         self.logger.info(f"   Mode: {self.trading_config.get('mode', 'paper')}")
         self.logger.info("   Trading Type: Futures (not spot)")
         self.logger.info(f"   Symbols: {len(self.symbols)}")
-        self.logger.info("   Strategy: Aggressive 5-Minute Scalping")
+        self.logger.info("   Strategy: Volume Profile Trading (240 candles, 15m)")
 
         if self.websocket_enabled:
             self.logger.info("   Price Data: Real-time websocket connections")
@@ -1438,7 +1438,6 @@ class TradingBot:
         """Execute a trading signal."""
         symbol = signal["symbol"]
         side = signal["side"]
-        signal_type = signal.get("signal_type", "fabian_limit")
 
         # Get risk management config for SL/TP percentages
         # risk_config = self.config.get("risk_management", {})
@@ -1566,11 +1565,41 @@ class TradingBot:
             )
 
             if result:
+                # Get strategy type from signal for detailed logging
+                signal_type = signal.get("signal_type", "unknown")
+                strategy_descriptions = {
+                    "volume_accumulation": "Volume Accumulation Setup",
+                    "trend_setup": "Trend Setup",
+                }
+                strategy_desc = strategy_descriptions.get(signal_type, signal_type)
+
+                self.logger.info("=" * 100)
+                self.logger.info("🚀🚀🚀 ORDER EXECUTED SUCCESSFULLY")
+                self.logger.info(f"   Symbol: {symbol}")
+                self.logger.info(f"   Strategy: {strategy_desc}")
+                self.logger.info(f"   Direction: {side.upper()}")
+                self.logger.info(f"   Entry Price: {entry_price:.6f}")
+                self.logger.info(f"   Stop Loss: {stop_loss:.6f}")
+                self.logger.info(f"   Take Profit: {take_profit:.6f}")
                 self.logger.info(
-                    f"🚀🚀🚀 ✅ Trade executed: {symbol} {side.upper()} @ {entry_price:.4f}"
+                    f"   Risk/Reward: {abs(take_profit - entry_price) / abs(stop_loss - entry_price):.2f}:1"
                 )
+                self.logger.info(f"   Signal Type: {signal_type}")
+                if "volume_profile" in signal:
+                    vp = signal["volume_profile"]
+                    self.logger.info(
+                        f"   Volume Profile: VAL={vp['val']:.6f}, VAH={vp['vah']:.6f}"
+                    )
+                    self.logger.info(
+                        f"   Touched Level: {vp['touch_level']} @ {vp['touch_price']:.6f}"
+                    )
+                self.logger.info(f"   Timestamp: {signal.get('timestamp', 'N/A')}")
+                self.logger.info("=" * 100)
             else:
-                self.logger.warning(f"❌ Trade execution failed for {symbol}")
+                signal_type = signal.get("signal_type", "unknown")
+                self.logger.warning(
+                    f"❌ Trade execution failed for {symbol} ({signal_type})"
+                )
 
     async def _check_positions(self) -> None:
         """Check and manage open positions."""

@@ -1,11 +1,7 @@
-"""Trading strategies for the bot."""
+"""
+Volume Profile Trading Strategies
+"""
 
-from .aggressive_scalping import AggressiveScalpingStrategy
-from .london_mean_reversion import FabianMeanReversionStrategy
-from .new_york_fabian import NewYorkFabianStrategy
+from .volume_profile_strategy import VolumeProfileStrategy
 
-__all__ = [
-    "AggressiveScalpingStrategy",
-    "FabianMeanReversionStrategy",
-    "NewYorkFabianStrategy",
-]
+__all__ = ["VolumeProfileStrategy"]
