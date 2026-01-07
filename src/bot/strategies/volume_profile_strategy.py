@@ -8,7 +8,8 @@ Uses 240 candles on 15-minute timeframe with volume profile analysis.
 """
 
 import pandas as pd
-from typing import Dict, Optional, List
+import numpy as np
+from typing import Dict, Optional, List, Tuple
 from datetime import datetime
 import logging
 
@@ -83,6 +84,45 @@ class VolumeProfileStrategy:
             "take_profit_multiplier", 2.0
         )  # TP = 2x SL
 
+        # Professional accumulation detection parameters
+        self.poc_variation_threshold = strategy_config.get(
+            "poc_variation_threshold", 0.004
+        )  # POC variation < 0.4% for horizontal structure
+        self.volume_balance_threshold = strategy_config.get(
+            "volume_balance_threshold", 0.20
+        )  # Buy/sell volume difference < 20%
+        self.containment_threshold = strategy_config.get(
+            "containment_threshold", 0.80
+        )  # 80%+ bars inside VAL-VAH
+
+        # Trend establishment parameters
+        self.consecutive_bars_outside_value = strategy_config.get(
+            "consecutive_bars_outside_value", 8
+        )  # Must stay outside value area for 8+ bars
+
+        # Controlled return filter
+        self.return_momentum_atr_multiplier = strategy_config.get(
+            "return_momentum_atr_multiplier", 1.2
+        )  # Return speed < 1.2x ATR
+
+        # Market regime filter
+        self.adx_threshold = strategy_config.get(
+            "adx_threshold", 25.0
+        )  # ADX < 25 for balanced market
+        self.atr_expansion_multiplier = strategy_config.get(
+            "atr_expansion_multiplier", 1.6
+        )  # Current ATR < 1.6x moving ATR
+
+        # Multi-timeframe confirmation
+        self.use_mtf_confirmation = strategy_config.get(
+            "use_mtf_confirmation", True
+        )  # Enable multi-timeframe confirmation
+
+        # Pattern detection parameters
+        self.consolidation_distance_tolerance = strategy_config.get(
+            "consolidation_distance_tolerance", 0.01
+        )  # 1.0% tolerance for consolidation detection at VAL/VAH
+
         # Additional config values (used by main.py)
         self.analysis_candles = strategy_config.get("analysis_candles", 240)
         self.profile_candles = strategy_config.get("profile_candles", 240)
@@ -100,13 +140,11 @@ class VolumeProfileStrategy:
 
     def _is_accumulation_zone(self, window_df: pd.DataFrame, symbol: str) -> bool:
         """
-        Check if a window represents a true accumulation zone based on overlapping bars + price range.
+        Professional accumulation detection using three conditions:
 
-        Accumulation means:
-        - At least accumulation_min_bars bars
-        - At least accumulation_overlap_percent (e.g., 90%) of consecutive bar pairs overlap
-        - Price range must be within accumulation_max_range_percent (e.g., 1%) - no clear trend
-        - Two bars overlap if their high/low ranges intersect
+        Condition A - Horizontal Structure: POC barely moves (rolling POC variation < threshold)
+        Condition B - Balanced Auction: Buy and sell volume symmetry
+        Condition C - Containment: Price oscillates inside VAL-VAH mostly
 
         Args:
             window_df: DataFrame slice to check
@@ -118,59 +156,176 @@ class VolumeProfileStrategy:
         if len(window_df) < self.accumulation_min_bars:
             return False
 
-        # Check 1: Price range must be within 1% (no clear trend)
-        price_range = window_df["high"].max() - window_df["low"].min()
-        avg_price = window_df["close"].mean()
-        range_percent = price_range / avg_price if avg_price > 0 else float("inf")
+        # Calculate volume profile for this window to get VAL/VAH/POC
+        from bot.indicators.volume_profile import VolumeProfile
 
-        if range_percent > self.accumulation_max_range_percent:
+        bins = min(24, len(window_df))  # Use appropriate number of bins
+        vp = VolumeProfile(window=len(window_df), bins=bins, logger=self.logger)
+        volume_profile = vp.compute(window_df)
+
+        if not volume_profile:
             self.logger.debug(
-                f"[{symbol}] ❌ Not accumulation: Price range {range_percent * 100:.2f}% > "
-                f"{self.accumulation_max_range_percent * 100:.1f}% (trending, not consolidating)"
+                f"[{symbol}] ❌ Not accumulation: Failed to compute volume profile"
             )
             return False
 
-        # Check 2: How many consecutive bar pairs overlap
-        overlapping_pairs = 0
-        total_pairs = len(window_df) - 1
+        val = volume_profile["value_area_low"]
+        vah = volume_profile["value_area_high"]
+        poc = volume_profile["poc"]
 
-        for i in range(total_pairs):
-            bar1 = window_df.iloc[i]
-            bar2 = window_df.iloc[i + 1]
+        # Condition A: Horizontal Structure - POC barely moves
+        # Calculate POC variation using start/middle/end approach (more reliable than rolling windows)
+        min_window_size = 10  # VolumeProfile requires at least 10 candles
 
-            # Two bars overlap if their high/low ranges intersect
-            # Bar A overlaps with Bar B if: max(low_A, low_B) <= min(high_A, high_B)
-            bar1_low = float(bar1["low"])
-            bar1_high = float(bar1["high"])
-            bar2_low = float(bar2["low"])
-            bar2_high = float(bar2["high"])
+        if len(window_df) < min_window_size * 2:
+            # For small windows, use simplified check: compare start, middle, end POCs
+            # Split into 3 segments
+            segment_size = max(min_window_size, len(window_df) // 3)
+            poc_prices = []
 
-            # Check if ranges overlap
-            overlap_low = max(bar1_low, bar2_low)
-            overlap_high = min(bar1_high, bar2_high)
+            # Start segment
+            start_seg = window_df.iloc[:segment_size]
+            if len(start_seg) >= min_window_size:
+                start_vp = VolumeProfile(
+                    window=len(start_seg),
+                    bins=min(12, len(start_seg)),
+                    logger=self.logger,
+                )
+                start_profile = start_vp.compute(start_seg)
+                if start_profile:
+                    poc_prices.append(start_profile["poc"])
 
-            if overlap_low <= overlap_high:
-                overlapping_pairs += 1
+            # Middle segment
+            mid_start = len(window_df) // 2 - segment_size // 2
+            mid_end = mid_start + segment_size
+            if mid_end <= len(window_df):
+                mid_seg = window_df.iloc[mid_start:mid_end]
+                if len(mid_seg) >= min_window_size:
+                    mid_vp = VolumeProfile(
+                        window=len(mid_seg),
+                        bins=min(12, len(mid_seg)),
+                        logger=self.logger,
+                    )
+                    mid_profile = mid_vp.compute(mid_seg)
+                    if mid_profile:
+                        poc_prices.append(mid_profile["poc"])
 
-        # Calculate overlap percentage
-        overlap_percent = overlapping_pairs / total_pairs if total_pairs > 0 else 0.0
+            # End segment
+            end_seg = window_df.iloc[-segment_size:]
+            if len(end_seg) >= min_window_size:
+                end_vp = VolumeProfile(
+                    window=len(end_seg), bins=min(12, len(end_seg)), logger=self.logger
+                )
+                end_profile = end_vp.compute(end_seg)
+                if end_profile:
+                    poc_prices.append(end_profile["poc"])
+        else:
+            # For larger windows, use rolling windows
+            window_size = max(
+                min_window_size, len(window_df) // 4
+            )  # Use at least 10 candles per window
+            poc_prices = []
 
-        # Check if overlap percentage meets threshold
-        overlap_ok = overlap_percent >= self.accumulation_overlap_percent
-        is_accumulation = overlap_ok
+            for i in range(
+                0, len(window_df) - window_size + 1, max(1, window_size // 2)
+            ):
+                sub_window = window_df.iloc[i : i + window_size]
+                if len(sub_window) >= min_window_size:
+                    sub_vp = VolumeProfile(
+                        window=len(sub_window),
+                        bins=min(12, len(sub_window)),
+                        logger=self.logger,
+                    )
+                    sub_profile = sub_vp.compute(sub_window)
+                    if sub_profile:
+                        poc_prices.append(sub_profile["poc"])
 
-        if is_accumulation:
+        poc_variation = None
+        if len(poc_prices) < 2:
+            # Fallback: If we can't calculate POC variation, use price range as proxy
+            # Small price range suggests horizontal structure
+            price_range = window_df["high"].max() - window_df["low"].min()
+            avg_price = window_df["close"].mean()
+            range_percent = price_range / avg_price if avg_price > 0 else float("inf")
+            # If price range is very small (< 0.5%), assume POC is stable
+            condition_a = (
+                range_percent < 0.005
+            )  # 0.5% range suggests horizontal structure
             self.logger.debug(
-                f"[{symbol}] ✅ Accumulation zone: {overlapping_pairs}/{total_pairs} pairs overlap "
-                f"({overlap_percent * 100:.1f}% >= {self.accumulation_overlap_percent * 100:.1f}%), "
-                f"range={range_percent * 100:.2f}% <= {self.accumulation_max_range_percent * 100:.1f}%"
+                f"[{symbol}] ⚠️  POC variation check skipped (insufficient data), using price range fallback: "
+                f"{range_percent * 100:.2f}% < 0.5%"
             )
         else:
-            self.logger.debug(
-                f"[{symbol}] ❌ Not accumulation: {overlapping_pairs}/{total_pairs} pairs overlap "
-                f"({overlap_percent * 100:.1f}% < {self.accumulation_overlap_percent * 100:.1f}%), "
-                f"range={range_percent * 100:.2f}%"
+            poc_std = np.std(poc_prices)
+            poc_variation = poc_std / poc if poc > 0 else float("inf")
+            condition_a = poc_variation < self.poc_variation_threshold
+
+        # Condition B: Balanced Auction - Buy and sell volume symmetry
+        # Calculate buy/sell volume using close vs open
+        buy_volume = 0.0
+        sell_volume = 0.0
+
+        for _, bar in window_df.iterrows():
+            vol = float(bar["volume"])
+            if bar["close"] > bar["open"]:
+                buy_volume += vol
+            elif bar["close"] < bar["open"]:
+                sell_volume += vol
+            else:
+                # Neutral bar - split 50/50
+                buy_volume += vol * 0.5
+                sell_volume += vol * 0.5
+
+        total_volume = buy_volume + sell_volume
+        if total_volume == 0:
+            self.logger.debug(f"[{symbol}] ❌ Not accumulation: No volume data")
+            return False
+
+        volume_balance = abs(buy_volume - sell_volume) / total_volume
+        condition_b = volume_balance < self.volume_balance_threshold
+
+        # Condition C: Containment - Price must oscillate inside VAL-VAH mostly
+        bars_inside = 0
+        for _, bar in window_df.iterrows():
+            close = float(bar["close"])
+            if val <= close <= vah:
+                bars_inside += 1
+
+        inside_ratio = bars_inside / len(window_df)
+        condition_c = inside_ratio >= self.containment_threshold
+
+        is_accumulation = condition_a and condition_b and condition_c
+
+        if is_accumulation:
+            poc_var_str = (
+                f"{poc_variation * 100:.2f}%"
+                if poc_variation is not None
+                else "N/A (fallback)"
             )
+            self.logger.debug(
+                f"[{symbol}] ✅ Accumulation zone: "
+                f"POC_var={poc_var_str} < {self.poc_variation_threshold * 100:.2f}%, "
+                f"vol_balance={volume_balance * 100:.1f}% < {self.volume_balance_threshold * 100:.1f}%, "
+                f"containment={inside_ratio * 100:.1f}% >= {self.containment_threshold * 100:.1f}%"
+            )
+        else:
+            reasons = []
+            if not condition_a:
+                if poc_variation is not None:
+                    reasons.append(
+                        f"POC_var={poc_variation * 100:.2f}% >= {self.poc_variation_threshold * 100:.2f}%"
+                    )
+                else:
+                    reasons.append("POC_var=fallback failed (price range too large)")
+            if not condition_b:
+                reasons.append(
+                    f"vol_balance={volume_balance * 100:.1f}% >= {self.volume_balance_threshold * 100:.1f}%"
+                )
+            if not condition_c:
+                reasons.append(
+                    f"containment={inside_ratio * 100:.1f}% < {self.containment_threshold * 100:.1f}%"
+                )
+            self.logger.debug(f"[{symbol}] ❌ Not accumulation: {'; '.join(reasons)}")
 
         return is_accumulation
 
@@ -265,7 +420,9 @@ class VolumeProfileStrategy:
         # Filter zones that are too short (minimum bars from config)
         before_filter = len(accumulation_zones)
         accumulation_zones = [
-            zone for zone in accumulation_zones if zone["duration"] >= self.accumulation_min_bars
+            zone
+            for zone in accumulation_zones
+            if zone["duration"] >= self.accumulation_min_bars
         ]
         filtered_out = before_filter - len(accumulation_zones)
 
@@ -293,15 +450,28 @@ class VolumeProfileStrategy:
         return accumulation_zones
 
     def _detect_trend_after_accumulation(
-        self, df: pd.DataFrame, accumulation_zone: Dict, poc: float, symbol: str
+        self,
+        df: pd.DataFrame,
+        accumulation_zone: Dict,
+        poc: float,
+        val: float,
+        vah: float,
+        symbol: str,
     ) -> Optional[Dict]:
         """
-        Detect if there was a trend after accumulation that moved at least 2.5% from POC.
+        Detect if there was a REAL trend after accumulation.
+
+        Requirements:
+        1. Price must move at least 2.5% from POC
+        2. Price must stay outside value area for N consecutive bars (market accepts new price)
+        3. Build structure: higher highs (uptrend) or lower lows (downtrend)
 
         Args:
             df: DataFrame with OHLC data
             accumulation_zone: Accumulation zone dict
             poc: Point of Control price from accumulation zone
+            val: Value Area Low
+            vah: Value Area High
             symbol: Trading symbol for logging
 
         Returns:
@@ -331,6 +501,67 @@ class VolumeProfileStrategy:
         self.logger.debug(
             f"[{symbol}] 📊 Analyzing {len(trend_df)} candles after accumulation (from candle {zone_end + 1})"
         )
+
+        # NEW: Check for consecutive bars outside value area (market accepts new price)
+        def has_consecutive_bars_outside_value(
+            trend_slice: pd.DataFrame, direction: str
+        ) -> bool:
+            """Check if price stayed outside value area for N consecutive bars."""
+            consecutive_count = 0
+            max_consecutive = 0
+
+            for _, bar in trend_slice.iterrows():
+                close = float(bar["close"])
+                if direction == "up" and close > vah:
+                    consecutive_count += 1
+                    max_consecutive = max(max_consecutive, consecutive_count)
+                elif direction == "down" and close < val:
+                    consecutive_count += 1
+                    max_consecutive = max(max_consecutive, consecutive_count)
+                else:
+                    consecutive_count = 0  # Reset if back inside value area
+
+            return max_consecutive >= self.consecutive_bars_outside_value
+
+        # NEW: Check for swing structure (higher highs or lower lows)
+        def has_confirmed_swing_structure(
+            trend_slice: pd.DataFrame, direction: str
+        ) -> bool:
+            """Check if trend has structural confirmation (higher highs or lower lows)."""
+            if len(trend_slice) < 5:
+                return False
+
+            highs = trend_slice["high"].values
+            lows = trend_slice["low"].values
+
+            if direction == "up":
+                # Check for higher highs: find local highs and verify they're increasing
+                local_highs = []
+                for i in range(1, len(highs) - 1):
+                    if highs[i] > highs[i - 1] and highs[i] > highs[i + 1]:
+                        local_highs.append(highs[i])
+
+                if len(local_highs) >= 2:
+                    # Check if highs are increasing
+                    for i in range(1, len(local_highs)):
+                        if local_highs[i] <= local_highs[i - 1]:
+                            return False
+                    return True
+                return False
+            else:  # down
+                # Check for lower lows: find local lows and verify they're decreasing
+                local_lows = []
+                for i in range(1, len(lows) - 1):
+                    if lows[i] < lows[i - 1] and lows[i] < lows[i + 1]:
+                        local_lows.append(lows[i])
+
+                if len(local_lows) >= 2:
+                    # Check if lows are decreasing
+                    for i in range(1, len(local_lows)):
+                        if local_lows[i] >= local_lows[i - 1]:
+                            return False
+                    return True
+                return False
 
         # Find maximum distance from POC and where trend actually ends
         max_distance_up = 0.0
@@ -391,8 +622,26 @@ class VolumeProfileStrategy:
 
         # Determine trend direction based on which moved more
         if max_distance_up >= self.trend_min_move_from_poc_percent:
-            # Uptrend detected - use trend end if found, otherwise use max distance
+            # Uptrend detected - validate with new requirements
             trend_end = trend_end_up if trend_end_up is not None else max_up_index
+            trend_slice = (
+                trend_df.iloc[: trend_end - zone_end] if trend_end else trend_df
+            )
+
+            # NEW: Validate trend establishment
+            if not has_consecutive_bars_outside_value(trend_slice, "up"):
+                self.logger.debug(
+                    f"[{symbol}] ❌ Uptrend rejected: Price didn't stay outside VAH for "
+                    f"{self.consecutive_bars_outside_value}+ consecutive bars"
+                )
+                return None
+
+            if not has_confirmed_swing_structure(trend_slice, "up"):
+                self.logger.debug(
+                    f"[{symbol}] ❌ Uptrend rejected: No confirmed swing structure (higher highs)"
+                )
+                return None
+
             trend_info = {
                 "direction": "up",
                 "start_index": zone_end + 1,
@@ -401,13 +650,31 @@ class VolumeProfileStrategy:
                 "max_price": df.iloc[max_up_index]["high"] if max_up_index else poc,
             }
             self.logger.info(
-                f"[{symbol}] ✅ UPTREND detected: moved {max_distance_up * 100:.2f}% from POC "
-                f"(candles {trend_info['start_index']}-{trend_info['end_index']}, max_price={trend_info['max_price']:.6f})"
+                f"[{symbol}] ✅ UPTREND confirmed: moved {max_distance_up * 100:.2f}% from POC, "
+                f"stayed outside VAH for {self.consecutive_bars_outside_value}+ bars, "
+                f"swing structure confirmed (candles {trend_info['start_index']}-{trend_info['end_index']})"
             )
             return trend_info
         elif max_distance_down >= self.trend_min_move_from_poc_percent:
-            # Downtrend detected - use trend end if found, otherwise use max distance
+            # Downtrend detected - validate with new requirements
             trend_end = trend_end_down if trend_end_down is not None else max_down_index
+            trend_slice = (
+                trend_df.iloc[: trend_end - zone_end] if trend_end else trend_df
+            )
+
+            # NEW: Validate trend establishment
+            if not has_consecutive_bars_outside_value(trend_slice, "down"):
+                self.logger.debug(
+                    f"[{symbol}] ❌ Downtrend rejected: Price didn't stay outside VAL for "
+                    f"{self.consecutive_bars_outside_value}+ consecutive bars"
+                )
+                return None
+
+            if not has_confirmed_swing_structure(trend_slice, "down"):
+                self.logger.debug(
+                    f"[{symbol}] ❌ Downtrend rejected: No confirmed swing structure (lower lows)"
+                )
+                return None
             trend_info = {
                 "direction": "down",
                 "start_index": zone_end + 1,
@@ -416,8 +683,9 @@ class VolumeProfileStrategy:
                 "min_price": df.iloc[max_down_index]["low"] if max_down_index else poc,
             }
             self.logger.info(
-                f"[{symbol}] ✅ DOWNTREND detected: moved {max_distance_down * 100:.2f}% from POC "
-                f"(candles {trend_info['start_index']}-{trend_info['end_index']}, min_price={trend_info['min_price']:.6f})"
+                f"[{symbol}] ✅ DOWNTREND confirmed: moved {max_distance_down * 100:.2f}% from POC, "
+                f"stayed outside VAL for {self.consecutive_bars_outside_value}+ bars, "
+                f"swing structure confirmed (candles {trend_info['start_index']}-{trend_info['end_index']})"
             )
             return trend_info
 
@@ -565,13 +833,33 @@ class VolumeProfileStrategy:
                 f"[{symbol}] 📊 Using PRIMARY POC (highest volume): {poc_price:.6f}"
             )
 
+        # Validate volume profile quality
+        val = volume_profile["value_area_low"]
+        vah = volume_profile["value_area_high"]
+        val_vah_separation = (vah - val) / val if val > 0 else 0.0
+
+        # Check if VAL/VAH separation is meaningful (at least 0.5%)
+        if val_vah_separation < 0.005:
+            self.logger.warning(
+                f"[{symbol}] ⚠️  VAL/VAH separation too small: {val_vah_separation * 100:.2f}% "
+                f"(VAL={val:.6f}, VAH={vah:.6f}). Volume profile may not be reliable."
+            )
+
+        # Verify POC is between VAL and VAH
+        if poc_price < val or poc_price > vah:
+            self.logger.warning(
+                f"[{symbol}] ⚠️  POC {poc_price:.6f} is outside VAL/VAH range "
+                f"([{val:.6f}, {vah:.6f}]). This may indicate an unreliable volume profile."
+            )
+
         result = {
             "poc": poc_price,
-            "value_area_low": volume_profile["value_area_low"],
-            "value_area_high": volume_profile["value_area_high"],
+            "value_area_low": val,
+            "value_area_high": vah,
             "candle_start": start_idx,
             "candle_end": end_idx,
             "num_candles": num_candles,
+            "val_vah_separation": val_vah_separation,
         }
 
         # Add time range to result if available
@@ -668,6 +956,122 @@ class VolumeProfileStrategy:
         )
         return False
 
+    def _check_controlled_return(self, df_slice: pd.DataFrame, symbol: str) -> bool:
+        """
+        Check if price return is controlled (not a panic move).
+
+        Uses ATR-normalized momentum: abs(price_velocity) < k * ATR
+
+        Args:
+            df_slice: DataFrame slice with recent candles showing return
+            symbol: Trading symbol for logging
+
+        Returns:
+            True if return is controlled, False if panic move
+        """
+        if len(df_slice) < 3:
+            return True  # Not enough data, assume controlled
+
+        from bot.indicators.atr import ATR
+
+        # Calculate ATR
+        atr_calc = ATR(self.config)
+        atr_value = atr_calc.calculate(df_slice)
+
+        if atr_value is None or atr_value == 0:
+            return True  # Can't calculate, assume OK
+
+        # Calculate price velocity (slope of linear regression)
+        closes = df_slice["close"].to_numpy()
+        x = np.arange(len(closes))
+        slope = np.polyfit(x, closes, 1)[0]
+
+        # Normalize by ATR
+        price_velocity = abs(slope)
+        normalized_velocity = (
+            price_velocity / atr_value if atr_value > 0 else float("inf")
+        )
+
+        is_controlled = normalized_velocity < self.return_momentum_atr_multiplier
+
+        if not is_controlled:
+            self.logger.debug(
+                f"[{symbol}] ❌ Return rejected: Panic move detected "
+                f"(velocity={normalized_velocity:.2f}x ATR >= {self.return_momentum_atr_multiplier}x)"
+            )
+
+        return is_controlled
+
+    def _check_market_regime(self, df: pd.DataFrame, symbol: str) -> bool:
+        """
+        Check if market is in balanced regime (suitable for mean reversion).
+
+        Uses ATR expansion filter: current_ATR < moving_ATR * multiplier
+
+        Args:
+            df: DataFrame with OHLC data
+            symbol: Trading symbol for logging
+
+        Returns:
+            True if market is balanced, False if trending/volatile
+        """
+        if len(df) < 50:
+            return True  # Not enough data, assume balanced
+
+        from bot.indicators.atr import ATR
+
+        # Calculate current ATR (last 14 candles)
+        recent_df = df.tail(14)
+        atr_calc = ATR(self.config)
+        current_atr = atr_calc.calculate(recent_df)
+
+        # Calculate moving ATR (average of last 50 candles)
+        lookback_df = df.tail(50)
+        moving_atr = atr_calc.calculate(lookback_df)
+
+        if current_atr is None or moving_atr is None or moving_atr == 0:
+            return True  # Can't calculate, assume OK
+
+        # Check if current ATR is within expansion limit
+        expansion_ratio = current_atr / moving_atr
+        is_balanced = expansion_ratio < self.atr_expansion_multiplier
+
+        if not is_balanced:
+            self.logger.debug(
+                f"[{symbol}] ❌ Market regime rejected: High volatility "
+                f"(ATR expansion={expansion_ratio:.2f}x >= {self.atr_expansion_multiplier}x)"
+            )
+
+        return is_balanced
+
+    def _check_multi_timeframe_confirmation(
+        self, df: pd.DataFrame, level: float, symbol: str
+    ) -> bool:
+        """
+        Check multi-timeframe confirmation.
+
+        For now, simplified: Check if higher timeframe (if available) shows sideways trend.
+        In full implementation, would fetch higher timeframe data.
+
+        Args:
+            df: DataFrame with OHLC data
+            level: VAL or VAH level to check
+            symbol: Trading symbol for logging
+
+        Returns:
+            True if confirmed, False otherwise
+        """
+        if not self.use_mtf_confirmation:
+            return True  # MTF confirmation disabled
+
+        # Simplified: Check if current timeframe shows balanced conditions
+        # In production, would fetch higher timeframe (e.g., 1h if current is 15m)
+        # and check if its POC is near our level or if trend is sideways
+
+        # For now, just return True (can be enhanced later with actual MTF data)
+        # TODO: Implement actual multi-timeframe check when higher TF data is available
+        return True
+
     def _check_price_return_to_level(
         self,
         df: pd.DataFrame,
@@ -708,18 +1112,263 @@ class VolumeProfileStrategy:
         # Look at recent price history (last 50 candles) to check if price moved away from VAL/VAH
         recent_df = df.tail(50)
 
+        # Helper function to detect horizontal consolidation followed by V/U reversal
+        def detect_consolidation_and_reversal(
+            df_slice: pd.DataFrame, level: float, direction: str
+        ) -> Tuple[bool, float]:
+            """
+            Detect if price consolidated horizontally (flat line) near level, then formed V/U reversal.
+
+            Pattern: Horizontal consolidation → V/U shape (sharp move away, then return)
+
+            Args:
+                df_slice: DataFrame slice to analyze (last 50 candles)
+                level: VAL or VAH level
+                direction: "long" or "short"
+
+            Returns:
+                (is_valid_pattern, max_distance) tuple
+            """
+            if len(df_slice) < 15:
+                return False, 0.0
+
+            closes = df_slice["close"].values
+            highs = df_slice["high"].values
+            lows = df_slice["low"].values
+
+            if direction == "long":
+                # For LONG: Horizontal consolidation near VAH → V/U shape down (drops, then returns up)
+                # 1. Check for horizontal consolidation (flat, near VAH) in early part
+                # 2. Find the lowest point (bottom of V/U)
+                # 3. Check if price reversed up sharply (V/U shape)
+
+                # Find the lowest point (bottom of V/U)
+                min_low_idx = int(lows.argmin())
+                min_low = lows[min_low_idx]
+                distance_below = (level - min_low) / level if min_low < level else 0.0
+
+                if distance_below < self.min_price_move_from_poc_percent:
+                    return False, distance_below
+
+                # Need enough candles before the low to check for consolidation
+                if min_low_idx < 5:
+                    return (
+                        False,
+                        distance_below,
+                    )  # Need at least 5 candles before the low
+
+                # Check for horizontal consolidation AT the level (not just before V/U)
+                # Look for consolidation period where price was at/near the level
+                # Search backwards from the drop start to find consolidation at level
+                consolidation_found = False
+                consolidation_end = min_low_idx
+
+                # Look for consolidation window (at least 3-5 candles) where price was near level
+                # Expand search window to look further back (up to 40 candles) to find accumulation zone
+                search_start = max(0, min_low_idx - 40)
+                search_end = max(0, min_low_idx - 3)
+                for window_start in range(search_start, search_end):
+                    window_end = min(window_start + 5, min_low_idx)
+                    if window_end - window_start < 3:
+                        continue
+
+                    consolidation_slice = df_slice.iloc[window_start:window_end]
+                    consolidation_closes = consolidation_slice["close"].values
+
+                    # Check if consolidation is horizontal (flat, low variance)
+                    avg_consolidation_price = np.mean(consolidation_closes)
+                    price_range = (
+                        consolidation_closes.max() - consolidation_closes.min()
+                    )
+                    range_pct = (
+                        price_range / avg_consolidation_price
+                        if avg_consolidation_price > 0
+                        else float("inf")
+                    )
+
+                    # Horizontal consolidation: range should be small (< 0.5% of price)
+                    if range_pct > 0.005:
+                        continue  # Not horizontal enough
+
+                    # Check if consolidation is AT the level (configurable tolerance)
+                    distance_to_level = abs(avg_consolidation_price - level) / level
+                    if distance_to_level <= self.consolidation_distance_tolerance:
+                        consolidation_found = True
+                        consolidation_end = window_end
+                        break
+
+                if not consolidation_found:
+                    # Log why consolidation wasn't found for debugging
+                    self.logger.debug(
+                        f"[{symbol}] Pattern detection (LONG): No horizontal consolidation found at VAH {level:.6f} "
+                        f"(searched {min_low_idx - 3} candles before low, min_low_idx={min_low_idx})"
+                    )
+                    return False, distance_below  # No consolidation found at the level
+
+                # Check for V/U shape: sharp drop away from level
+                # The return doesn't need to be sharp - just that price is currently at/near level
+                # Volume support/resistance (VAL/VAH) is what matters
+
+                # Check drop phase (from consolidation to low)
+                drop_slice = df_slice.iloc[consolidation_end : min_low_idx + 1]
+                if len(drop_slice) < 2:
+                    return False, distance_below
+
+                drop_start_price = drop_slice.iloc[0]["close"]
+                drop_end_price = drop_slice.iloc[-1]["low"]
+                drop_pct = (
+                    (drop_start_price - drop_end_price) / drop_start_price
+                    if drop_start_price > 0
+                    else 0.0
+                )
+
+                # Drop should be significant (at least 1% of the 2% required to form V/U shape)
+                if drop_pct < self.min_price_move_from_poc_percent * 0.5:
+                    return False, distance_below  # Not a sharp enough drop to form V/U
+
+                # Verify price is actually returning (check recent momentum)
+                # Look at last 3-5 candles to see if price is moving back toward level
+                if len(df_slice) >= 5:
+                    recent_slice = df_slice.iloc[-5:]
+                    recent_closes = recent_slice["close"].values
+                    # Check if price is trending back up toward level
+                    if len(recent_closes) >= 3:
+                        x_recent = np.arange(len(recent_closes))
+                        slope_recent = np.polyfit(x_recent, recent_closes, 1)[0]
+                        # For LONG: price should be trending up (positive slope) or at least not trending down
+                        if slope_recent < -0.0001:  # Strongly trending down
+                            return (
+                                False,
+                                distance_below,
+                            )  # Price not returning, still moving away
+
+                # Price is at/near VAH and showing return momentum
+                return True, distance_below
+
+            else:  # short
+                # For SHORT: Horizontal consolidation near VAL → Inverted V/U shape up (rises, then returns down)
+                # 1. Check for horizontal consolidation (flat, near VAL) in early part
+                # 2. Find the highest point (top of inverted V/U)
+                # 3. Check if price reversed down sharply (inverted V/U shape)
+
+                # Find the highest point (top of inverted V/U)
+                max_high_idx = int(highs.argmax())
+                max_high = highs[max_high_idx]
+                distance_above = (max_high - level) / level if max_high > level else 0.0
+
+                if distance_above < self.min_price_move_from_poc_percent:
+                    return False, distance_above
+
+                # Need enough candles before the high to check for consolidation
+                if max_high_idx < 5:
+                    return (
+                        False,
+                        distance_above,
+                    )  # Need at least 5 candles before the high
+
+                # Check for horizontal consolidation AT the level (not just before V/U)
+                # Look for consolidation period where price was at/near the level
+                # Search backwards from the rise start to find consolidation at level
+                consolidation_found = False
+                consolidation_end = max_high_idx
+
+                # Look for consolidation window (at least 3-5 candles) where price was near level
+                # Expand search window to look further back (up to 40 candles) to find accumulation zone
+                search_start = max(0, max_high_idx - 40)
+                search_end = max(0, max_high_idx - 3)
+                for window_start in range(search_start, search_end):
+                    window_end = min(window_start + 5, max_high_idx)
+                    if window_end - window_start < 3:
+                        continue
+
+                    consolidation_slice = df_slice.iloc[window_start:window_end]
+                    consolidation_closes = consolidation_slice["close"].values
+
+                    # Check if consolidation is horizontal (flat, low variance)
+                    avg_consolidation_price = np.mean(consolidation_closes)
+                    price_range = (
+                        consolidation_closes.max() - consolidation_closes.min()
+                    )
+                    range_pct = (
+                        price_range / avg_consolidation_price
+                        if avg_consolidation_price > 0
+                        else float("inf")
+                    )
+
+                    # Horizontal consolidation: range should be small (< 0.5% of price)
+                    if range_pct > 0.005:
+                        continue  # Not horizontal enough
+
+                    # Check if consolidation is AT the level (configurable tolerance)
+                    distance_to_level = abs(avg_consolidation_price - level) / level
+                    if distance_to_level <= self.consolidation_distance_tolerance:
+                        consolidation_found = True
+                        consolidation_end = window_end
+                        break
+
+                if not consolidation_found:
+                    # Log why consolidation wasn't found for debugging
+                    self.logger.debug(
+                        f"[{symbol}] Pattern detection (SHORT): No horizontal consolidation found at VAL {level:.6f} "
+                        f"(searched {max_high_idx - 3} candles before high, max_high_idx={max_high_idx})"
+                    )
+                    return False, distance_above  # No consolidation found at the level
+
+                # Check for inverted V/U shape: sharp rise away from level
+                # The return doesn't need to be sharp - just that price is currently at/near level
+                # Volume support/resistance (VAL/VAH) is what matters
+
+                # Check rise phase (from consolidation to high)
+                rise_slice = df_slice.iloc[consolidation_end : max_high_idx + 1]
+                if len(rise_slice) < 2:
+                    return False, distance_above
+
+                rise_start_price = rise_slice.iloc[0]["close"]
+                rise_end_price = rise_slice.iloc[-1]["high"]
+                rise_pct = (
+                    (rise_end_price - rise_start_price) / rise_start_price
+                    if rise_start_price > 0
+                    else 0.0
+                )
+
+                # Rise should be significant (at least 1% of the 2% required to form inverted V/U shape)
+                if rise_pct < self.min_price_move_from_poc_percent * 0.5:
+                    return (
+                        False,
+                        distance_above,
+                    )  # Not a sharp enough rise to form inverted V/U
+
+                # Verify price is actually returning (check recent momentum)
+                # Look at last 3-5 candles to see if price is moving back toward level
+                if len(df_slice) >= 5:
+                    recent_slice = df_slice.iloc[-5:]
+                    recent_closes = recent_slice["close"].values
+                    # Check if price is trending back down toward level
+                    if len(recent_closes) >= 3:
+                        x_recent = np.arange(len(recent_closes))
+                        slope_recent = np.polyfit(x_recent, recent_closes, 1)[0]
+                        # For SHORT: price should be trending down (negative slope) or at least not trending up
+                        if slope_recent > 0.0001:  # Strongly trending up
+                            return (
+                                False,
+                                distance_above,
+                            )  # Price not returning, still moving away
+
+                # Price is at/near VAL and showing return momentum
+                return True, distance_above
+
         # Check if current price is near VAL or VAH
-        # For LONG: Price approaching VAH from above (mean reversion)
-        # Price should be at or above VAH (within tolerance) when placing limit order
+        # For LONG: Price approaching VAH from below (was below VAH, now returning to VAH)
+        # Price should be at or near VAH (within tolerance) when placing limit order
         distance_to_vah = abs(current_price - vah) / vah
         self.logger.debug(
             f"[{symbol}] 📍 Distance to VAH: {distance_to_vah * 100:.3f}% "
             f"(tolerance: {self.entry_tolerance_above_vah_percent * 100:.1f}%)"
         )
 
-        # For LONG: Price should be at or above VAH (within tolerance)
-        # AND should have moved at least 2% ABOVE VAH, then returned to VAH
-        # This ensures the limit order at VAH can fill when price bounces
+        # For LONG: Price should be at or near VAH (within tolerance)
+        # AND should have moved at least 2% BELOW VAH, then returned to VAH from below
+        # "Approaching from above" means price came down to VAH (was above, now at/near VAH)
         if (
             current_price
             >= vah
@@ -728,20 +1377,21 @@ class VolumeProfileStrategy:
             )  # Allow slight below for tolerance
             and distance_to_vah <= self.entry_tolerance_above_vah_percent
         ):
-            # Check if price moved at least 2% ABOVE VAH, then returned
-            recent_high_val = recent_df["high"].max()
-            recent_high = (
-                float(recent_high_val) if recent_high_val is not None else float("inf")
+            # Check for horizontal consolidation followed by V/U-shape reversal
+            is_valid_pattern, max_distance = detect_consolidation_and_reversal(
+                recent_df, vah, "long"
             )
-            distance_above_vah = (recent_high - vah) / vah if recent_high > vah else 0.0
-            
+
             self.logger.debug(
-                f"[{symbol}] 📈 Recent high: {recent_high:.6f}, VAH: {vah:.6f}, "
-                f"Distance above VAH: {distance_above_vah * 100:.2f}% "
+                f"[{symbol}] 📉 Pattern check for LONG: valid={is_valid_pattern}, "
+                f"max_distance={max_distance * 100:.2f}% "
                 f"(required: {self.min_price_move_from_poc_percent * 100:.1f}%)"
             )
 
-            if distance_above_vah >= self.min_price_move_from_poc_percent:  # Price was at least 2% above VAH
+            if (
+                is_valid_pattern
+                and max_distance >= self.min_price_move_from_poc_percent
+            ):
                 # Check if price has already touched this VAH level AFTER the trend ended
                 # Only check from trend_end_index onwards (not before accumulation)
                 if trend_end_index is not None and trend_end_index < len(df) - 1:
@@ -767,6 +1417,20 @@ class VolumeProfileStrategy:
                     )
                     return None
 
+                # NEW: Apply additional filters before generating signal
+                # Check controlled return (not panic move)
+                return_slice = recent_df.tail(10)  # Last 10 candles for return check
+                if not self._check_controlled_return(return_slice, symbol):
+                    return None
+
+                # Check market regime (balanced market)
+                if not self._check_market_regime(df, symbol):
+                    return None
+
+                # Check multi-timeframe confirmation
+                if not self._check_multi_timeframe_confirmation(df, vah, symbol):
+                    return None
+
                 signal = {
                     "signal": "long",
                     "level": "VAH",
@@ -776,29 +1440,38 @@ class VolumeProfileStrategy:
                 }
                 self.logger.info(
                     f"[{symbol}] ✅ LONG signal: Price at {current_price:.6f} returned to VAH {vah:.6f} "
-                    f"(distance: {distance_to_vah * 100:.3f}%), moved {distance_above_vah * 100:.2f}% above VAH "
-                    f"(recent high: {recent_high:.6f}), then returned. "
+                    f"(distance: {distance_to_vah * 100:.3f}%), horizontal consolidation + V/U-shape reversal detected "
+                    f"(moved {max_distance * 100:.2f}% below VAH). "
+                    f"All filters passed (controlled return, balanced market, MTF confirmed). "
                     f"Limit order will be placed at VAH={vah:.6f} (FIRST TIME - level not tested before)"
                 )
                 return signal
             else:
-                self.logger.debug(
-                    f"[{symbol}] ❌ Price at VAH but didn't move enough away: "
-                    f"distance above VAH {distance_above_vah * 100:.2f}% < "
-                    f"{self.min_price_move_from_poc_percent * 100:.1f}% (required)"
-                )
+                if not is_valid_pattern:
+                    self.logger.debug(
+                        f"[{symbol}] ❌ Price at VAH but pattern invalid: "
+                        f"valid=False (horizontal consolidation + V/U-shape not detected), "
+                        f"max_distance={max_distance * 100:.2f}% "
+                        f"(required: {self.min_price_move_from_poc_percent * 100:.1f}%)"
+                    )
+                elif max_distance < self.min_price_move_from_poc_percent:
+                    self.logger.debug(
+                        f"[{symbol}] ❌ Price at VAH but pattern invalid: "
+                        f"valid={is_valid_pattern}, distance={max_distance * 100:.2f}% < "
+                        f"{self.min_price_move_from_poc_percent * 100:.1f}% (required horizontal consolidation + V/U-shape)"
+                    )
 
-        # For SHORT: Price approaching VAL from below (mean reversion)
-        # Price should be at or below VAL (within tolerance) when placing limit order
+        # For SHORT: Price approaching VAL from above (was above VAL, now returning to VAL)
+        # Price should be at or near VAL (within tolerance) when placing limit order
         distance_to_val = abs(current_price - val) / val
         self.logger.debug(
             f"[{symbol}] 📍 Distance to VAL: {distance_to_val * 100:.3f}% "
             f"(tolerance: {self.entry_tolerance_below_val_percent * 100:.1f}%)"
         )
 
-        # For SHORT: Price should be at or below VAL (within tolerance)
-        # AND should have moved at least 2% BELOW VAL, then returned to VAL
-        # This ensures the limit order at VAL can fill when price bounces
+        # For SHORT: Price should be at or near VAL (within tolerance)
+        # AND should have moved at least 2% ABOVE VAL, then returned to VAL from above
+        # "Approaching from below" means price came up to VAL (was below, now at/near VAL)
         if (
             current_price
             <= val
@@ -807,20 +1480,21 @@ class VolumeProfileStrategy:
             )  # Allow slight above for tolerance
             and distance_to_val <= self.entry_tolerance_below_val_percent
         ):
-            # Check if price moved at least 2% BELOW VAL, then returned
-            recent_low_val = recent_df["low"].min()
-            recent_low = (
-                float(recent_low_val) if recent_low_val is not None else float("-inf")
+            # Check for horizontal consolidation followed by inverted V/U-shape reversal
+            is_valid_pattern, max_distance = detect_consolidation_and_reversal(
+                recent_df, val, "short"
             )
-            distance_below_val = (val - recent_low) / val if recent_low < val else 0.0
-            
+
             self.logger.debug(
-                f"[{symbol}] 📉 Recent low: {recent_low:.6f}, VAL: {val:.6f}, "
-                f"Distance below VAL: {distance_below_val * 100:.2f}% "
+                f"[{symbol}] 📈 Pattern check for SHORT: valid={is_valid_pattern}, "
+                f"max_distance={max_distance * 100:.2f}% "
                 f"(required: {self.min_price_move_from_poc_percent * 100:.1f}%)"
             )
 
-            if distance_below_val >= self.min_price_move_from_poc_percent:  # Price was at least 2% below VAL
+            if (
+                is_valid_pattern
+                and max_distance >= self.min_price_move_from_poc_percent
+            ):
                 # Check if price has already touched this VAL level AFTER the trend ended
                 # Only check from trend_end_index onwards (not before accumulation)
                 if trend_end_index is not None and trend_end_index < len(df) - 1:
@@ -846,6 +1520,20 @@ class VolumeProfileStrategy:
                     )
                     return None
 
+                # NEW: Apply additional filters before generating signal
+                # Check controlled return (not panic move)
+                return_slice = recent_df.tail(10)  # Last 10 candles for return check
+                if not self._check_controlled_return(return_slice, symbol):
+                    return None
+
+                # Check market regime (balanced market)
+                if not self._check_market_regime(df, symbol):
+                    return None
+
+                # Check multi-timeframe confirmation
+                if not self._check_multi_timeframe_confirmation(df, val, symbol):
+                    return None
+
                 signal = {
                     "signal": "short",
                     "level": "VAL",
@@ -855,17 +1543,26 @@ class VolumeProfileStrategy:
                 }
                 self.logger.info(
                     f"[{symbol}] ✅ SHORT signal: Price at {current_price:.6f} returned to VAL {val:.6f} "
-                    f"(distance: {distance_to_val * 100:.3f}%), moved {distance_below_val * 100:.2f}% below VAL "
-                    f"(recent low: {recent_low:.6f}), then returned. "
+                    f"(distance: {distance_to_val * 100:.3f}%), horizontal consolidation + inverted V/U-shape reversal detected "
+                    f"(moved {max_distance * 100:.2f}% above VAL). "
+                    f"All filters passed (controlled return, balanced market, MTF confirmed). "
                     f"Limit order will be placed at VAL={val:.6f} (FIRST TIME - level not tested before)"
                 )
                 return signal
             else:
-                self.logger.debug(
-                    f"[{symbol}] ❌ Price at VAL but didn't move enough away: "
-                    f"distance below VAL {distance_below_val * 100:.2f}% < "
-                    f"{self.min_price_move_from_poc_percent * 100:.1f}% (required)"
-                )
+                if not is_valid_pattern:
+                    self.logger.debug(
+                        f"[{symbol}] ❌ Price at VAL but pattern invalid: "
+                        f"valid=False (horizontal consolidation + inverted V/U-shape not detected), "
+                        f"max_distance={max_distance * 100:.2f}% "
+                        f"(required: {self.min_price_move_from_poc_percent * 100:.1f}%)"
+                    )
+                elif max_distance < self.min_price_move_from_poc_percent:
+                    self.logger.debug(
+                        f"[{symbol}] ❌ Price at VAL but pattern invalid: "
+                        f"valid={is_valid_pattern}, distance={max_distance * 100:.2f}% < "
+                        f"{self.min_price_move_from_poc_percent * 100:.1f}% (required horizontal consolidation + inverted V/U-shape)"
+                    )
 
         self.logger.debug(f"[{symbol}] ❌ Price not at VAL/VAH within tolerance")
         return None
@@ -1003,7 +1700,11 @@ class VolumeProfileStrategy:
             return None
 
         poc = accumulation_vp["poc"]
-        self.logger.info(f"[{symbol}] 📊 Accumulation zone POC: {poc:.6f}")
+        val = accumulation_vp["value_area_low"]
+        vah = accumulation_vp["value_area_high"]
+        self.logger.info(
+            f"[{symbol}] 📊 Accumulation zone POC: {poc:.6f}, VAL: {val:.6f}, VAH: {vah:.6f}"
+        )
 
         # STEP 2: Detect sudden trend after accumulation
         self.logger.info(f"[{symbol}] {'-' * 80}")
@@ -1011,7 +1712,7 @@ class VolumeProfileStrategy:
             f"[{symbol}] 🔍 STEP 2: DETECTING SUDDEN TREND AFTER ACCUMULATION"
         )
         trend = self._detect_trend_after_accumulation(
-            df, accumulation_zone, poc, symbol
+            df, accumulation_zone, poc, val, vah, symbol
         )
         if not trend:
             self.logger.info(

@@ -695,17 +695,8 @@ class OrderManager:
         # Balance validation is already handled in risk_manager.calculate_position_size()
         # which respects max_balance_per_trade from config. No need for redundant check here.
 
-        # Check minimum order value (CoinDCX typically requires minimum 10 USDT notional)
-        min_order_value_usdt = self.config.get("market", {}).get(
-            "min_trade_size", 10
-        )  # Default 10 USDT
-        if notional_value_usdt < min_order_value_usdt:
-            self.logger.warning(
-                f"⚠️  Order value too small for {symbol}: "
-                f"Notional value: {notional_value_usdt:.2f} USDT, "
-                f"Minimum required: {min_order_value_usdt} USDT"
-            )
-            return None
+        # Note: Minimum order value check moved to AFTER position size recalculation
+        # to catch cases where recalculation reduces order value below minimum
 
         # Fetch current market price to validate TP/SL against exchange requirements FIRST
         # We need to adjust TP/SL based on current price BEFORE risk validation
@@ -915,113 +906,38 @@ class OrderManager:
                 "error": f"Insufficient funds: need {final_margin_account:.2f} {currency}, have {available_balance:.2f} {currency}",
             }
 
+        # Check minimum order value AFTER position size recalculation
+        # CoinDCX requires minimum 6.0 USDT notional value
+        min_order_value_usdt = self.config.get("market", {}).get(
+            "min_trade_size", 6.0
+        )  # Default 6.0 USDT (CoinDCX requirement)
+        if final_notional < min_order_value_usdt:
+            self.logger.warning(
+                f"⚠️  Order value too small for {symbol}: "
+                f"Notional value: {final_notional:.2f} USDT, "
+                f"Minimum required: {min_order_value_usdt} USDT. "
+                f"Position size: {final_quantity:.6f}, Entry price: {entry_price:.6f}"
+            )
+            return {
+                "status": "ORDER_VALUE_TOO_SMALL",
+                "symbol": symbol,
+                "error": f"Order value {final_notional:.2f} USDT is below minimum {min_order_value_usdt} USDT",
+            }
+
         # Determine order side for exchange
         order_side = "buy" if side.lower() == "long" else "sell"
 
         # Get order type
         order_type = self.execution_config.get("order_type", "limit").upper()
 
-        # For limit orders, adjust price to meet exchange requirements
-        # CoinDCX has price range restrictions based on current market price
+        # For limit orders, accept the entry_price directly from volume profile strategy
+        # No price adjustment - volume profile strategy calculates VAL/VAH entry prices
+        # which may be further from current market price than typical limit orders
+        # The exchange will reject if the price is invalid, and we'll catch that error
         if order_type == "LIMIT":
-            # Get buffer percentages from config
-            min_limit_buffer_pct = self.execution_config.get(
-                "limit_price_min_buffer_pct", 0.001
-            )  # Default 0.1% minimum buffer
-            max_limit_buffer_pct = self.execution_config.get(
-                "limit_price_max_buffer_pct", 0.002
-            )  # Default 0.2% maximum buffer
-
-            # Get current market price to adjust limit price appropriately
-            try:
-                ticker = await self.api.get_ticker(symbol)
-                if ticker and "last_price" in ticker:
-                    current_market_price = float(ticker["last_price"])
-
-                    if side.lower() == "short":
-                        # For SHORT (sell) limit orders, price must be above current market price
-                        # But keep it reasonable: only min-max% above to avoid being too far from market
-                        # This prevents setting limit price above day's high or too far from current price
-
-                        # Calculate limit price with small buffer above current price
-                        limit_price_with_buffer = current_market_price * (
-                            1 + min_limit_buffer_pct
-                        )
-
-                        # If entry_price is provided and is reasonable (within 0.2% above current), use it
-                        # Otherwise, use current price + small buffer
-                        if entry_price > current_market_price:
-                            # Entry price is already above current (good for SHORT)
-                            # But cap it to max 0.2% above current to avoid being too far
-                            max_allowed_price = current_market_price * (
-                                1 + max_limit_buffer_pct
-                            )
-                            if entry_price <= max_allowed_price:
-                                # Entry price is reasonable, use it
-                                adjusted_entry_price = entry_price
-                            else:
-                                # Entry price is too far above, cap it to max buffer
-                                adjusted_entry_price = max_allowed_price
-                                self.logger.warning(
-                                    f"⚠️  Limit price {entry_price:.6f} is too far above current price {current_market_price:.6f} "
-                                    f"({((entry_price - current_market_price) / current_market_price * 100):.2f}%). "
-                                    f"Adjusting to {adjusted_entry_price:.6f} ({max_limit_buffer_pct * 100:.2f}% above current) for SHORT limit order."
-                                )
-                        else:
-                            # Entry price is at or below current price (invalid for SHORT limit)
-                            # Use current price + minimum buffer
-                            adjusted_entry_price = limit_price_with_buffer
-                            self.logger.warning(
-                                f"⚠️  Entry price {entry_price:.6f} is at or below current price {current_market_price:.6f}. "
-                                f"Adjusting to {adjusted_entry_price:.6f} ({min_limit_buffer_pct * 100:.2f}% above current) for SHORT limit order."
-                            )
-
-                        entry_price = adjusted_entry_price
-                    elif side.lower() == "long":
-                        # For LONG (buy) limit orders, price must be below current market price
-                        # But keep it reasonable: only min-max% below to avoid being too far from market
-
-                        # Calculate limit price with small buffer below current price
-                        limit_price_with_buffer = current_market_price * (
-                            1 - min_limit_buffer_pct
-                        )
-
-                        # If entry_price is provided and is reasonable (within 0.2% below current), use it
-                        # Otherwise, use current price - small buffer
-                        if entry_price < current_market_price:
-                            # Entry price is already below current (good for LONG)
-                            # But cap it to max 0.2% below current to avoid being too far
-                            min_allowed_price = current_market_price * (
-                                1 - max_limit_buffer_pct
-                            )
-                            if entry_price >= min_allowed_price:
-                                # Entry price is reasonable, use it
-                                adjusted_entry_price = entry_price
-                            else:
-                                # Entry price is too far below, cap it to max buffer
-                                adjusted_entry_price = min_allowed_price
-                                self.logger.warning(
-                                    f"⚠️  Limit price {entry_price:.6f} is too far below current price {current_market_price:.6f} "
-                                    f"({((current_market_price - entry_price) / current_market_price * 100):.2f}%). "
-                                    f"Adjusting to {adjusted_entry_price:.6f} ({max_limit_buffer_pct * 100:.2f}% below current) for LONG limit order."
-                                )
-                        else:
-                            # Entry price is at or above current price (invalid for LONG limit)
-                            # Use current price - minimum buffer
-                            adjusted_entry_price = limit_price_with_buffer
-                            self.logger.warning(
-                                f"⚠️  Entry price {entry_price:.6f} is at or above current price {current_market_price:.6f}. "
-                                f"Adjusting to {adjusted_entry_price:.6f} ({min_limit_buffer_pct * 100:.2f}% below current) for LONG limit order."
-                            )
-
-                        entry_price = adjusted_entry_price
-            except Exception as e:
-                # If we can't get current price, log warning but proceed with original entry_price
-                # The exchange will reject it if invalid, and we'll catch that error
-                self.logger.warning(
-                    f"⚠️  Could not fetch current price to adjust limit price for {symbol}: {e}. "
-                    f"Using original entry_price {entry_price:.6f}. Exchange may reject if invalid."
-                )
+            self.logger.debug(
+                f"📌 Using volume profile entry price directly: {entry_price:.6f} for {side.upper()} limit order on {symbol}"
+            )
 
         # Execution kill-switch: skip exchange placement but still return data for logging
         if not self.execution_enabled:

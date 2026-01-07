@@ -1068,9 +1068,7 @@ class CoinDCXAPI:
                     float(price), reference_price=float(price), symbol=pair
                 )
                 rounded_price = round(float(price), price_precision)
-                # Ensure price is divisible by 0.001 (CoinDCX requirement)
-                # Round to exactly 3 decimal places to be safe
-                rounded_price = round(rounded_price, 3)
+                # Use the calculated precision - it already accounts for exchange price_increment requirements
                 order_obj["price"] = str(rounded_price)  # CoinDCX expects string
                 order_obj["stop_price"] = str(
                     rounded_price
@@ -1088,16 +1086,14 @@ class CoinDCXAPI:
                     float(stop_loss), reference_price=entry_price, symbol=pair
                 )
                 sl_price = round(float(stop_loss), sl_precision)
-                # Ensure SL price is divisible by 0.001 (CoinDCX requirement)
-                sl_price = round(sl_price, 3)
+                # Use the calculated precision - it already accounts for exchange price_increment requirements
                 order_obj["stop_loss_price"] = sl_price
             if take_profit is not None:
                 tp_precision = self._get_price_precision(
                     float(take_profit), reference_price=entry_price, symbol=pair
                 )
                 tp_price = round(float(take_profit), tp_precision)
-                # Ensure TP price is divisible by 0.001 (CoinDCX requirement)
-                tp_price = round(tp_price, 3)
+                # Use the calculated precision - it already accounts for exchange price_increment requirements
                 order_obj["take_profit_price"] = tp_price
 
             # Build request body with nested "order" object
