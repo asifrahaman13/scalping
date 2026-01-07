@@ -3,11 +3,11 @@
 trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
-  max_open_positions: 4  # Maximum concurrent positions
-  cycle_interval: 30  # Seconds between trading cycles (increased to reduce frequency)
+  max_open_positions: 5  # Maximum concurrent positions
+  cycle_interval: 60  # Seconds between trading cycles (increased to reduce frequency)
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
-  max_balance_per_trade: 0.2  # Maximum percentage of account balance to use per trade (1.0 = 100%)
+  max_balance_per_trade: 0.17  # Maximum percentage of account balance to use per trade (1.0 = 100%)
   fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
 
   # Liquidity filtering mode - balance quality vs quantity
@@ -44,12 +44,12 @@ risk_management:
   # =========================
   # STRATEGY (RR-FOCUSED SCALPING)
   # =========================
-  sl_min_percent: 0.002        # 0.5% minimum stop (balance width vs RR)
-  sl_max_percent: 0.025        # 1.2% absolute max (RR protection)
-  tp_min_percent: 0.0025        # 0.4% first profit target
-  tp_max_percent: 0.030        # 1.0% max target (RR optimization)
+  sl_min_percent: 0.002        # 0.2% minimum stop (balance width vs RR)
+  sl_max_percent: 0.06         # 6.0% absolute max (RR protection)
+  tp_min_percent: 0.0025       # 0.25% first profit target
+  tp_max_percent: 0.1        # 6.0% max target (RR optimization)
   rr_min_ratio: 0.45            # Minimum 1:1.4 RR ratio (key focus)
-  rr_max_ratio: 5.0            # Maximum 1:1.8 RR ratio (sweet spot)
+  rr_max_ratio: 10.0            # Maximum 1:1.8 RR ratio (sweet spot)
 
   # =========================
   # ALTERNATIVE RR-FOCUSED APPROACHES
@@ -84,7 +84,7 @@ risk_management:
     distance_percent: 0.003  # Trail stop 0.3% below/above price
 
 market:
-  timeframe: "1m"  # Base timeframe (1 minute for scalping)
+  timeframe: "15m"  # Base timeframe (1 minute for scalping)
   leverage: 1  # Leverage for futures trading
   symbols:
     - BTCUSDT
@@ -149,343 +149,343 @@ market:
     - KAIAUSDT
     - BIOUSDT
     - AEROUSDT
-    # - ACXUSDT
-    # - ZILUSDT
-    # - GPSUSDT
-    # - GUSDT
-    # - ZRXUSDT
-    # - NEARUSDT
-    # - AAVEUSDT
-    # - KAVAUSDT
-    # - ORCAUSDT
-    # - MOVEUSDT
-    # - STXUSDT
-    # - DOTUSDT
-    # - YFIUSDT
-    # - NMRUSDT
-    # - VIRTUALUSDT
-    # - SPXUSDT
-    # - MEUSDT
-    # - AVAUSDT
-    # - BARDUSDT
-    # - YGGUSDT
-    # - PROVEUSDT
-    # - KSMUSDT
-    # - CKBUSDT
-    # - VELODROMEUSDT
-    # - ASTERUSDT
-    # - WLFIUSDT
-    # - MOCAUSDT
-    # - VANAUSDT
-    # - FFUSDT
-    # - NOMUSDT
-    # - FILUSDT
-    # - SOMIUSDT
-    # - PENGUUSDT
-    # - TRUUSDT
-    # - LUMIAUSDT
-    # - USUALUSDT
-    # - AIXBTUSDT
-    # - FARTCOINUSDT
-    # - WCTUSDT
-    # - KMNOUSDT
-    # - TREEUSDT
-    # - RSRUSDT
-    # - CGPTUSDT
-    # - HIVEUSDT
-    # - EDUUSDT
-    # - ZEREBROUSDT
-    # - COOKIEUSDT
-    # - ALCHUSDT
-    # - ZENUSDT
-    # - SWARMSUSDT
-    # - PROMUSDT
-    # - SUSDT
-    # - HOMEUSDT
-    # - OXTUSDT
-    # - SEIUSDT
-    # - CYBERUSDT
-    # - SOLVUSDT
-    # - ARCUSDT
-    # - AVAAIUSDT
-    # - SKLUSDT
-    # - BIGTIMEUSDT
-    # - WALUSDT
-    # - SOPHUSDT
-    # - LINEAUSDT
-    # - TRUMPUSDT
-    # - MELANIAUSDT
-    # - VTHOUSDT
-    # - POLYXUSDT
-    # - ANIMEUSDT
-    # - PIPPINUSDT
-    # - VVVUSDT
-    # - LAYERUSDT
-    # - HEIUSDT
-    # - B3USDT
-    # - TWTUSDT
-    # - ATHUSDT
-    # - SHELLUSDT
-    # - STEEMUSDT
-    # - 1INCHUSDT
-    # - REDUSDT
-    # - CHRUSDT
-    # - ILVUSDT
-    # - VICUSDT
-    # - EPICUSDT
-    # - NTRNUSDT
-    # - MUBARAKUSDT
-    # - LAUSDT
-    # - TUTUSDT
-    # - MANAUSDT
-    # - BROCCOLI714USDT
-    # - BANANAS31USDT
-    # - PLUMEUSDT
-    # - 1000BONKUSDT
-    # - PARTIUSDT
-    # - ALICEUSDT
-    # - MAVIAUSDT
-    # - SUPERUSDT
-    # - MMTUSDT
-    # - PAXGUSDT
-    # - CHZUSDT
-    # - MLNUSDT
-    # - SANDUSDT
-    # - RVNUSDT
-    # - BABYUSDT
-    # - HYPERUSDT
-    # - SFPUSDT
-    # - SXTUSDT
-    # - BICOUSDT
-    # - ASRUSDT
-    # - ONEUSDT
-    # - DENTUSDT
-    # - ALPINEUSDT
-    # - SYRUPUSDT
-    # - IOTXUSDT
-    # - FORMUSDT
-    # - WAXPUSDT
-    # - AWEUSDT
-    # - DYDXUSDT
-    # - HUMAUSDT
-    # - AUSDT
-    # - NKNUSDT
-    # - 1000SHIBUSDT
-    # - BSVUSDT
-    # - HYPEUSDT
-    # - RIFUSDT
-    # - MASKUSDT
-    # - RESOLVUSDT
-    # - WIFUSDT
-    # - SPKUSDT
-    # - FUSDT
-    # - NEWTUSDT
-    # - PUMPUSDT
-    # - CUSDT
-    # - ERAUSDT
-    # - TRBUSDT
-    # - A2ZUSDT
-    # - TOWNSUSDT
-    # - XPLUSDT
-    # - MITOUSDT
-    # - ATAUSDT
-    # - SKYUSDT
-    # - AVNTUSDT
-    # - 0GUSDT
-    # - EDENUSDT
-    # - 2ZUSDT
-    # - CTSIUSDT
-    # - YBUSDT
-    # - BELUSDT
-    # - TURTLEUSDT
-    # - CCUSDT
-    # - WETUSDT
-    # - KERNELUSDT
-    # - PIXELUSDT
-    # - NIGHTUSDT
-    # - POWRUSDT
-    # - SOLUSDT
-    # - DOLOUSDT
-    # - ICXUSDT
-    # - HAEDALUSDT
-    # - TIAUSDT
-    # - UNIUSDT
-    # - VANRYUSDT
-    # - ETHFIUSDT
-    # - GRTUSDT
-    # - REZUSDT
-    # - COTIUSDT
-    # - ENSUSDT
-    # - LRCUSDT
-    # - OGNUSDT
-    # - ZKUSDT
-    # - ROSEUSDT
-    # - KASUSDT
-    # - AXSUSDT
-    # - LPTUSDT
-    # - ARUSDT
-    # - DUSKUSDT
-    # - RENDERUSDT
-    # - IMXUSDT
-    # - RAREUSDT
-    # - API3USDT
-    # - APEUSDT
-    # - SYSUSDT
-    # - WOOUSDT
-    # - JASMYUSDT
-    # - POPCATUSDT
-    # - STGUSDT
-    # - MBOXUSDT
-    # - SPELLUSDT
-    # - 1000LUNCUSDT
-    # - LUNA2USDT
-    # - LDOUSDT
-    # - MTLUSDT
-    # - ICPUSDT
-    # - FIOUSDT
-    # - APTUSDT
-    # - USTCUSDT
-    # # - C98USDT
-    # - QNTUSDT
-    # - FETUSDT
-    # - FXSUSDT
-    # - HOOKUSDT
-    # - COSUSDT
-    # - HBARUSDT
-    # - ONGUSDT
-    # - MAGICUSDT
-    # - CFXUSDT
-    # - MINAUSDT
-    # - ETHWUSDT
-    # - GUNUSDT
-    # - ASTRUSDT
-    # - PHBUSDT
-    # - GMXUSDT
-    # # - GTCUSDT
-    # - 1000CATUSDT
-    # - GOATUSDT
-    # - LQTYUSDT
-    # - INITUSDT
-    # - JOEUSDT
-    # - RDNTUSDT
-    # - 1000SATSUSDT
-    # - GALAUSDT
-    # - MOODENGUSDT
-    # - XVSUSDT
-    # - SANTOSUSDT
-    # - ACEUSDT
-    # - BERAUSDT
-    # - SSVUSDT
-    # - ARPAUSDT
-    # - NFPUSDT
-    # - AIUSDT
-    # - MANTAUSDT
-    # - OGUSDT
-    # - PEOPLEUSDT
-    # - ONDOUSDT
-    # - IPUSDT
-    # - CETUSUSDT
-    # - TLMUSDT
-    # - 1000000MOGUSDT
-    # - ACTUSDT
-    # - HIPPOUSDT
-    # - DEGENUSDT
-    # - STOUSDT
-    # - SCRTUSDT
-    # - MORPHOUSDT
-    # - TUSDT
-    # - ALTUSDT
-    # - ARKMUSDT
-    # - JUPUSDT
-    # - ACHUSDT
-    # - ARKUSDT
-    # - RONINUSDT
-    # - STRKUSDT
-    # - GLMUSDT
-    # - USDCUSDT
-    # - IDUSDT
-    # - POLUSDT
-    # - ARBUSDT
-    # - HFTUSDT
-    # - GASUSDT
-    # - PORTALUSDT
-    # - CAKEUSDT
-    # - ORDIUSDT
-    # - BLURUSDT
-    # - SAFEUSDT
-    # - SUIUSDT
-    # - TONUSDT
-    # - AXLUSDT
-    # - COWUSDT
-    # - UMAUSDT
-    # - GRASSUSDT
-    # - MAVUSDT
-    # - JSTUSDT
-    # - WLDUSDT
-    # - METISUSDT
-    # - PENDLEUSDT
-    # - AEVOUSDT
-    # - AGLDUSDT
-    # - DEXEUSDT
-    # - BNTUSDT
-    # - PUNDIXUSDT
-    # - ENAUSDT
-    # - WUSDT
-    # - TAOUSDT
-    # - PYTHUSDT
-    # - BBUSDT
-    # - HOTUSDT
-    # - NOTUSDT
-    # - IOUSDT
-    # - PHAUSDT
-    # - MEWUSDT
-    # - LISTAUSDT
-    # - JTOUSDT
-    # - GRIFFAINUSDT
-    # - NXPCUSDT
-    # - AUCTIONUSDT
-    # - ZROUSDT
-    # # - CELOUSDT
-    # - 1000RATSUSDT
-    # - BANANAUSDT
-    # - MOVRUSDT
-    # - SYNUSDT
-    # - BRETTUSDT
-    # - XAIUSDT
-    # - ZETAUSDT
-    # - OMUSDT
-    # - TNSRUSDT
-    # - LSKUSDT
-    # - ZKCUSDT
-    # - DYMUSDT
-    # # - IOTAUSDT
-    # - IOSTUSDT
-    # - DOGEUSDT
-    # - RUNEUSDT
-    # - EGLDUSDT
-    # - BMTUSDT
-    # - KITEUSDT
-    # - ALLOUSDT
-    # - ENSOUSDT
-    # - MONUSDT
-    # - NILUSDT
-    # - SIGNUSDT
-    # - MIRAUSDT
-    # - ZBTUSDT
-    # - GIGGLEUSDT
-    # - FLOWUSDT
-    # - EULUSDT
-    # - INJUSDT
-    # - MEMEUSDT
-    # - BOMEUSDT
-    # - VINEUSDT
-    # - KAITOUSDT
-    # - ZECUSDT
-    # - OPUSDT
-    # - CHESSUSDT
-    # - SONICUSDT
-    # - CLANKERUSDT
-    # - IRYSUSDT
+    - ACXUSDT
+    - ZILUSDT
+    - GPSUSDT
+    - GUSDT
+    - ZRXUSDT
+    - NEARUSDT
+    - AAVEUSDT
+    - KAVAUSDT
+    - ORCAUSDT
+    - MOVEUSDT
+    - STXUSDT
+    - DOTUSDT
+    - YFIUSDT
+    - NMRUSDT
+    - VIRTUALUSDT
+    - SPXUSDT
+    - MEUSDT
+    - AVAUSDT
+    - BARDUSDT
+    - YGGUSDT
+    - PROVEUSDT
+    - KSMUSDT
+    - CKBUSDT
+    - VELODROMEUSDT
+    - ASTERUSDT
+    - WLFIUSDT
+    - MOCAUSDT
+    - VANAUSDT
+    - FFUSDT
+    - NOMUSDT
+    - FILUSDT
+    - SOMIUSDT
+    - PENGUUSDT
+    - TRUUSDT
+    - LUMIAUSDT
+    - USUALUSDT
+    - AIXBTUSDT
+    - FARTCOINUSDT
+    - WCTUSDT
+    - KMNOUSDT
+    - TREEUSDT
+    - RSRUSDT
+    - CGPTUSDT
+    - HIVEUSDT
+    - EDUUSDT
+    - ZEREBROUSDT
+    - COOKIEUSDT
+    - ALCHUSDT
+    - ZENUSDT
+    - SWARMSUSDT
+    - PROMUSDT
+    - SUSDT
+    - HOMEUSDT
+    - OXTUSDT
+    - SEIUSDT
+    - CYBERUSDT
+    - SOLVUSDT
+    - ARCUSDT
+    - AVAAIUSDT
+    - SKLUSDT
+    - BIGTIMEUSDT
+    - WALUSDT
+    - SOPHUSDT
+    - LINEAUSDT
+    - TRUMPUSDT
+    - MELANIAUSDT
+    - VTHOUSDT
+    - POLYXUSDT
+    - ANIMEUSDT
+    - PIPPINUSDT
+    - VVVUSDT
+    - LAYERUSDT
+    - HEIUSDT
+    - B3USDT
+    - TWTUSDT
+    - ATHUSDT
+    - SHELLUSDT
+    - STEEMUSDT
+    - 1INCHUSDT
+    - REDUSDT
+    - CHRUSDT
+    - ILVUSDT
+    - VICUSDT
+    - EPICUSDT
+    - NTRNUSDT
+    - MUBARAKUSDT
+    - LAUSDT
+    - TUTUSDT
+    - MANAUSDT
+    - BROCCOLI714USDT
+    - BANANAS31USDT
+    - PLUMEUSDT
+    - 1000BONKUSDT
+    - PARTIUSDT
+    - ALICEUSDT
+    - MAVIAUSDT
+    - SUPERUSDT
+    - MMTUSDT
+    - PAXGUSDT
+    - CHZUSDT
+    - MLNUSDT
+    - SANDUSDT
+    - RVNUSDT
+    - BABYUSDT
+    - HYPERUSDT
+    - SFPUSDT
+    - SXTUSDT
+    - BICOUSDT
+    - ASRUSDT
+    - ONEUSDT
+    - DENTUSDT
+    - ALPINEUSDT
+    - SYRUPUSDT
+    - IOTXUSDT
+    - FORMUSDT
+    - WAXPUSDT
+    - AWEUSDT
+    - DYDXUSDT
+    - HUMAUSDT
+    - AUSDT
+    - NKNUSDT
+    - 1000SHIBUSDT
+    - BSVUSDT
+    - HYPEUSDT
+    - RIFUSDT
+    - MASKUSDT
+    - RESOLVUSDT
+    - WIFUSDT
+    - SPKUSDT
+    - FUSDT
+    - NEWTUSDT
+    - PUMPUSDT
+    - CUSDT
+    - ERAUSDT
+    - TRBUSDT
+    - A2ZUSDT
+    - TOWNSUSDT
+    - XPLUSDT
+    - MITOUSDT
+    - ATAUSDT
+    - SKYUSDT
+    - AVNTUSDT
+    - 0GUSDT
+    - EDENUSDT
+    - 2ZUSDT
+    - CTSIUSDT
+    - YBUSDT
+    - BELUSDT
+    - TURTLEUSDT
+    - CCUSDT
+    - WETUSDT
+    - KERNELUSDT
+    - PIXELUSDT
+    - NIGHTUSDT
+    - POWRUSDT
+    - SOLUSDT
+    - DOLOUSDT
+    - ICXUSDT
+    - HAEDALUSDT
+    - TIAUSDT
+    - UNIUSDT
+    - VANRYUSDT
+    - ETHFIUSDT
+    - GRTUSDT
+    - REZUSDT
+    - COTIUSDT
+    - ENSUSDT
+    - LRCUSDT
+    - OGNUSDT
+    - ZKUSDT
+    - ROSEUSDT
+    - KASUSDT
+    - AXSUSDT
+    - LPTUSDT
+    - ARUSDT
+    - DUSKUSDT
+    - RENDERUSDT
+    - IMXUSDT
+    - RAREUSDT
+    - API3USDT
+    - APEUSDT
+    - SYSUSDT
+    - WOOUSDT
+    - JASMYUSDT
+    - POPCATUSDT
+    - STGUSDT
+    - MBOXUSDT
+    - SPELLUSDT
+    - 1000LUNCUSDT
+    - LUNA2USDT
+    - LDOUSDT
+    - MTLUSDT
+    - ICPUSDT
+    - FIOUSDT
+    - APTUSDT
+    - USTCUSDT
+    # - C98USDT
+    - QNTUSDT
+    - FETUSDT
+    - FXSUSDT
+    - HOOKUSDT
+    - COSUSDT
+    - HBARUSDT
+    - ONGUSDT
+    - MAGICUSDT
+    - CFXUSDT
+    - MINAUSDT
+    - ETHWUSDT
+    - GUNUSDT
+    - ASTRUSDT
+    - PHBUSDT
+    - GMXUSDT
+    # - GTCUSDT
+    - 1000CATUSDT
+    - GOATUSDT
+    - LQTYUSDT
+    - INITUSDT
+    - JOEUSDT
+    - RDNTUSDT
+    - 1000SATSUSDT
+    - GALAUSDT
+    - MOODENGUSDT
+    - XVSUSDT
+    - SANTOSUSDT
+    - ACEUSDT
+    - BERAUSDT
+    - SSVUSDT
+    - ARPAUSDT
+    - NFPUSDT
+    - AIUSDT
+    - MANTAUSDT
+    - OGUSDT
+    - PEOPLEUSDT
+    - ONDOUSDT
+    - IPUSDT
+    - CETUSUSDT
+    - TLMUSDT
+    - 1000000MOGUSDT
+    - ACTUSDT
+    - HIPPOUSDT
+    - DEGENUSDT
+    - STOUSDT
+    - SCRTUSDT
+    - MORPHOUSDT
+    - TUSDT
+    - ALTUSDT
+    - ARKMUSDT
+    - JUPUSDT
+    - ACHUSDT
+    - ARKUSDT
+    - RONINUSDT
+    - STRKUSDT
+    - GLMUSDT
+    - USDCUSDT
+    - IDUSDT
+    - POLUSDT
+    - ARBUSDT
+    - HFTUSDT
+    - GASUSDT
+    - PORTALUSDT
+    - CAKEUSDT
+    - ORDIUSDT
+    - BLURUSDT
+    - SAFEUSDT
+    - SUIUSDT
+    - TONUSDT
+    - AXLUSDT
+    - COWUSDT
+    - UMAUSDT
+    - GRASSUSDT
+    - MAVUSDT
+    - JSTUSDT
+    - WLDUSDT
+    - METISUSDT
+    - PENDLEUSDT
+    - AEVOUSDT
+    - AGLDUSDT
+    - DEXEUSDT
+    - BNTUSDT
+    - PUNDIXUSDT
+    - ENAUSDT
+    - WUSDT
+    - TAOUSDT
+    - PYTHUSDT
+    - BBUSDT
+    - HOTUSDT
+    - NOTUSDT
+    - IOUSDT
+    - PHAUSDT
+    - MEWUSDT
+    - LISTAUSDT
+    - JTOUSDT
+    - GRIFFAINUSDT
+    - NXPCUSDT
+    - AUCTIONUSDT
+    - ZROUSDT
+    # - CELOUSDT
+    - 1000RATSUSDT
+    - BANANAUSDT
+    - MOVRUSDT
+    - SYNUSDT
+    - BRETTUSDT
+    - XAIUSDT
+    - ZETAUSDT
+    - OMUSDT
+    - TNSRUSDT
+    - LSKUSDT
+    - ZKCUSDT
+    - DYMUSDT
+    # - IOTAUSDT
+    - IOSTUSDT
+    - DOGEUSDT
+    - RUNEUSDT
+    - EGLDUSDT
+    - BMTUSDT
+    - KITEUSDT
+    - ALLOUSDT
+    - ENSOUSDT
+    - MONUSDT
+    - NILUSDT
+    - SIGNUSDT
+    - MIRAUSDT
+    - ZBTUSDT
+    - GIGGLEUSDT
+    - FLOWUSDT
+    - EULUSDT
+    - INJUSDT
+    - MEMEUSDT
+    - BOMEUSDT
+    - VINEUSDT
+    - KAITOUSDT
+    - ZECUSDT
+    - OPUSDT
+    - CHESSUSDT
+    - SONICUSDT
+    - CLANKERUSDT
+    - IRYSUSDT
     
   min_trade_size: 5  # Minimum trade size in USDT
 
@@ -523,14 +523,14 @@ strategy:
     accumulation_boundary_percent: 0.02  # 2% boundary for accumulation detection (configurable)
     
     # Trend detection
-    trend_min_move_from_poc_percent: 0.025  # 2.5% minimum move from POC to qualify as trend (configurable)
+    trend_min_move_from_poc_percent: 0.015  # 1.5% minimum move from POC to qualify as trend (configurable)
     
     # Price movement requirements
     min_price_move_from_poc_percent: 0.02  # 2% minimum move from POC before returning to VAL/VAH (configurable)
     
     # Entry conditions
-    entry_tolerance_below_val_percent: 0.003  # 0.3% below VAL for short orders
-    entry_tolerance_above_vah_percent: 0.003   # 0.3% above VAH for long orders
+    entry_tolerance_below_val_percent: 0.003  # 0.3% tolerance around VAL for short orders
+    entry_tolerance_above_vah_percent: 0.003  # 0.3% tolerance around VAH for long orders
     
     # Risk management
     take_profit_multiplier: 2.0  # TP = 2x stop loss (configurable)
@@ -583,7 +583,7 @@ strategy:
 
 
 execution:
-  execute_orders: false  # Set to false to disable order execution (testing)
+  execute_orders: true  # Set to false to disable order execution (testing)
   order_type: "LIMIT"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
   limit_price_max_buffer_pct: 0.002  # 0.2% maximum buffer for limit orders

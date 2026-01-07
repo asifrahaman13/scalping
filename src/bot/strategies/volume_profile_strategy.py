@@ -1,9 +1,8 @@
 """
 Volume Profile Trading Strategy - MEAN REVERSION
 
-Implements two mean reversion strategies:
-1. Reversion s/r setup: Accumulation → Trend → Return to VAL/VAH
-2. Reversion in Trend setup: Trend → Accumulation → Return to VAL/VAH
+Implements mean reversion strategy:
+Reversion s/r setup: Accumulation → Trend → Return to VAL/VAH
 
 Uses 240 candles on 15-minute timeframe with volume profile analysis.
 """
@@ -22,16 +21,10 @@ class VolumeProfileStrategy:
     - Price approaches VAH from above → LONG (VAH acts as support)
     - Price approaches VAL from below → SHORT (VAL acts as resistance)
 
-    Strategy 1: Reversion s/r setup
+    Reversion s/r setup:
     - Find accumulation zone (price within 2% boundary)
     - Detect trend after accumulation (moved 2.5%+ from POC)
     - Calculate VAH/VAL/POC for accumulation + trend period
-    - Enter when price returns to VAL/VAH after moving 2%+ from POC
-
-    Strategy 2: Reversion in Trend setup
-    - Detect sudden trend
-    - Find accumulation within trend
-    - Accumulation becomes support/resistance
     - Enter when price returns to VAL/VAH after moving 2%+ from POC
     """
 
@@ -59,7 +52,6 @@ class VolumeProfileStrategy:
         # Volume profile settings
         self.volume_profile_window = strategy_config.get("volume_profile_window", 240)
         self.accumulation_lookback = strategy_config.get("accumulation_lookback", 50)
-        self.trend_lookback = strategy_config.get("trend_lookback", 20)
         self.use_most_recent_poc = strategy_config.get("use_most_recent_poc", True)
 
         # Mean reversion strategy parameters
@@ -97,11 +89,112 @@ class VolumeProfileStrategy:
         """Initialize pivot points for all symbols (cached for 8 hours)."""
         self.logger.info(f"📊 Initialized pivot points for {len(symbols)} symbols")
 
+    def _is_accumulation_zone(self, window_df: pd.DataFrame, symbol: str) -> bool:
+        """
+        Check if a window represents a true accumulation zone (oscillation, not trend).
+
+        Accumulation means:
+        - Price oscillates/bounces within the range (not trending)
+        - Price hits both upper and lower boundaries
+        - Multiple direction changes (up and down movements)
+        - No clear directional trend
+
+        Args:
+            window_df: DataFrame slice to check
+            symbol: Trading symbol for logging
+
+        Returns:
+            True if this is a true accumulation zone, False otherwise
+        """
+        if len(window_df) < 10:
+            return False
+
+        # Calculate price range
+        price_range = window_df["high"].max() - window_df["low"].min()
+        avg_price = window_df["close"].mean()
+        range_percent = price_range / avg_price if avg_price > 0 else float("inf")
+
+        # First check: Price must be within 2% boundary
+        if range_percent >= self.accumulation_boundary_percent:
+            return False
+
+        # Get price boundaries
+        range_low = window_df["low"].min()
+        range_high = window_df["high"].max()
+        range_mid = (range_low + range_high) / 2
+        range_size = range_high - range_low
+
+        # Check 1: Price should hit both upper and lower parts of the range
+        # Define upper 30% and lower 30% of the range
+        upper_threshold = range_mid + (range_size * 0.3)
+        lower_threshold = range_mid - (range_size * 0.3)
+
+        touches_upper = (window_df["high"] >= upper_threshold).sum()
+        touches_lower = (window_df["low"] <= lower_threshold).sum()
+
+        if touches_upper < 2 or touches_lower < 2:
+            # Price didn't bounce between upper and lower parts
+            return False
+
+        # Check 2: Count direction changes (oscillation indicator)
+        closes = window_df["close"].values
+        direction_changes = 0
+        prev_direction = None
+
+        for i in range(1, len(closes)):
+            if closes[i] > closes[i - 1]:
+                current_direction = "up"
+            elif closes[i] < closes[i - 1]:
+                current_direction = "down"
+            else:
+                continue  # No change
+
+            if prev_direction is not None and current_direction != prev_direction:
+                direction_changes += 1
+            prev_direction = current_direction
+
+        # Need at least 3-4 direction changes for oscillation (bouncing)
+        min_direction_changes = max(
+            3, len(window_df) // 5
+        )  # At least 1 change per 5 candles
+        if direction_changes < min_direction_changes:
+            # Not enough oscillation - likely a trend
+            return False
+
+        # Check 3: Net price movement should be small (not trending)
+        start_price = closes[0]
+        end_price = closes[-1]
+        net_move = abs(end_price - start_price) / start_price if start_price > 0 else 0
+
+        # Net move should be less than 50% of the range (price oscillated, not trended)
+        if net_move > (range_percent * 0.5):
+            # Price trended more than it oscillated
+            return False
+
+        # Check 4: Price should cross the midpoint multiple times (oscillation)
+        crosses_midpoint = 0
+        prev_above = None
+        for close in closes:
+            is_above = close > range_mid
+            if prev_above is not None and is_above != prev_above:
+                crosses_midpoint += 1
+            prev_above = is_above
+
+        # Should cross midpoint at least 2-3 times
+        if crosses_midpoint < 2:
+            # Price didn't oscillate around midpoint
+            return False
+
+        # All checks passed - this is a true accumulation zone
+        return True
+
     def _find_accumulation_zones(
         self, df: pd.DataFrame, symbol: str, lookback: Optional[int] = None
     ) -> List[Dict]:
         """
-        Find accumulation zones where price consolidated within a tight range (2% boundary).
+        Find accumulation zones where price oscillates/bounces within a tight range (2% boundary).
+
+        Accumulation = Price bouncing back and forth within range, NOT trending.
 
         Args:
             df: DataFrame with OHLC data
@@ -122,63 +215,64 @@ class VolumeProfileStrategy:
             lookback = 50  # Default fallback
 
         self.logger.debug(
-            f"[{symbol}] 📊 Scanning {len(df)} candles with lookback={lookback}"
+            f"[{symbol}] 📊 Scanning {len(df)} candles for accumulation zones (min_duration=15, max_lookback={lookback})"
         )
         accumulation_zones = []
         zones_found = 0
+        min_duration = 15  # Minimum candles for a valid accumulation zone
 
-        for i in range(lookback, len(df)):
-            # Check last 'lookback' candles for consolidation
-            window_df = df.iloc[i - lookback : i + 1]
+        # Scan for accumulation zones
+        i = 0
+        while i < len(df) - min_duration:
+            # Try to find an accumulation zone starting at position i
+            zone_start = i
+            zone_end = i + min_duration - 1
+            best_end = zone_end
 
-            # Calculate price range (high - low) / average price
-            price_range = window_df["high"].max() - window_df["low"].min()
-            avg_price = window_df["close"].mean()
-            range_percent = price_range / avg_price if avg_price > 0 else 0
+            # Try expanding the zone forward
+            for end_idx in range(zone_end, min(i + lookback, len(df))):
+                window_df = df.iloc[zone_start : end_idx + 1]
 
-            # Accumulation criteria: Price range < accumulation_boundary_percent (default 2%)
-            if range_percent < self.accumulation_boundary_percent:
-                zone_start = i - lookback
-                zone_end = i
+                # Check if this window is a true accumulation zone (oscillation, not trend)
+                if self._is_accumulation_zone(window_df, symbol):
+                    best_end = end_idx
+                else:
+                    # No longer accumulation, stop expanding
+                    break
 
-                # Check if this overlaps with existing zone
-                merged = False
-                for zone in accumulation_zones:
-                    if (
-                        zone["end_index"] >= zone_start - 5  # Allow 5 candle gap
-                        and zone_start <= zone["end_index"] + 5
-                    ):
-                        # Extend existing zone
-                        zone["end_index"] = max(zone["end_index"], zone_end)
-                        zone["duration"] = zone["end_index"] - zone["start_index"] + 1
-                        zone["price_range"] = [
-                            min(zone["price_range"][0], window_df["low"].min()),
-                            max(zone["price_range"][1], window_df["high"].max()),
-                        ]
-                        merged = True
-                        self.logger.debug(
-                            f"[{symbol}] 🔗 Merged accumulation zone: candles {zone_start}-{zone_end}, "
-                            f"range={range_percent * 100:.2f}%, price={window_df['low'].min():.6f}-{window_df['high'].max():.6f}"
-                        )
-                        break
+            # If we found a valid zone (at least min_duration candles)
+            if best_end >= zone_start + min_duration - 1:
+                zone_end = best_end
+                window_df = df.iloc[zone_start : zone_end + 1]
 
-                if not merged:
-                    zones_found += 1
-                    accumulation_zones.append(
-                        {
-                            "start_index": zone_start,
-                            "end_index": zone_end,
-                            "duration": lookback + 1,
-                            "price_range": [
-                                window_df["low"].min(),
-                                window_df["high"].max(),
-                            ],
-                        }
-                    )
-                    self.logger.debug(
-                        f"[{symbol}] ✅ Found accumulation zone #{zones_found}: candles {zone_start}-{zone_end}, "
-                        f"range={range_percent * 100:.2f}%, price={window_df['low'].min():.6f}-{window_df['high'].max():.6f}"
-                    )
+                # Calculate final range
+                price_range = window_df["high"].max() - window_df["low"].min()
+                avg_price = window_df["close"].mean()
+                range_percent = price_range / avg_price if avg_price > 0 else 0
+
+                # NO MERGING - Just add the zone as-is
+                zones_found += 1
+                accumulation_zones.append(
+                    {
+                        "start_index": zone_start,
+                        "end_index": zone_end,
+                        "duration": zone_end - zone_start + 1,
+                        "price_range": [
+                            window_df["low"].min(),
+                            window_df["high"].max(),
+                        ],
+                    }
+                )
+                self.logger.debug(
+                    f"[{symbol}] ✅ Found accumulation zone #{zones_found}: candles {zone_start}-{zone_end}, "
+                    f"range={range_percent * 100:.2f}%, price={window_df['low'].min():.6f}-{window_df['high'].max():.6f} (OSCILLATION detected)"
+                )
+
+                # Move past this zone
+                i = zone_end + 1
+            else:
+                # No valid zone found, move to next position
+                i += 1
 
         # Filter zones that are too short (minimum 15 candles)
         before_filter = len(accumulation_zones)
@@ -192,14 +286,21 @@ class VolumeProfileStrategy:
                 f"[{symbol}] 🗑️  Filtered out {filtered_out} zone(s) with duration < 15 candles"
             )
 
+        # Sort zones by end_index (most recent first) to ensure we can select the latest one
+        accumulation_zones.sort(key=lambda z: z["end_index"])
+
         self.logger.info(
             f"[{symbol}] 📈 Found {len(accumulation_zones)} accumulation zone(s) after filtering"
         )
         for idx, zone in enumerate(accumulation_zones, 1):
-            self.logger.debug(
+            self.logger.info(
                 f"[{symbol}]   Zone {idx}: candles {zone['start_index']}-{zone['end_index']} "
                 f"(duration={zone['duration']}), price range: {zone['price_range'][0]:.6f}-{zone['price_range'][1]:.6f}"
             )
+            if idx == len(accumulation_zones):
+                self.logger.info(
+                    f"[{symbol}]   ⭐ Zone {idx} is the MOST RECENT (will be used)"
+                )
 
         return accumulation_zones
 
@@ -338,69 +439,6 @@ class VolumeProfileStrategy:
         )
         return None
 
-    def _detect_sudden_trend(
-        self, df: pd.DataFrame, symbol: str, lookback: Optional[int] = None
-    ) -> Optional[Dict]:
-        """
-        Detect if there was a sudden trend in the data.
-
-        Args:
-            df: DataFrame with OHLC data
-            symbol: Trading symbol for logging
-            lookback: Number of candles to analyze
-
-        Returns:
-            Dict with trend info or None
-        """
-        self.logger.debug(
-            f"[{symbol}] 🔍 STEP 2: Detecting sudden trend (lookback={lookback or self.trend_lookback}, "
-            f"min_move={self.trend_min_move_from_poc_percent * 100:.1f}%)"
-        )
-
-        if lookback is None:
-            lookback = self.trend_lookback
-
-        if lookback is None:
-            lookback = 20  # Default fallback
-
-        if len(df) < lookback * 2:
-            self.logger.debug(
-                f"[{symbol}] ❌ Insufficient data for trend detection ({len(df)} < {lookback * 2})"
-            )
-            return None
-
-        # Analyze recent candles for trend
-        recent_df = df.tail(lookback)
-        start_price = recent_df.iloc[0]["close"]
-        end_price = recent_df.iloc[-1]["close"]
-        price_change = (end_price - start_price) / start_price
-
-        self.logger.debug(
-            f"[{symbol}] 📊 Recent {lookback} candles: {start_price:.6f} → {end_price:.6f} "
-            f"({price_change * 100:+.2f}%)"
-        )
-
-        # Check for significant trend (at least 2.5% move)
-        if abs(price_change) >= self.trend_min_move_from_poc_percent:
-            direction = "up" if price_change > 0 else "down"
-            trend_info = {
-                "direction": direction,
-                "start_index": len(df) - lookback,
-                "end_index": len(df) - 1,
-                "price_change_percent": abs(price_change),
-            }
-            self.logger.info(
-                f"[{symbol}] ✅ SUDDEN {direction.upper()}TREND detected: {abs(price_change) * 100:.2f}% move "
-                f"(candles {trend_info['start_index']}-{trend_info['end_index']})"
-            )
-            return trend_info
-
-        self.logger.debug(
-            f"[{symbol}] ❌ No sudden trend: {abs(price_change) * 100:.2f}% move below threshold "
-            f"({self.trend_min_move_from_poc_percent * 100:.1f}%)"
-        )
-        return None
-
     def _calculate_volume_profile_for_period(
         self, df: pd.DataFrame, start_idx: int, end_idx: int, symbol: str
     ) -> Optional[Dict]:
@@ -416,8 +454,9 @@ class VolumeProfileStrategy:
         Returns:
             Dict with poc, value_area_low, value_area_high or None
         """
+        num_candles = end_idx - start_idx + 1
         self.logger.debug(
-            f"[{symbol}] 📊 Calculating volume profile for period: candles {start_idx}-{end_idx} ({end_idx - start_idx + 1} candles)"
+            f"[{symbol}] 📊 Calculating volume profile for period: candles {start_idx}-{end_idx} ({num_candles} candles)"
         )
 
         if start_idx < 0 or end_idx >= len(df) or start_idx > end_idx:
@@ -433,11 +472,52 @@ class VolumeProfileStrategy:
             )
             return None
 
+        # Extract time range from DataFrame index (datetime index)
+        num_candles = len(period_df)
+        try:
+            if isinstance(period_df.index, pd.DatetimeIndex):
+                start_time = period_df.index[0]
+                end_time = period_df.index[-1]
+                time_range_str = f"{start_time.strftime('%Y-%m-%d %H:%M:%S')} to {end_time.strftime('%Y-%m-%d %H:%M:%S')}"
+                duration_hours = (end_time - start_time).total_seconds() / 3600
+                time_duration_str = f"{duration_hours:.1f} hours"
+            else:
+                # If index is not datetime, calculate approximate time based on 15-minute candles
+                duration_minutes = num_candles * 15
+                duration_hours = duration_minutes / 60
+                time_duration_str = f"{duration_hours:.1f} hours (approx, {num_candles} × 15min candles)"
+                time_range_str = f"Approximate duration: {time_duration_str}"
+        except Exception as e:
+            # Fallback if time extraction fails
+            duration_minutes = num_candles * 15
+            duration_hours = duration_minutes / 60
+            time_duration_str = (
+                f"{duration_hours:.1f} hours (approx, {num_candles} × 15min candles)"
+            )
+            time_range_str = f"Approximate duration: {time_duration_str}"
+            self.logger.debug(f"[{symbol}] ⚠️  Could not extract exact timestamps: {e}")
+
+        self.logger.info(f"[{symbol}] 📅 Volume Profile Calculation Period:")
+        self.logger.info(
+            f"[{symbol}]    Candle Range: {start_idx} to {end_idx} ({num_candles} candles)"
+        )
+        self.logger.info(f"[{symbol}]    Time Range: {time_range_str}")
+
         from bot.indicators.volume_profile import VolumeProfile
         import numpy as np
 
         # Calculate VAL/VAH using standard volume profile
-        vp = VolumeProfile(window=len(period_df), bins=24, logger=self.logger)
+        # Adjust bins based on data size: use fewer bins for smaller datasets
+        num_candles = len(period_df)
+        if num_candles < 24:
+            # For small datasets (12-23 candles), use fewer bins to avoid "insufficient data" error
+            bins = max(
+                12, num_candles
+            )  # Use at least 12 bins, but not more than available candles
+        else:
+            bins = 24  # Standard 24 bins for larger datasets
+
+        vp = VolumeProfile(window=len(period_df), bins=bins, logger=self.logger)
         volume_profile = vp.compute(period_df)
 
         if not volume_profile:
@@ -501,11 +581,25 @@ class VolumeProfileStrategy:
             "poc": poc_price,
             "value_area_low": volume_profile["value_area_low"],
             "value_area_high": volume_profile["value_area_high"],
+            "candle_start": start_idx,
+            "candle_end": end_idx,
+            "num_candles": num_candles,
         }
+
+        # Add time range to result if available
+        try:
+            if isinstance(period_df.index, pd.DatetimeIndex):
+                result["time_start"] = period_df.index[0]
+                result["time_end"] = period_df.index[-1]
+        except Exception:
+            pass
 
         self.logger.info(
             f"[{symbol}] ✅ Volume profile calculated: POC={result['poc']:.6f}, "
             f"VAL={result['value_area_low']:.6f}, VAH={result['value_area_high']:.6f}"
+        )
+        self.logger.info(
+            f"[{symbol}] 📊 Based on: Candles {start_idx}-{end_idx} ({num_candles} candles) | {time_range_str}"
         )
 
         return result
@@ -560,12 +654,15 @@ class VolumeProfileStrategy:
                 & (historical_df["low"] >= level_price - tolerance)
             ]
 
-        if len(touches) > 0:
+        if touches is not None and len(touches) > 0:
             # Find the most recent touch
-            most_recent_touch_idx = touches.index[-1]
+            most_recent_touch_idx = (
+                touches.index[-1] if hasattr(touches, "index") else None
+            )
             most_recent_touch_time = (
                 historical_df.loc[most_recent_touch_idx, "timestamp"]
-                if "timestamp" in historical_df.columns
+                if most_recent_touch_idx is not None
+                and "timestamp" in historical_df.columns
                 else "N/A"
             )
 
@@ -591,24 +688,33 @@ class VolumeProfileStrategy:
         vah: float,
         current_price: float,
         symbol: str,
+        trend_end_index: Optional[int] = None,
     ) -> Optional[Dict]:
         """
-        Check if price has returned to VAL/VAH after moving at least 2% from POC.
+        STEP 4: Check if price has moved back to accumulation (VAL/VAH) after trend.
+
+        This checks:
+        1. Price moved at least 2% from POC (after trend)
+        2. Price returned to VAL/VAH (accumulation zone boundaries)
+        3. Price approached from correct direction (above for VAH, below for VAL)
 
         Args:
             df: DataFrame with OHLC data
-            poc: Point of Control
-            val: Value Area Low
-            vah: Value Area High
+            poc: Point of Control (from accumulation + trend)
+            val: Value Area Low (from accumulation + trend)
+            vah: Value Area High (from accumulation + trend)
             current_price: Current market price
             symbol: Trading symbol for logging
 
         Returns:
             Dict with signal info (side, level, entry_price) or None
         """
+        self.logger.info(f"[{symbol}] {'-' * 80}")
+        self.logger.info(
+            f"[{symbol}] 🔍 STEP 4: CHECKING IF PRICE MOVED BACK TO ACCUMULATION (VAL/VAH)"
+        )
         self.logger.debug(
-            f"[{symbol}] 🔍 STEP 3: Checking price return to level "
-            f"(current={current_price:.6f}, POC={poc:.6f}, VAL={val:.6f}, VAH={vah:.6f})"
+            f"[{symbol}] Current price: {current_price:.6f}, POC: {poc:.6f}, VAL: {val:.6f}, VAH: {vah:.6f}"
         )
 
         # Check if price moved at least min_price_move_from_poc_percent from POC
@@ -638,26 +744,52 @@ class VolumeProfileStrategy:
 
         # Check if current price is near VAL or VAH
         # For LONG: Price approaching VAH from above (mean reversion)
+        # Price should be at or above VAH (within tolerance) when placing limit order
         distance_to_vah = abs(current_price - vah) / vah
         self.logger.debug(
             f"[{symbol}] 📍 Distance to VAH: {distance_to_vah * 100:.3f}% "
             f"(tolerance: {self.entry_tolerance_above_vah_percent * 100:.1f}%)"
         )
 
+        # For LONG: Price should be at or above VAH (within tolerance)
+        # AND should have come from above (recent high > VAH)
+        # This ensures the limit order at VAH can fill when price bounces
         if (
-            current_price >= vah
+            current_price
+            >= vah
+            * (
+                1 - self.entry_tolerance_above_vah_percent
+            )  # Allow slight below for tolerance
             and distance_to_vah <= self.entry_tolerance_above_vah_percent
         ):
             # Check if price came from above (recent high was above VAH)
-            recent_high = float(recent_df["high"].max())
+            recent_high_val = recent_df["high"].max()
+            recent_high = (
+                float(recent_high_val) if recent_high_val is not None else float("inf")
+            )
             self.logger.debug(
                 f"[{symbol}] 📈 Recent high: {recent_high:.6f}, VAH: {vah:.6f}"
             )
 
             if recent_high > vah * 1.01:  # Price was at least 1% above VAH recently
-                # Check if price has already touched this VAH level before
-                if self._has_price_already_touched_level(
-                    df, "VAH", vah, self.entry_tolerance_above_vah_percent, symbol
+                # Check if price has already touched this VAH level AFTER the trend ended
+                # Only check from trend_end_index onwards (not before accumulation)
+                if trend_end_index is not None and trend_end_index < len(df) - 1:
+                    # Only check candles after trend ended (exclude current candle)
+                    df_after_trend = (
+                        df.iloc[trend_end_index + 1 : -1]
+                        if len(df) > trend_end_index + 2
+                        else pd.DataFrame()
+                    )
+                else:
+                    df_after_trend = df.iloc[:-1] if len(df) > 1 else pd.DataFrame()
+
+                if len(df_after_trend) > 0 and self._has_price_already_touched_level(
+                    df_after_trend,
+                    "VAH",
+                    vah,
+                    self.entry_tolerance_above_vah_percent,
+                    symbol,
                 ):
                     self.logger.info(
                         f"[{symbol}] ❌ Skipping LONG signal: VAH {vah:.6f} was already tested before. "
@@ -685,26 +817,52 @@ class VolumeProfileStrategy:
                 )
 
         # For SHORT: Price approaching VAL from below (mean reversion)
+        # Price should be at or below VAL (within tolerance) when placing limit order
         distance_to_val = abs(current_price - val) / val
         self.logger.debug(
             f"[{symbol}] 📍 Distance to VAL: {distance_to_val * 100:.3f}% "
             f"(tolerance: {self.entry_tolerance_below_val_percent * 100:.1f}%)"
         )
 
+        # For SHORT: Price should be at or below VAL (within tolerance)
+        # AND should have come from below (recent low < VAL)
+        # This ensures the limit order at VAL can fill when price bounces
         if (
-            current_price <= val
+            current_price
+            <= val
+            * (
+                1 + self.entry_tolerance_below_val_percent
+            )  # Allow slight above for tolerance
             and distance_to_val <= self.entry_tolerance_below_val_percent
         ):
             # Check if price came from below (recent low was below VAL)
-            recent_low = float(recent_df["low"].min())
+            recent_low_val = recent_df["low"].min()
+            recent_low = (
+                float(recent_low_val) if recent_low_val is not None else float("-inf")
+            )
             self.logger.debug(
                 f"[{symbol}] 📉 Recent low: {recent_low:.6f}, VAL: {val:.6f}"
             )
 
             if recent_low < val * 0.99:  # Price was at least 1% below VAL recently
-                # Check if price has already touched this VAL level before
-                if self._has_price_already_touched_level(
-                    df, "VAL", val, self.entry_tolerance_below_val_percent, symbol
+                # Check if price has already touched this VAL level AFTER the trend ended
+                # Only check from trend_end_index onwards (not before accumulation)
+                if trend_end_index is not None and trend_end_index < len(df) - 1:
+                    # Only check candles after trend ended (exclude current candle)
+                    df_after_trend = (
+                        df.iloc[trend_end_index + 1 : -1]
+                        if len(df) > trend_end_index + 2
+                        else pd.DataFrame()
+                    )
+                else:
+                    df_after_trend = df.iloc[:-1] if len(df) > 1 else pd.DataFrame()
+
+                if len(df_after_trend) > 0 and self._has_price_already_touched_level(
+                    df_after_trend,
+                    "VAL",
+                    val,
+                    self.entry_tolerance_below_val_percent,
+                    symbol,
                 ):
                     self.logger.info(
                         f"[{symbol}] ❌ Skipping SHORT signal: VAL {val:.6f} was already tested before. "
@@ -790,10 +948,12 @@ class VolumeProfileStrategy:
     ) -> Optional[Dict]:
         """
         Identify Strategy 1: Reversion s/r setup
-        1. Find accumulation zone
-        2. Detect trend after accumulation (moved 2.5%+ from POC)
-        3. Calculate VAH/VAL/POC for accumulation + trend period
-        4. Check if price returned to VAL/VAH
+
+        Sequence:
+        1. FIRST: Find accumulation zone (price within 2% boundary)
+        2. THEN: Detect sudden trend after accumulation (moved 2.5%+ from POC)
+        3. Calculate VAH/VAL/POC from accumulation + trend candles
+        4. Check if price moved back to accumulation (VAL/VAH) after trend
 
         Args:
             df: DataFrame with OHLC data
@@ -804,15 +964,53 @@ class VolumeProfileStrategy:
             Dict with strategy info or None
         """
         self.logger.info(f"[{symbol}] 🎯 STRATEGY 1: Analyzing Reversion s/r setup")
+        self.logger.info(
+            f"[{symbol}] 📋 Sequence: Accumulation → Sudden Trend → Price Returns to Accumulation"
+        )
 
         if not accumulation_zones:
             self.logger.debug(f"[{symbol}] ❌ No accumulation zones for Strategy 1")
             return None
 
-        # Use the most recent accumulation zone
-        accumulation_zone = accumulation_zones[-1]
+        # STEP 1: Find the most recent VALID accumulation zone
+        # A valid zone must:
+        # 1. Be large enough for volume profile (>= 12 candles)
+        # 2. End before the last candle (need data after for trend detection)
+        min_candles_for_vp = 12  # Minimum candles for volume profile calculation
+        accumulation_zone = None
+
+        # Iterate backwards through zones to find the first valid one
+        for zone in reversed(accumulation_zones):
+            # Check if zone is large enough
+            if zone["duration"] < min_candles_for_vp:
+                self.logger.debug(
+                    f"[{symbol}] ⚠️  Skipping zone {zone['start_index']}-{zone['end_index']}: "
+                    f"too small ({zone['duration']} < {min_candles_for_vp} candles)"
+                )
+                continue
+
+            # Check if zone ends before last candle
+            if zone["end_index"] >= len(df) - 1:
+                self.logger.debug(
+                    f"[{symbol}] ⚠️  Skipping zone {zone['start_index']}-{zone['end_index']}: "
+                    f"ends at last candle (no trend data available)"
+                )
+                continue
+
+            # Found a valid zone
+            accumulation_zone = zone
+            break
+
+        if accumulation_zone is None:
+            self.logger.debug(
+                f"[{symbol}] ❌ No valid accumulation zone found (all zones too small or end at last candle)"
+            )
+            return None
+
+        self.logger.info(f"[{symbol}] {'=' * 80}")
+        self.logger.info(f"[{symbol}] ✅ STEP 1: ACCUMULATION FOUND")
         self.logger.info(
-            f"[{symbol}] 📍 Using most recent accumulation zone: candles {accumulation_zone['start_index']}-{accumulation_zone['end_index']} "
+            f"[{symbol}] 📍 Accumulation zone: candles {accumulation_zone['start_index']}-{accumulation_zone['end_index']} "
             f"(duration={accumulation_zone['duration']}, price_range={accumulation_zone['price_range'][0]:.6f}-{accumulation_zone['price_range'][1]:.6f})"
         )
 
@@ -829,24 +1027,36 @@ class VolumeProfileStrategy:
         poc = accumulation_vp["poc"]
         self.logger.info(f"[{symbol}] 📊 Accumulation zone POC: {poc:.6f}")
 
-        # Detect trend after accumulation
+        # STEP 2: Detect sudden trend after accumulation
+        self.logger.info(f"[{symbol}] {'-' * 80}")
+        self.logger.info(
+            f"[{symbol}] 🔍 STEP 2: DETECTING SUDDEN TREND AFTER ACCUMULATION"
+        )
         trend = self._detect_trend_after_accumulation(
             df, accumulation_zone, poc, symbol
         )
         if not trend:
-            self.logger.debug(
-                f"[{symbol}] ❌ No trend detected after accumulation for Strategy 1"
+            self.logger.info(
+                f"[{symbol}] ❌ No sudden trend detected after accumulation - Strategy 1 pattern incomplete"
             )
             return None
 
-        # Calculate VAH/VAL/POC for accumulation + trend period
+        self.logger.info(f"[{symbol}] ✅ STEP 2: SUDDEN TREND DETECTED")
+
+        # STEP 3: Calculate VAH/VAL/POC for accumulation + trend period
         # Period: from accumulation start to trend end
+        self.logger.info(f"[{symbol}] {'-' * 80}")
+        self.logger.info(
+            f"[{symbol}] 📊 STEP 3: CALCULATING POC/VAH/VAL FROM ACCUMULATION + TREND CANDLES"
+        )
         period_start = accumulation_zone["start_index"]
         period_end = trend["end_index"]
 
         self.logger.info(
-            f"[{symbol}] 📊 Calculating volume profile for full period: "
-            f"accumulation ({period_start}-{accumulation_zone['end_index']}) + trend ({trend['start_index']}-{period_end})"
+            f"[{symbol}] 📊 Period: accumulation ({period_start}-{accumulation_zone['end_index']}) + trend ({trend['start_index']}-{period_end})"
+        )
+        self.logger.info(
+            f"[{symbol}] 📊 Total candles for volume profile: {period_end - period_start + 1}"
         )
 
         period_vp = self._calculate_volume_profile_for_period(
@@ -869,98 +1079,57 @@ class VolumeProfileStrategy:
             "period_end": period_end,
         }
 
+        self.logger.info(f"[{symbol}] ✅ STEP 3: VOLUME PROFILE CALCULATED")
         self.logger.info(
-            f"[{symbol}] ✅ Strategy 1 pattern identified: POC={result['poc']:.6f}, "
-            f"VAL={result['val']:.6f}, VAH={result['vah']:.6f}"
+            f"[{symbol}] 📊 POC={result['poc']:.6f}, VAL={result['val']:.6f}, VAH={result['vah']:.6f}"
         )
 
-        return result
-
-    def _identify_strategy_2_pattern(
-        self, df: pd.DataFrame, accumulation_zones: List[Dict], symbol: str
-    ) -> Optional[Dict]:
-        """
-        Identify Strategy 2: Reversion in Trend setup
-        1. Detect sudden trend
-        2. Find accumulation within trend
-        3. Accumulation becomes support/resistance
-        4. Check if price returned to VAL/VAH
-
-        Args:
-            df: DataFrame with OHLC data
-            accumulation_zones: List of accumulation zones
-            symbol: Trading symbol for logging
-
-        Returns:
-            Dict with strategy info or None
-        """
-        self.logger.info(
-            f"[{symbol}] 🎯 STRATEGY 2: Analyzing Reversion in Trend setup"
-        )
-
-        # Detect sudden trend
-        trend = self._detect_sudden_trend(df, symbol)
-        if not trend:
-            self.logger.debug(f"[{symbol}] ❌ No sudden trend detected for Strategy 2")
-            return None
-
-        # Find accumulation zones within the trend period
-        trend_start = trend["start_index"]
-        trend_end = trend["end_index"]
-
-        self.logger.debug(
-            f"[{symbol}] 🔍 Looking for accumulation zones within trend period: "
-            f"candles {trend_start}-{trend_end}"
-        )
-
-        relevant_zones = [
-            zone
-            for zone in accumulation_zones
-            if (zone["start_index"] >= trend_start and zone["end_index"] <= trend_end)
-            or (zone["start_index"] <= trend_end and zone["end_index"] >= trend_start)
-        ]
-
-        self.logger.debug(
-            f"[{symbol}] 📊 Found {len(relevant_zones)} accumulation zone(s) within trend period"
-        )
-
-        if not relevant_zones:
-            self.logger.debug(
-                f"[{symbol}] ❌ No accumulation zones found within trend period"
+        # Log detailed candle and time range information
+        period_vp_info = period_vp
+        if period_vp_info:
+            candle_start = period_vp_info.get("candle_start", period_start)
+            candle_end = period_vp_info.get("candle_end", period_end)
+            num_candles = period_vp_info.get(
+                "num_candles", period_end - period_start + 1
             )
-            return None
 
-        # Use the most relevant accumulation zone (closest to trend end)
-        accumulation_zone = max(relevant_zones, key=lambda z: z["end_index"])
-        self.logger.info(
-            f"[{symbol}] 📍 Using accumulation zone within trend: candles {accumulation_zone['start_index']}-{accumulation_zone['end_index']} "
-            f"(duration={accumulation_zone['duration']}, price_range={accumulation_zone['price_range'][0]:.6f}-{accumulation_zone['price_range'][1]:.6f})"
-        )
+            # Try to get time range from period_vp or calculate from df
+            time_info = ""
+            try:
+                if "time_start" in period_vp_info and "time_end" in period_vp_info:
+                    start_time = period_vp_info["time_start"]
+                    end_time = period_vp_info["time_end"]
+                    if isinstance(start_time, pd.Timestamp) and isinstance(
+                        end_time, pd.Timestamp
+                    ):
+                        time_info = f" | Time: {start_time.strftime('%Y-%m-%d %H:%M:%S')} to {end_time.strftime('%Y-%m-%d %H:%M:%S')}"
+                elif isinstance(df.index, pd.DatetimeIndex):
+                    start_time = df.index[candle_start]
+                    end_time = df.index[candle_end]
+                    time_info = f" | Time: {start_time.strftime('%Y-%m-%d %H:%M:%S')} to {end_time.strftime('%Y-%m-%d %H:%M:%S')}"
+                else:
+                    duration_hours = (num_candles * 15) / 60
+                    time_info = f" | Duration: ~{duration_hours:.1f} hours ({num_candles} × 15min candles)"
+            except Exception:
+                duration_hours = (num_candles * 15) / 60
+                time_info = f" | Duration: ~{duration_hours:.1f} hours ({num_candles} × 15min candles)"
 
-        # Calculate VAH/VAL/POC for accumulation zone
-        accumulation_vp = self._calculate_volume_profile_for_period(
-            df, accumulation_zone["start_index"], accumulation_zone["end_index"], symbol
-        )
-        if not accumulation_vp:
-            self.logger.debug(
-                f"[{symbol}] ❌ Failed to calculate accumulation zone volume profile"
+            self.logger.info(f"[{symbol}] 📊 Volume Profile Calculation Details:")
+            self.logger.info(
+                f"[{symbol}]    Candles: {candle_start} to {candle_end} ({num_candles} candles){time_info}"
             )
-            return None
-
-        result = {
-            "strategy_type": "reversion_in_trend_setup",
-            "trend": trend,
-            "accumulation_zone": accumulation_zone,
-            "poc": accumulation_vp["poc"],
-            "val": accumulation_vp["value_area_low"],
-            "vah": accumulation_vp["value_area_high"],
-            "period_start": accumulation_zone["start_index"],
-            "period_end": accumulation_zone["end_index"],
-        }
+            self.logger.info(
+                f"[{symbol}]    Accumulation: candles {period_start}-{accumulation_zone['end_index']}"
+            )
+            self.logger.info(
+                f"[{symbol}]    Trend: candles {trend['start_index']}-{period_end}"
+            )
 
         self.logger.info(
-            f"[{symbol}] ✅ Strategy 2 pattern identified: POC={result['poc']:.6f}, "
-            f"VAL={result['val']:.6f}, VAH={result['vah']:.6f}"
+            f"[{symbol}] 📋 Strategy 1 pattern complete: Accumulation ✓ → Sudden Trend ✓ → Volume Profile ✓"
+        )
+        self.logger.info(
+            f"[{symbol}] ⏭️  Next: Check if price moved back to accumulation (VAL/VAH)"
         )
 
         return result
@@ -1025,6 +1194,7 @@ class VolumeProfileStrategy:
                 return None
 
             # Try Strategy 1: Reversion s/r setup
+            # Sequence: Accumulation → Sudden Trend → Price Returns to Accumulation
             self.logger.info(f"[{symbol}] {'-' * 80}")
             strategy_1_info = self._identify_strategy_1_pattern(
                 df, accumulation_zones, symbol
@@ -1034,9 +1204,23 @@ class VolumeProfileStrategy:
                 vah = strategy_1_info["vah"]
                 poc = strategy_1_info["poc"]
 
-                # Check if price returned to VAL/VAH
+                # STEP 4: Check if price moved back to accumulation (VAL/VAH) after trend
+                self.logger.info(
+                    f"[{symbol}] 📋 Pattern identified: Accumulation ✓ → Sudden Trend ✓ → Volume Profile ✓"
+                )
+                self.logger.info(
+                    f"[{symbol}] 🔍 Now checking if price moved back to accumulation zone..."
+                )
+                # Pass trend end index so we only check "already tested" AFTER trend ended
+                trend_end_index = strategy_1_info.get("period_end", len(df) - 1)
                 touch_signal = self._check_price_return_to_level(
-                    df, poc, val, vah, current_price, symbol
+                    df,
+                    poc,
+                    val,
+                    vah,
+                    current_price,
+                    symbol,
+                    trend_end_index=trend_end_index,
                 )
 
                 if touch_signal:
@@ -1096,80 +1280,8 @@ class VolumeProfileStrategy:
             else:
                 self.logger.info(f"[{symbol}] ❌ Strategy 1 pattern not identified")
 
-            # Try Strategy 2: Reversion in Trend setup
-            self.logger.info(f"[{symbol}] {'-' * 80}")
-            strategy_2_info = self._identify_strategy_2_pattern(
-                df, accumulation_zones, symbol
-            )
-            if strategy_2_info:
-                val = strategy_2_info["val"]
-                vah = strategy_2_info["vah"]
-                poc = strategy_2_info["poc"]
-
-                # Check if price returned to VAL/VAH
-                touch_signal = self._check_price_return_to_level(
-                    df, poc, val, vah, current_price, symbol
-                )
-
-                if touch_signal:
-                    # Calculate risk management levels
-                    risk_levels = self._calculate_stop_loss_take_profit(
-                        touch_signal, val, vah, symbol
-                    )
-
-                    # Create signal
-                    signal = {
-                        "symbol": symbol,
-                        "side": touch_signal["signal"],
-                        "entry_price": touch_signal["entry_price"],
-                        "stop_loss": risk_levels["stop_loss"],
-                        "take_profit": risk_levels["take_profit"],
-                        "signal_type": "reversion_in_trend_setup",
-                        "volume_profile": {
-                            "val": val,
-                            "vah": vah,
-                            "poc": poc,
-                            "touch_level": touch_signal["level"],
-                            "touch_price": touch_signal["level_price"],
-                        },
-                        "confidence": 0.85,
-                        "timestamp": datetime.now(),
-                    }
-
-                    self.logger.info(f"[{symbol}] {'=' * 80}")
-                    self.logger.info(
-                        f"[{symbol}] 🎯✅ STRATEGY 2 SIGNAL GENERATED: Reversion in Trend setup"
-                    )
-                    self.logger.info(
-                        f"[{symbol}]    Direction: {signal['side'].upper()}"
-                    )
-                    self.logger.info(
-                        f"[{symbol}]    Entry Price: {signal['entry_price']:.6f}"
-                    )
-                    self.logger.info(
-                        f"[{symbol}]    Stop Loss: {risk_levels['stop_loss']:.6f}"
-                    )
-                    self.logger.info(
-                        f"[{symbol}]    Take Profit: {risk_levels['take_profit']:.6f}"
-                    )
-                    self.logger.info(
-                        f"[{symbol}]    Volume Profile: VAL={val:.6f}, VAH={vah:.6f}, POC={poc:.6f}"
-                    )
-                    self.logger.info(
-                        f"[{symbol}]    Touch Level: {touch_signal['level']} @ {touch_signal['level_price']:.6f}"
-                    )
-                    self.logger.info(f"[{symbol}] {'=' * 80}")
-
-                    return signal
-                else:
-                    self.logger.info(
-                        f"[{symbol}] ❌ Strategy 2 pattern found but price not at VAL/VAH entry level"
-                    )
-            else:
-                self.logger.info(f"[{symbol}] ❌ Strategy 2 pattern not identified")
-
             self.logger.info(
-                f"[{symbol}] ❌ No signal generated for {symbol} - neither strategy pattern matched"
+                f"[{symbol}] ❌ No signal generated for {symbol} - strategy pattern not matched"
             )
             return None
 
