@@ -520,7 +520,10 @@ strategy:
     # MEAN REVERSION STRATEGY PARAMETERS
     # =========================
     # Accumulation zone detection
-    accumulation_boundary_percent: 0.02  # 2% boundary for accumulation detection (configurable)
+    accumulation_boundary_percent: 0.02  # 2% boundary for accumulation detection (legacy, kept for compatibility)
+    accumulation_overlap_percent: 0.90  # 90% of consecutive bar pairs must overlap (configurable)
+    accumulation_min_bars: 20  # Minimum number of bars required for accumulation zone (configurable)
+    accumulation_max_range_percent: 0.01  # Price range must be within 1% (no clear trend, consolidation only) (configurable)
     
     # Trend detection
     trend_min_move_from_poc_percent: 0.015  # 1.5% minimum move from POC to qualify as trend (configurable)

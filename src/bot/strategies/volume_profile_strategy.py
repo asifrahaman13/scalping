@@ -57,7 +57,16 @@ class VolumeProfileStrategy:
         # Mean reversion strategy parameters
         self.accumulation_boundary_percent = strategy_config.get(
             "accumulation_boundary_percent", 0.02
-        )  # 2%
+        )  # 2% (legacy, kept for compatibility)
+        self.accumulation_overlap_percent = strategy_config.get(
+            "accumulation_overlap_percent", 0.90
+        )  # 90% of bars must overlap
+        self.accumulation_min_bars = strategy_config.get(
+            "accumulation_min_bars", 20
+        )  # Minimum 20 bars for accumulation
+        self.accumulation_max_range_percent = strategy_config.get(
+            "accumulation_max_range_percent", 0.01
+        )  # Price range must be within 1% (no clear trend)
         self.trend_min_move_from_poc_percent = strategy_config.get(
             "trend_min_move_from_poc_percent", 0.025
         )  # 2.5%
@@ -91,13 +100,13 @@ class VolumeProfileStrategy:
 
     def _is_accumulation_zone(self, window_df: pd.DataFrame, symbol: str) -> bool:
         """
-        Check if a window represents a true accumulation zone (oscillation, not trend).
+        Check if a window represents a true accumulation zone based on overlapping bars + price range.
 
         Accumulation means:
-        - Price oscillates/bounces within the range (not trending)
-        - Price hits both upper and lower boundaries
-        - Multiple direction changes (up and down movements)
-        - No clear directional trend
+        - At least accumulation_min_bars bars
+        - At least accumulation_overlap_percent (e.g., 90%) of consecutive bar pairs overlap
+        - Price range must be within accumulation_max_range_percent (e.g., 1%) - no clear trend
+        - Two bars overlap if their high/low ranges intersect
 
         Args:
             window_df: DataFrame slice to check
@@ -106,93 +115,70 @@ class VolumeProfileStrategy:
         Returns:
             True if this is a true accumulation zone, False otherwise
         """
-        if len(window_df) < 10:
+        if len(window_df) < self.accumulation_min_bars:
             return False
 
-        # Calculate price range
+        # Check 1: Price range must be within 1% (no clear trend)
         price_range = window_df["high"].max() - window_df["low"].min()
         avg_price = window_df["close"].mean()
         range_percent = price_range / avg_price if avg_price > 0 else float("inf")
 
-        # First check: Price must be within 2% boundary
-        if range_percent >= self.accumulation_boundary_percent:
+        if range_percent > self.accumulation_max_range_percent:
+            self.logger.debug(
+                f"[{symbol}] ❌ Not accumulation: Price range {range_percent * 100:.2f}% > "
+                f"{self.accumulation_max_range_percent * 100:.1f}% (trending, not consolidating)"
+            )
             return False
 
-        # Get price boundaries
-        range_low = window_df["low"].min()
-        range_high = window_df["high"].max()
-        range_mid = (range_low + range_high) / 2
-        range_size = range_high - range_low
+        # Check 2: How many consecutive bar pairs overlap
+        overlapping_pairs = 0
+        total_pairs = len(window_df) - 1
 
-        # Check 1: Price should hit both upper and lower parts of the range
-        # Define upper 30% and lower 30% of the range
-        upper_threshold = range_mid + (range_size * 0.3)
-        lower_threshold = range_mid - (range_size * 0.3)
+        for i in range(total_pairs):
+            bar1 = window_df.iloc[i]
+            bar2 = window_df.iloc[i + 1]
 
-        touches_upper = (window_df["high"] >= upper_threshold).sum()
-        touches_lower = (window_df["low"] <= lower_threshold).sum()
+            # Two bars overlap if their high/low ranges intersect
+            # Bar A overlaps with Bar B if: max(low_A, low_B) <= min(high_A, high_B)
+            bar1_low = float(bar1["low"])
+            bar1_high = float(bar1["high"])
+            bar2_low = float(bar2["low"])
+            bar2_high = float(bar2["high"])
 
-        if touches_upper < 2 or touches_lower < 2:
-            # Price didn't bounce between upper and lower parts
-            return False
+            # Check if ranges overlap
+            overlap_low = max(bar1_low, bar2_low)
+            overlap_high = min(bar1_high, bar2_high)
 
-        # Check 2: Count direction changes (oscillation indicator)
-        closes = window_df["close"].values
-        direction_changes = 0
-        prev_direction = None
+            if overlap_low <= overlap_high:
+                overlapping_pairs += 1
 
-        for i in range(1, len(closes)):
-            if closes[i] > closes[i - 1]:
-                current_direction = "up"
-            elif closes[i] < closes[i - 1]:
-                current_direction = "down"
-            else:
-                continue  # No change
+        # Calculate overlap percentage
+        overlap_percent = overlapping_pairs / total_pairs if total_pairs > 0 else 0.0
 
-            if prev_direction is not None and current_direction != prev_direction:
-                direction_changes += 1
-            prev_direction = current_direction
+        # Check if overlap percentage meets threshold
+        overlap_ok = overlap_percent >= self.accumulation_overlap_percent
+        is_accumulation = overlap_ok
 
-        # Need at least 3-4 direction changes for oscillation (bouncing)
-        min_direction_changes = max(
-            3, len(window_df) // 5
-        )  # At least 1 change per 5 candles
-        if direction_changes < min_direction_changes:
-            # Not enough oscillation - likely a trend
-            return False
+        if is_accumulation:
+            self.logger.debug(
+                f"[{symbol}] ✅ Accumulation zone: {overlapping_pairs}/{total_pairs} pairs overlap "
+                f"({overlap_percent * 100:.1f}% >= {self.accumulation_overlap_percent * 100:.1f}%), "
+                f"range={range_percent * 100:.2f}% <= {self.accumulation_max_range_percent * 100:.1f}%"
+            )
+        else:
+            self.logger.debug(
+                f"[{symbol}] ❌ Not accumulation: {overlapping_pairs}/{total_pairs} pairs overlap "
+                f"({overlap_percent * 100:.1f}% < {self.accumulation_overlap_percent * 100:.1f}%), "
+                f"range={range_percent * 100:.2f}%"
+            )
 
-        # Check 3: Net price movement should be small (not trending)
-        start_price = closes[0]
-        end_price = closes[-1]
-        net_move = abs(end_price - start_price) / start_price if start_price > 0 else 0
-
-        # Net move should be less than 50% of the range (price oscillated, not trended)
-        if net_move > (range_percent * 0.5):
-            # Price trended more than it oscillated
-            return False
-
-        # Check 4: Price should cross the midpoint multiple times (oscillation)
-        crosses_midpoint = 0
-        prev_above = None
-        for close in closes:
-            is_above = close > range_mid
-            if prev_above is not None and is_above != prev_above:
-                crosses_midpoint += 1
-            prev_above = is_above
-
-        # Should cross midpoint at least 2-3 times
-        if crosses_midpoint < 2:
-            # Price didn't oscillate around midpoint
-            return False
-
-        # All checks passed - this is a true accumulation zone
-        return True
+        return is_accumulation
 
     def _find_accumulation_zones(
         self, df: pd.DataFrame, symbol: str, lookback: Optional[int] = None
     ) -> List[Dict]:
         """
-        Find accumulation zones where price oscillates/bounces within a tight range (2% boundary).
+        Find accumulation zones where 90% of consecutive bar pairs overlap (consolidation).
 
         Accumulation = Price bouncing back and forth within range, NOT trending.
 
@@ -205,7 +191,8 @@ class VolumeProfileStrategy:
             List of accumulation zones with price ranges and indices
         """
         self.logger.debug(
-            f"[{symbol}] 🔍 STEP 1: Finding accumulation zones (boundary: {self.accumulation_boundary_percent * 100:.1f}%)"
+            f"[{symbol}] 🔍 STEP 1: Finding accumulation zones "
+            f"(overlap: {self.accumulation_overlap_percent * 100:.1f}%, min_bars: {self.accumulation_min_bars})"
         )
 
         if lookback is None:
@@ -215,11 +202,12 @@ class VolumeProfileStrategy:
             lookback = 50  # Default fallback
 
         self.logger.debug(
-            f"[{symbol}] 📊 Scanning {len(df)} candles for accumulation zones (min_duration=15, max_lookback={lookback})"
+            f"[{symbol}] 📊 Scanning {len(df)} candles for accumulation zones "
+            f"(min_duration={self.accumulation_min_bars}, max_lookback={lookback})"
         )
         accumulation_zones = []
         zones_found = 0
-        min_duration = 15  # Minimum candles for a valid accumulation zone
+        min_duration = self.accumulation_min_bars  # Use configurable minimum bars
 
         # Scan for accumulation zones
         i = 0
@@ -265,7 +253,7 @@ class VolumeProfileStrategy:
                 )
                 self.logger.debug(
                     f"[{symbol}] ✅ Found accumulation zone #{zones_found}: candles {zone_start}-{zone_end}, "
-                    f"range={range_percent * 100:.2f}%, price={window_df['low'].min():.6f}-{window_df['high'].max():.6f} (OSCILLATION detected)"
+                    f"range={range_percent * 100:.2f}%, price={window_df['low'].min():.6f}-{window_df['high'].max():.6f} (OVERLAPPING BARS detected)"
                 )
 
                 # Move past this zone
@@ -274,16 +262,16 @@ class VolumeProfileStrategy:
                 # No valid zone found, move to next position
                 i += 1
 
-        # Filter zones that are too short (minimum 15 candles)
+        # Filter zones that are too short (minimum bars from config)
         before_filter = len(accumulation_zones)
         accumulation_zones = [
-            zone for zone in accumulation_zones if zone["duration"] >= 15
+            zone for zone in accumulation_zones if zone["duration"] >= self.accumulation_min_bars
         ]
         filtered_out = before_filter - len(accumulation_zones)
 
         if filtered_out > 0:
             self.logger.debug(
-                f"[{symbol}] 🗑️  Filtered out {filtered_out} zone(s) with duration < 15 candles"
+                f"[{symbol}] 🗑️  Filtered out {filtered_out} zone(s) with duration < {self.accumulation_min_bars} candles"
             )
 
         # Sort zones by end_index (most recent first) to ensure we can select the latest one
@@ -717,30 +705,8 @@ class VolumeProfileStrategy:
             f"[{symbol}] Current price: {current_price:.6f}, POC: {poc:.6f}, VAL: {val:.6f}, VAH: {vah:.6f}"
         )
 
-        # Check if price moved at least min_price_move_from_poc_percent from POC
-        # Look at recent price history (last 50 candles)
+        # Look at recent price history (last 50 candles) to check if price moved away from VAL/VAH
         recent_df = df.tail(50)
-
-        max_distance_from_poc = 0.0
-        for _, row in recent_df.iterrows():
-            high = float(row["high"])
-            low = float(row["low"])
-            distance_up = (high - poc) / poc
-            distance_down = (poc - low) / poc
-            max_distance_from_poc = max(
-                max_distance_from_poc, float(distance_up), float(distance_down)
-            )
-
-        self.logger.debug(
-            f"[{symbol}] 📊 Max distance from POC in last 50 candles: {max_distance_from_poc * 100:.2f}% "
-            f"(required: {self.min_price_move_from_poc_percent * 100:.1f}%)"
-        )
-
-        if max_distance_from_poc < self.min_price_move_from_poc_percent:
-            self.logger.debug(
-                f"[{symbol}] ❌ Price hasn't moved enough from POC: {max_distance_from_poc * 100:.2f}% < {self.min_price_move_from_poc_percent * 100:.1f}%"
-            )
-            return None  # Price hasn't moved enough from POC
 
         # Check if current price is near VAL or VAH
         # For LONG: Price approaching VAH from above (mean reversion)
@@ -752,7 +718,7 @@ class VolumeProfileStrategy:
         )
 
         # For LONG: Price should be at or above VAH (within tolerance)
-        # AND should have come from above (recent high > VAH)
+        # AND should have moved at least 2% ABOVE VAH, then returned to VAH
         # This ensures the limit order at VAH can fill when price bounces
         if (
             current_price
@@ -762,16 +728,20 @@ class VolumeProfileStrategy:
             )  # Allow slight below for tolerance
             and distance_to_vah <= self.entry_tolerance_above_vah_percent
         ):
-            # Check if price came from above (recent high was above VAH)
+            # Check if price moved at least 2% ABOVE VAH, then returned
             recent_high_val = recent_df["high"].max()
             recent_high = (
                 float(recent_high_val) if recent_high_val is not None else float("inf")
             )
+            distance_above_vah = (recent_high - vah) / vah if recent_high > vah else 0.0
+            
             self.logger.debug(
-                f"[{symbol}] 📈 Recent high: {recent_high:.6f}, VAH: {vah:.6f}"
+                f"[{symbol}] 📈 Recent high: {recent_high:.6f}, VAH: {vah:.6f}, "
+                f"Distance above VAH: {distance_above_vah * 100:.2f}% "
+                f"(required: {self.min_price_move_from_poc_percent * 100:.1f}%)"
             )
 
-            if recent_high > vah * 1.01:  # Price was at least 1% above VAH recently
+            if distance_above_vah >= self.min_price_move_from_poc_percent:  # Price was at least 2% above VAH
                 # Check if price has already touched this VAH level AFTER the trend ended
                 # Only check from trend_end_index onwards (not before accumulation)
                 if trend_end_index is not None and trend_end_index < len(df) - 1:
@@ -806,14 +776,16 @@ class VolumeProfileStrategy:
                 }
                 self.logger.info(
                     f"[{symbol}] ✅ LONG signal: Price at {current_price:.6f} returned to VAH {vah:.6f} "
-                    f"(distance: {distance_to_vah * 100:.3f}%), came from above (recent high: {recent_high:.6f}). "
+                    f"(distance: {distance_to_vah * 100:.3f}%), moved {distance_above_vah * 100:.2f}% above VAH "
+                    f"(recent high: {recent_high:.6f}), then returned. "
                     f"Limit order will be placed at VAH={vah:.6f} (FIRST TIME - level not tested before)"
                 )
                 return signal
             else:
                 self.logger.debug(
-                    f"[{symbol}] ❌ Price at VAH but didn't come from above: recent_high {recent_high:.6f} "
-                    f"not > {vah * 1.01:.6f}"
+                    f"[{symbol}] ❌ Price at VAH but didn't move enough away: "
+                    f"distance above VAH {distance_above_vah * 100:.2f}% < "
+                    f"{self.min_price_move_from_poc_percent * 100:.1f}% (required)"
                 )
 
         # For SHORT: Price approaching VAL from below (mean reversion)
@@ -825,7 +797,7 @@ class VolumeProfileStrategy:
         )
 
         # For SHORT: Price should be at or below VAL (within tolerance)
-        # AND should have come from below (recent low < VAL)
+        # AND should have moved at least 2% BELOW VAL, then returned to VAL
         # This ensures the limit order at VAL can fill when price bounces
         if (
             current_price
@@ -835,16 +807,20 @@ class VolumeProfileStrategy:
             )  # Allow slight above for tolerance
             and distance_to_val <= self.entry_tolerance_below_val_percent
         ):
-            # Check if price came from below (recent low was below VAL)
+            # Check if price moved at least 2% BELOW VAL, then returned
             recent_low_val = recent_df["low"].min()
             recent_low = (
                 float(recent_low_val) if recent_low_val is not None else float("-inf")
             )
+            distance_below_val = (val - recent_low) / val if recent_low < val else 0.0
+            
             self.logger.debug(
-                f"[{symbol}] 📉 Recent low: {recent_low:.6f}, VAL: {val:.6f}"
+                f"[{symbol}] 📉 Recent low: {recent_low:.6f}, VAL: {val:.6f}, "
+                f"Distance below VAL: {distance_below_val * 100:.2f}% "
+                f"(required: {self.min_price_move_from_poc_percent * 100:.1f}%)"
             )
 
-            if recent_low < val * 0.99:  # Price was at least 1% below VAL recently
+            if distance_below_val >= self.min_price_move_from_poc_percent:  # Price was at least 2% below VAL
                 # Check if price has already touched this VAL level AFTER the trend ended
                 # Only check from trend_end_index onwards (not before accumulation)
                 if trend_end_index is not None and trend_end_index < len(df) - 1:
@@ -879,14 +855,16 @@ class VolumeProfileStrategy:
                 }
                 self.logger.info(
                     f"[{symbol}] ✅ SHORT signal: Price at {current_price:.6f} returned to VAL {val:.6f} "
-                    f"(distance: {distance_to_val * 100:.3f}%), came from below (recent low: {recent_low:.6f}). "
+                    f"(distance: {distance_to_val * 100:.3f}%), moved {distance_below_val * 100:.2f}% below VAL "
+                    f"(recent low: {recent_low:.6f}), then returned. "
                     f"Limit order will be placed at VAL={val:.6f} (FIRST TIME - level not tested before)"
                 )
                 return signal
             else:
                 self.logger.debug(
-                    f"[{symbol}] ❌ Price at VAL but didn't come from below: recent_low {recent_low:.6f} "
-                    f"not < {val * 0.99:.6f}"
+                    f"[{symbol}] ❌ Price at VAL but didn't move enough away: "
+                    f"distance below VAL {distance_below_val * 100:.2f}% < "
+                    f"{self.min_price_move_from_poc_percent * 100:.1f}% (required)"
                 )
 
         self.logger.debug(f"[{symbol}] ❌ Price not at VAL/VAH within tolerance")
