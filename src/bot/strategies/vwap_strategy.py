@@ -449,29 +449,23 @@ class VWAPStrategy:
             abs(end_vwap - start_vwap) / start_vwap * 100 if start_vwap > 0 else 0
         )
 
-        # Calculate slope as percentage of average VWAP per candle (for display)
+        # Calculate slope as percentage of average VWAP per candle (for display only)
         avg_vwap = np.mean(y)
         slope_percent_per_candle = (slope / avg_vwap) * 100 if avg_vwap > 0 else 0
 
-        # Calculate minimum slope threshold per candle
-        # We want at least trend_min_move_percent over the entire period
-        # So minimum slope per candle = trend_min_move_percent / number_of_candles
-        min_slope_per_candle_percent = (
-            self.trend_min_move_percent / len(vwap_values)
-        ) * 100
-
-        # Check if VWAP is trending using SLOPE (not just total move)
-        # If slope per candle is significant, it's trending
-        # This works even for short periods (few candles)
-        is_trending = abs(slope_percent_per_candle) >= min_slope_per_candle_percent
+        # Check if VWAP is trending using TOTAL MOVE from swing point to current
+        # This is more intuitive: if VWAP moved significantly overall, it's trending
+        # Regardless of how many candles it took
+        is_trending = total_move_percent >= (self.trend_min_move_percent * 100)
 
         # Also log the actual values for debugging
+        min_total_move_threshold = self.trend_min_move_percent * 100
         self.logger.info(
-            f"[{symbol}] 📊 VWAP slope analysis: "
+            f"[{symbol}] 📊 VWAP trend analysis: "
             f"start={start_vwap:.6f}, end={end_vwap:.6f}, "
             f"total_move={total_move_percent:.2f}%, "
             f"slope_per_candle={slope_percent_per_candle:.4f}%, "
-            f"min_slope_threshold={min_slope_per_candle_percent:.4f}%, "
+            f"min_total_move_threshold={min_total_move_threshold:.2f}%, "
             f"candles={len(vwap_values)}"
         )
 
@@ -479,16 +473,16 @@ class VWAPStrategy:
             direction = "UP" if slope > 0 else "DOWN"
             self.logger.info(
                 f"[{symbol}] ✅ Trending market detected: {direction} trend, "
-                f"VWAP slope = {slope_percent_per_candle:.4f}% per candle "
-                f"(threshold: {min_slope_per_candle_percent:.4f}% per candle, "
-                f"total move = {total_move_percent:.2f}%)"
+                f"total move = {total_move_percent:.2f}% "
+                f"(threshold: {min_total_move_threshold:.2f}%, "
+                f"slope = {slope_percent_per_candle:.4f}% per candle)"
             )
         else:
             self.logger.info(
-                f"[{symbol}] ❌ Ranging market: VWAP slope = {slope_percent_per_candle:.4f}% per candle "
-                f"< {min_slope_per_candle_percent:.4f}% per candle "
+                f"[{symbol}] ❌ Ranging market: total move = {total_move_percent:.2f}% "
+                f"< {min_total_move_threshold:.2f}% threshold "
                 f"(VWAP is flat, market is ranging). "
-                f"Total move = {total_move_percent:.2f}%"
+                f"Slope = {slope_percent_per_candle:.4f}% per candle"
             )
 
         return is_trending

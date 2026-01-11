@@ -1620,7 +1620,9 @@ class TradingBot:
                     "volume_accumulation": "Volume Accumulation Setup",
                     "trend_setup": "Trend Setup",
                 }
-                strategy_desc = strategy_descriptions.get(signal_type, signal_type)
+                strategy_desc = (
+                    strategy_descriptions.get(signal_type, signal_type) or signal_type
+                )
 
                 self.logger.info("=" * 100)
                 self.logger.info("🚀🚀🚀 ORDER EXECUTED SUCCESSFULLY")
@@ -1644,11 +1646,123 @@ class TradingBot:
                     )
                 self.logger.info(f"   Timestamp: {signal.get('timestamp', 'N/A')}")
                 self.logger.info("=" * 100)
+
+                # Write order to Excel file (append mode)
+                await self._write_order_to_excel(
+                    signal,
+                    symbol,
+                    side,
+                    entry_price,
+                    stop_loss,
+                    take_profit,
+                    strategy_desc,
+                )
             else:
                 signal_type = signal.get("signal_type", "unknown")
                 self.logger.warning(
                     f"❌ Trade execution failed for {symbol} ({signal_type})"
                 )
+
+    async def _write_order_to_excel(
+        self,
+        signal: Dict,
+        symbol: str,
+        side: str,
+        entry_price: float,
+        stop_loss: float,
+        take_profit: float,
+        strategy_desc: str,
+    ) -> None:
+        """Write executed order details to Excel file (append mode)."""
+        try:
+            self.logger.debug(f"📝 Attempting to write order to Excel for {symbol}...")
+            from datetime import datetime
+
+            # Use absolute path to ensure it works regardless of working directory
+            project_root = Path(__file__).parent.parent.parent
+            excel_path = project_root / "logs" / "executed_orders.xlsx"
+            excel_path.parent.mkdir(parents=True, exist_ok=True)
+            self.logger.debug(f"📝 Excel path: {excel_path}")
+
+            # Prepare order data
+            order_data = {
+                "timestamp": [datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
+                "symbol": [symbol],
+                "strategy": [strategy_desc],
+                "side": [side.upper()],
+                "entry_price": [entry_price],
+                "stop_loss": [stop_loss],
+                "take_profit": [take_profit],
+                "risk_reward": [
+                    abs(take_profit - entry_price) / abs(stop_loss - entry_price)
+                    if abs(stop_loss - entry_price) > 0
+                    else 0
+                ],
+                "signal_type": [signal.get("signal_type", "unknown")],
+            }
+
+            # Add VWAP-specific fields if available
+            if "vwap" in signal:
+                vwap_info = signal["vwap"]
+                order_data["vwap_value"] = [vwap_info.get("value", "N/A")]
+                order_data["swing_index"] = [vwap_info.get("swing_index", "N/A")]
+                order_data["swing_price"] = [vwap_info.get("swing_price", "N/A")]
+                order_data["approach_direction"] = [
+                    vwap_info.get("approach_direction", "N/A")
+                ]
+            else:
+                order_data["vwap_value"] = ["N/A"]
+                order_data["swing_index"] = ["N/A"]
+                order_data["swing_price"] = ["N/A"]
+                order_data["approach_direction"] = ["N/A"]
+
+            # Add volume profile fields if available
+            if "volume_profile" in signal:
+                vp = signal["volume_profile"]
+                order_data["val"] = [vp.get("val", "N/A")]
+                order_data["vah"] = [vp.get("vah", "N/A")]
+                order_data["touch_level"] = [vp.get("touch_level", "N/A")]
+                order_data["touch_price"] = [vp.get("touch_price", "N/A")]
+            else:
+                order_data["val"] = ["N/A"]
+                order_data["vah"] = ["N/A"]
+                order_data["touch_level"] = ["N/A"]
+                order_data["touch_price"] = ["N/A"]
+
+            # Create DataFrame for new order
+            new_order_df = pd.DataFrame(order_data)
+
+            # Append to existing file or create new one
+            if excel_path.exists():
+                # Read existing data
+                try:
+                    existing_df = pd.read_excel(excel_path, engine="openpyxl")
+                    # Combine with new order
+                    combined_df = pd.concat(
+                        [existing_df, new_order_df], ignore_index=True
+                    )
+                    # Write back to Excel
+                    combined_df.to_excel(excel_path, index=False, engine="openpyxl")
+                except Exception as e:
+                    self.logger.warning(
+                        f"⚠️  Error reading existing Excel file, creating new one: {e}"
+                    )
+                    new_order_df.to_excel(excel_path, index=False, engine="openpyxl")
+            else:
+                # Create new file
+                new_order_df.to_excel(excel_path, index=False, engine="openpyxl")
+
+            self.logger.info(f"📝 Order written to Excel: {excel_path}")
+
+        except ImportError as e:
+            self.logger.warning(
+                f"⚠️  openpyxl not installed. Install with: pip install openpyxl. Error: {e}"
+            )
+        except Exception as e:
+            self.logger.error(f"❌ Error writing order to Excel for {symbol}: {e}")
+            import traceback
+
+            self.logger.error(traceback.format_exc())
 
     async def _check_positions(self) -> None:
         """Check and manage open positions."""
