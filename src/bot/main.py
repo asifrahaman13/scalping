@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 import time
+import csv
 from pathlib import Path
 from typing import Dict, List, Optional
 import yaml
@@ -1406,6 +1407,11 @@ class TradingBot:
                     )
                     df_profile = None  # Fallback to df_analysis (analysis timeframe)
 
+            # Store execution df for distance tracking
+            if not hasattr(self, "_last_execution_df"):
+                self._last_execution_df = {}
+            self._last_execution_df[symbol] = df_execution
+
             # Generate signal using strategy
             signal = await self.strategy.generate_signal(
                 symbol, df_analysis, df_execution, df_profile
@@ -1723,10 +1729,43 @@ class TradingBot:
             "max_concurrent_symbols", 20
         )
 
+        # Track distances for CSV export
+        distance_tracking = []
+
         async def process_and_execute(symbol: str) -> None:
             """Process symbol and execute signal if valid."""
             try:
                 signal = await self._process_symbol(symbol)
+
+                # Track distance for CSV export (if VWAP strategy)
+                if (
+                    isinstance(self.strategy, VWAPStrategy)
+                    and hasattr(self.strategy, "last_distance")
+                    and self.strategy.last_distance is not None
+                ):
+                    # Get current price from execution data if available
+                    current_price = None
+                    try:
+                        if (
+                            hasattr(self, "_last_execution_df")
+                            and symbol in self._last_execution_df
+                        ):
+                            current_price = self._last_execution_df[symbol].iloc[-1][
+                                "close"
+                            ]
+                    except:
+                        pass
+
+                    distance_tracking.append(
+                        {
+                            "symbol": symbol,
+                            "distance_percent": self.strategy.last_distance * 100,
+                            "vwap_value": self.strategy.last_vwap_value,
+                            "current_price": current_price,
+                            "swing_idx": self.strategy.last_swing_idx,
+                            "swing_price": self.strategy.last_swing_price,
+                        }
+                    )
 
                 if signal:
                     # Check if we need to reverse position
@@ -1862,6 +1901,67 @@ class TradingBot:
             # Small delay between batches to respect API rate limits
             if i + max_concurrent < len(self.symbols):
                 await asyncio.sleep(0.5)
+
+        # Write top 5 closest distances to CSV
+        if distance_tracking:
+            # Sort by distance (ascending - closest first)
+            distance_tracking.sort(key=lambda x: x["distance_percent"])
+            top_5 = distance_tracking[:5]
+
+            # Write to CSV (overwrite each cycle)
+            csv_path = Path("logs/vwap_distances.csv")
+            csv_path.parent.mkdir(parents=True, exist_ok=True)
+
+            with open(csv_path, "w", newline="") as csvfile:
+                fieldnames = [
+                    "rank",
+                    "symbol",
+                    "distance_percent",
+                    "vwap_value",
+                    "current_price",
+                    "swing_idx",
+                    "swing_price",
+                ]
+                writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                writer.writeheader()
+                for idx, entry in enumerate(top_5, 1):
+                    writer.writerow(
+                        {
+                            "rank": idx,
+                            "symbol": entry["symbol"],
+                            "distance_percent": f"{entry['distance_percent']:.4f}",
+                            "vwap_value": f"{entry['vwap_value']:.6f}"
+                            if entry["vwap_value"]
+                            else "N/A",
+                            "current_price": f"{entry['current_price']:.6f}"
+                            if entry["current_price"]
+                            else "N/A",
+                            "swing_idx": entry["swing_idx"]
+                            if entry["swing_idx"] is not None
+                            else "N/A",
+                            "swing_price": f"{entry['swing_price']:.6f}"
+                            if entry["swing_price"]
+                            else "N/A",
+                        }
+                    )
+
+            self.logger.info(f"📊 Top 5 closest VWAP distances written to {csv_path}")
+            for idx, entry in enumerate(top_5, 1):
+                vwap_str = (
+                    f"{entry['vwap_value']:.6f}" if entry["vwap_value"] else "N/A"
+                )
+                price_str = (
+                    f"{entry['current_price']:.6f}" if entry["current_price"] else "N/A"
+                )
+                swing_str = (
+                    f"idx={entry['swing_idx']}, price={entry['swing_price']:.6f}"
+                    if entry["swing_idx"] is not None and entry["swing_price"]
+                    else "N/A"
+                )
+                self.logger.info(
+                    f"   {idx}. {entry['symbol']}: {entry['distance_percent']:.4f}% "
+                    f"(VWAP: {vwap_str}, Price: {price_str}, Swing: {swing_str})"
+                )
 
         self.logger.info(
             f"✅ Trading cycle completed - processed {total_symbols} symbols in {total_batches} batches"

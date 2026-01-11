@@ -43,6 +43,12 @@ class VWAPStrategy:
         self.logger = logger or logging.getLogger(__name__)
         self.api = api
 
+        # Track distance for CSV export
+        self.last_distance = None
+        self.last_vwap_value = None
+        self.last_swing_idx = None
+        self.last_swing_price = None
+
         # Load strategy configuration from config.yaml
         strategy_config = config.get("strategy", {}).get("vwap_strategy", {})
 
@@ -499,6 +505,13 @@ class VWAPStrategy:
         """
         Check if price moved away from VWAP and then came back to VWAP.
 
+        Returns:
+            Dict with signal info if signal generated, or None.
+            Also stores distance_to_vwap in self.last_distance for tracking.
+        """
+        """
+        Check if price moved away from VWAP and then came back to VWAP.
+
         Entry logic:
         - SHORT: Price moved DOWN away from VWAP, then came back UP to VWAP
         - LONG: Price moved UP away from VWAP, then came back DOWN to VWAP
@@ -525,6 +538,10 @@ class VWAPStrategy:
             return None
 
         distance_to_vwap = abs(current_price - current_vwap) / current_vwap
+
+        # Store distance for CSV tracking (even if no signal)
+        self.last_distance = distance_to_vwap
+        self.last_vwap_value = current_vwap
 
         # Check if price is within touch tolerance (touching VWAP)
         if distance_to_vwap > self.vwap_touch_tolerance_percent:
@@ -762,6 +779,17 @@ class VWAPStrategy:
                 f"(from swing point at index {swing_idx}, price: {vwap_start_price:.6f}, "
                 f"{num_vwap_candles} candles included)"
             )
+
+            # Track distance even if other checks fail (for CSV export)
+            distance_to_vwap = (
+                abs(current_price - current_vwap) / current_vwap
+                if current_vwap > 0
+                else float("inf")
+            )
+            self.last_distance = distance_to_vwap
+            self.last_vwap_value = current_vwap
+            self.last_swing_idx = swing_idx
+            self.last_swing_price = swing_price
 
             # STEP 3: Check if market is trending (not ranging) using VWAP slope (30m data)
             self.logger.info(f"[{symbol}] {'-' * 80}")
