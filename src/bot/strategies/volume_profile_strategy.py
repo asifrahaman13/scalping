@@ -68,9 +68,9 @@ class VolumeProfileStrategy:
         self.accumulation_max_range_percent = strategy_config.get(
             "accumulation_max_range_percent", 0.01
         )  # Price range must be within 1% (no clear trend)
-        self.trend_min_move_from_poc_percent = strategy_config.get(
-            "trend_min_move_from_poc_percent", 0.025
-        )  # 2.5%
+        self.trend_min_move_from_val_vah_percent = strategy_config.get(
+            "trend_min_move_from_val_vah_percent", 0.008
+        )  # Minimum move from VAL/VAH to qualify as trend (from VAH for uptrend, from VAL for downtrend)
         self.min_price_move_from_poc_percent = strategy_config.get(
             "min_price_move_from_poc_percent", 0.02
         )  # 2%
@@ -462,7 +462,7 @@ class VolumeProfileStrategy:
         Detect if there was a REAL trend after accumulation.
 
         Requirements:
-        1. Price must move at least 2.5% from POC
+        1. Price must move at least X% from VAL/VAH (from VAH for uptrend, from VAL for downtrend)
         2. Price must stay outside value area for N consecutive bars (market accepts new price)
         3. Build structure: higher highs (uptrend) or lower lows (downtrend)
 
@@ -479,7 +479,7 @@ class VolumeProfileStrategy:
         """
         self.logger.debug(
             f"[{symbol}] 🔍 STEP 2: Detecting trend after accumulation "
-            f"(POC={poc:.6f}, min_move={self.trend_min_move_from_poc_percent * 100:.1f}%)"
+            f"(VAL={val:.6f}, VAH={vah:.6f}, min_move={self.trend_min_move_from_val_vah_percent * 100:.1f}%)"
         )
 
         zone_end = accumulation_zone["end_index"]
@@ -563,7 +563,9 @@ class VolumeProfileStrategy:
                     return True
                 return False
 
-        # Find maximum distance from POC and where trend actually ends
+        # Find maximum distance from VAL/VAH and where trend actually ends
+        # For uptrend: measure distance above VAH
+        # For downtrend: measure distance below VAL
         max_distance_up = 0.0
         max_distance_down = 0.0
         max_up_index: Optional[int] = None
@@ -573,8 +575,8 @@ class VolumeProfileStrategy:
         trend_end_up: Optional[int] = None
         trend_end_down: Optional[int] = None
         # Track the best price reached so far in trend direction
-        best_high = poc
-        best_low = poc
+        best_high = vah
+        best_low = val
 
         for idx in range(len(trend_df)):
             candle_idx = zone_end + 1 + idx
@@ -583,45 +585,49 @@ class VolumeProfileStrategy:
             high = float(df.iloc[candle_idx]["high"])
             low = float(df.iloc[candle_idx]["low"])
 
-            # Check upward movement
-            distance_up = (high - poc) / poc
-            if distance_up > max_distance_up:
-                max_distance_up = distance_up
-                max_up_index = candle_idx
-                best_high = high
-                # Reset trend end - we're still making progress
-                trend_end_up = None
-            elif max_distance_up >= self.trend_min_move_from_poc_percent:
-                # We've reached max distance, check if trend ended
-                # Trend ends when price stops making higher highs (consolidation/reversal)
-                if trend_end_up is None:
-                    # Check if this candle's high is significantly lower than best high (trend stopped)
-                    if high < best_high * 0.998:  # 0.2% below best high - trend ended
-                        trend_end_up = candle_idx - 1
+            # Check upward movement (distance above VAH)
+            if high > vah:
+                distance_up = (high - vah) / vah
+                if distance_up > max_distance_up:
+                    max_distance_up = distance_up
+                    max_up_index = candle_idx
+                    best_high = high
+                    # Reset trend end - we're still making progress
+                    trend_end_up = None
+                elif max_distance_up >= self.trend_min_move_from_val_vah_percent:
+                    # We've reached max distance, check if trend ended
+                    # Trend ends when price stops making higher highs (consolidation/reversal)
+                    if trend_end_up is None:
+                        # Check if this candle's high is significantly lower than best high (trend stopped)
+                        if (
+                            high < best_high * 0.998
+                        ):  # 0.2% below best high - trend ended
+                            trend_end_up = candle_idx - 1
 
-            # Check downward movement
-            distance_down = (poc - low) / poc
-            if distance_down > max_distance_down:
-                max_distance_down = distance_down
-                max_down_index = candle_idx
-                best_low = low
-                # Reset trend end - we're still making progress
-                trend_end_down = None
-            elif max_distance_down >= self.trend_min_move_from_poc_percent:
-                # We've reached max distance, check if trend ended
-                # Trend ends when price stops making lower lows (consolidation/reversal)
-                if trend_end_down is None:
-                    # Check if this candle's low is significantly higher than best low (trend stopped)
-                    if low > best_low * 1.002:  # 0.2% above best low - trend ended
-                        trend_end_down = candle_idx - 1
+            # Check downward movement (distance below VAL)
+            if low < val:
+                distance_down = (val - low) / val
+                if distance_down > max_distance_down:
+                    max_distance_down = distance_down
+                    max_down_index = candle_idx
+                    best_low = low
+                    # Reset trend end - we're still making progress
+                    trend_end_down = None
+                elif max_distance_down >= self.trend_min_move_from_val_vah_percent:
+                    # We've reached max distance, check if trend ended
+                    # Trend ends when price stops making lower lows (consolidation/reversal)
+                    if trend_end_down is None:
+                        # Check if this candle's low is significantly higher than best low (trend stopped)
+                        if low > best_low * 1.002:  # 0.2% above best low - trend ended
+                            trend_end_down = candle_idx - 1
 
         self.logger.debug(
-            f"[{symbol}] 📈 Max distance from POC: UP={max_distance_up * 100:.2f}% (candle {max_up_index}), "
-            f"DOWN={max_distance_down * 100:.2f}% (candle {max_down_index})"
+            f"[{symbol}] 📈 Max distance from VAL/VAH: UP={max_distance_up * 100:.2f}% above VAH (candle {max_up_index}), "
+            f"DOWN={max_distance_down * 100:.2f}% below VAL (candle {max_down_index})"
         )
 
-        # Determine trend direction based on which moved more
-        if max_distance_up >= self.trend_min_move_from_poc_percent:
+        # Determine trend direction based on which moved more from VAL/VAH
+        if max_distance_up >= self.trend_min_move_from_val_vah_percent:
             # Uptrend detected - validate with new requirements
             trend_end = trend_end_up if trend_end_up is not None else max_up_index
             trend_slice = (
@@ -647,15 +653,15 @@ class VolumeProfileStrategy:
                 "start_index": zone_end + 1,
                 "end_index": trend_end if trend_end else len(df) - 1,
                 "max_distance_percent": max_distance_up,
-                "max_price": df.iloc[max_up_index]["high"] if max_up_index else poc,
+                "max_price": df.iloc[max_up_index]["high"] if max_up_index else vah,
             }
             self.logger.info(
-                f"[{symbol}] ✅ UPTREND confirmed: moved {max_distance_up * 100:.2f}% from POC, "
+                f"[{symbol}] ✅ UPTREND confirmed: moved {max_distance_up * 100:.2f}% above VAH, "
                 f"stayed outside VAH for {self.consecutive_bars_outside_value}+ bars, "
                 f"swing structure confirmed (candles {trend_info['start_index']}-{trend_info['end_index']})"
             )
             return trend_info
-        elif max_distance_down >= self.trend_min_move_from_poc_percent:
+        elif max_distance_down >= self.trend_min_move_from_val_vah_percent:
             # Downtrend detected - validate with new requirements
             trend_end = trend_end_down if trend_end_down is not None else max_down_index
             trend_slice = (
@@ -680,18 +686,18 @@ class VolumeProfileStrategy:
                 "start_index": zone_end + 1,
                 "end_index": trend_end if trend_end else len(df) - 1,
                 "max_distance_percent": max_distance_down,
-                "min_price": df.iloc[max_down_index]["low"] if max_down_index else poc,
+                "min_price": df.iloc[max_down_index]["low"] if max_down_index else val,
             }
             self.logger.info(
-                f"[{symbol}] ✅ DOWNTREND confirmed: moved {max_distance_down * 100:.2f}% from POC, "
+                f"[{symbol}] ✅ DOWNTREND confirmed: moved {max_distance_down * 100:.2f}% below VAL, "
                 f"stayed outside VAL for {self.consecutive_bars_outside_value}+ bars, "
                 f"swing structure confirmed (candles {trend_info['start_index']}-{trend_info['end_index']})"
             )
             return trend_info
 
         self.logger.debug(
-            f"[{symbol}] ❌ No trend detected: max moves ({max_distance_up * 100:.2f}% up, {max_distance_down * 100:.2f}% down) "
-            f"below threshold ({self.trend_min_move_from_poc_percent * 100:.1f}%)"
+            f"[{symbol}] ❌ No trend detected: max moves ({max_distance_up * 100:.2f}% above VAH, {max_distance_down * 100:.2f}% below VAL) "
+            f"below threshold ({self.trend_min_move_from_val_vah_percent * 100:.1f}%)"
         )
         return None
 
@@ -1081,6 +1087,7 @@ class VolumeProfileStrategy:
         current_price: float,
         symbol: str,
         trend_end_index: Optional[int] = None,
+        trend_direction: Optional[str] = None,
     ) -> Optional[Dict]:
         """
         STEP 4: Check if price has moved back to accumulation (VAL/VAH) after trend.
@@ -1097,6 +1104,7 @@ class VolumeProfileStrategy:
             vah: Value Area High (from accumulation + trend)
             current_price: Current market price
             symbol: Trading symbol for logging
+            trend_direction: Direction of detected trend ("up" or "down")
 
         Returns:
             Dict with signal info (side, level, entry_price) or None
@@ -1111,6 +1119,46 @@ class VolumeProfileStrategy:
 
         # Look at recent price history (last 50 candles) to check if price moved away from VAL/VAH
         recent_df = df.tail(50)
+
+        # Helper function to check approach direction
+        def check_approach_direction(level: float, is_vah: bool) -> Optional[str]:
+            """
+            Check if price is approaching the level from above or below.
+
+            Returns:
+                "above" if price is coming from above (was above level, now at level) → LONG
+                "below" if price is coming from below (was below level, now at level) → SHORT
+                None if approach direction cannot be determined
+            """
+            if len(recent_df) < 10:
+                return None
+
+            # Look at last 20 candles to determine approach direction
+            lookback_df = recent_df.tail(20)
+            highs = np.array(lookback_df["high"].values, dtype=float)
+            lows = np.array(lookback_df["low"].values, dtype=float)
+
+            # Check if price was above the level recently (for VAH) or below (for VAL)
+            if is_vah:
+                # For VAH: Check if price was above VAH recently (coming from above)
+                max_high = float(np.max(highs))
+                if max_high > level * 1.01:  # Price was at least 1% above VAH
+                    # Check if price is now at/near VAH (returning from above)
+                    if current_price <= level * (
+                        1 + self.entry_tolerance_above_vah_percent
+                    ):
+                        return "above"
+            else:
+                # For VAL: Check if price was below VAL recently (coming from below)
+                min_low = float(np.min(lows))
+                if min_low < level * 0.99:  # Price was at least 1% below VAL
+                    # Check if price is now at/near VAL (returning from below)
+                    if current_price >= level * (
+                        1 - self.entry_tolerance_below_val_percent
+                    ):
+                        return "below"
+
+            return None
 
         # Helper function to detect horizontal consolidation followed by V/U reversal
         def detect_consolidation_and_reversal(
@@ -1367,10 +1415,12 @@ class VolumeProfileStrategy:
         )
 
         # For LONG: Price should be at or near VAH (within tolerance)
-        # AND should have moved at least 2% BELOW VAH, then returned to VAH from below
-        # "Approaching from above" means price came down to VAH (was above, now at/near VAH)
+        # AND should be approaching from ABOVE (was above VAH, now returning to VAH)
+        # Only check LONG if price is coming from above
+        approach_to_vah = check_approach_direction(vah, is_vah=True)
         if (
-            current_price
+            approach_to_vah == "above"  # Price must be coming from above
+            and current_price
             >= vah
             * (
                 1 - self.entry_tolerance_above_vah_percent
@@ -1460,6 +1510,11 @@ class VolumeProfileStrategy:
                         f"valid={is_valid_pattern}, distance={max_distance * 100:.2f}% < "
                         f"{self.min_price_move_from_poc_percent * 100:.1f}% (required horizontal consolidation + V/U-shape)"
                     )
+        elif approach_to_vah is not None and approach_to_vah != "above":
+            self.logger.debug(
+                f"[{symbol}] ❌ Price at VAH but not approaching from above (approach: {approach_to_vah}). "
+                f"LONG signal requires price to come from above."
+            )
 
         # For SHORT: Price approaching VAL from above (was above VAL, now returning to VAL)
         # Price should be at or near VAL (within tolerance) when placing limit order
@@ -1470,10 +1525,12 @@ class VolumeProfileStrategy:
         )
 
         # For SHORT: Price should be at or near VAL (within tolerance)
-        # AND should have moved at least 2% ABOVE VAL, then returned to VAL from above
-        # "Approaching from below" means price came up to VAL (was below, now at/near VAL)
+        # AND should be approaching from BELOW (was below VAL, now returning to VAL)
+        # Only check SHORT if price is coming from below
+        approach_to_val = check_approach_direction(val, is_vah=False)
         if (
-            current_price
+            approach_to_val == "below"  # Price must be coming from below
+            and current_price
             <= val
             * (
                 1 + self.entry_tolerance_below_val_percent
@@ -1563,8 +1620,15 @@ class VolumeProfileStrategy:
                         f"valid={is_valid_pattern}, distance={max_distance * 100:.2f}% < "
                         f"{self.min_price_move_from_poc_percent * 100:.1f}% (required horizontal consolidation + inverted V/U-shape)"
                     )
+        elif approach_to_val is not None and approach_to_val != "below":
+            self.logger.debug(
+                f"[{symbol}] ❌ Price at VAL but not approaching from below (approach: {approach_to_val}). "
+                f"SHORT signal requires price to come from below."
+            )
 
-        self.logger.debug(f"[{symbol}] ❌ Price not at VAL/VAH within tolerance")
+        self.logger.debug(
+            f"[{symbol}] ❌ Price not at VAL/VAH within tolerance or wrong approach direction"
+        )
         return None
 
     def _calculate_stop_loss_take_profit(
@@ -1890,7 +1954,7 @@ class VolumeProfileStrategy:
                 self.logger.info(
                     f"[{symbol}] 🔍 Now checking if price moved back to accumulation zone..."
                 )
-                # Pass trend end index so we only check "already tested" AFTER trend ended
+                # Pass trend end index for checking if level was already tested
                 trend_end_index = strategy_1_info.get("period_end", len(df) - 1)
                 touch_signal = self._check_price_return_to_level(
                     df,

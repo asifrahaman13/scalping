@@ -25,6 +25,7 @@ from bot.core.price_cache import get_price_cache
 from bot.exchange.coindcx_api import CoinDCXAPI
 from bot.exchange.order_manager import OrderManager
 from bot.strategies.volume_profile_strategy import VolumeProfileStrategy
+from bot.strategies.vwap_strategy import VWAPStrategy
 from bot.indicators.volume_profile import VolumeProfile
 from bot.indicators.atr import ATR
 
@@ -108,10 +109,22 @@ class TradingBot:
             indicators=self.indicators,
         )
 
-        # Initialize strategy
-        self.strategy: VolumeProfileStrategy = VolumeProfileStrategy(
-            self.config, logger=self.logger, api=self.api
+        # Initialize strategy (VWAP or Volume Profile)
+        vwap_config = self.config.get("strategy", {}).get("vwap_strategy", {})
+        volume_profile_config = self.config.get("strategy", {}).get(
+            "volume_profile_strategy", {}
         )
+
+        if vwap_config.get("enabled", False):
+            self.strategy = VWAPStrategy(self.config, logger=self.logger, api=self.api)
+            self.strategy_type = "vwap"
+            self.logger.info("   Strategy: VWAP (Anchored from Swing Points)")
+        else:
+            self.strategy = VolumeProfileStrategy(
+                self.config, logger=self.logger, api=self.api
+            )
+            self.strategy_type = "volume_profile"
+            self.logger.info("   Strategy: Volume Profile Trading")
 
         # Trading config
         self.trading_config = self.config.get("trading", {})
@@ -130,18 +143,30 @@ class TradingBot:
         self._last_log_time = {}
         self.websocket_cache_timeout = self.websocket_config.get("cache_timeout", 30.0)
 
-        # Strategy configuration
-        self.strategy_config = self.config.get("strategy", {}).get(
-            "volume_profile_strategy", {}
-        )
-        # Candle depth per timeframe (configurable)
-        self.analysis_candles = self.strategy_config.get("analysis_candles", 240)
-        self.profile_candles = self.strategy_config.get("profile_candles", 240)
-        self.execution_candles = self.strategy_config.get("execution_candles", 240)
-        self.execution_decision_candles = self.strategy_config.get(
-            "execution_decision_candles", 12
-        )
-        self.incremental_candles = self.strategy_config.get("incremental_candles", 1)
+        # Strategy configuration (dynamic based on strategy type)
+        if self.strategy_type == "vwap":
+            self.strategy_config = self.config.get("strategy", {}).get(
+                "vwap_strategy", {}
+            )
+            self.analysis_candles = self.strategy_config.get("lookback_candles", 500)
+            self.profile_candles = self.strategy_config.get("lookback_candles", 500)
+            self.execution_candles = self.strategy_config.get("lookback_candles", 500)
+            self.execution_decision_candles = 12
+            self.incremental_candles = 1
+        else:
+            self.strategy_config = self.config.get("strategy", {}).get(
+                "volume_profile_strategy", {}
+            )
+            # Candle depth per timeframe (configurable)
+            self.analysis_candles = self.strategy_config.get("analysis_candles", 240)
+            self.profile_candles = self.strategy_config.get("profile_candles", 240)
+            self.execution_candles = self.strategy_config.get("execution_candles", 240)
+            self.execution_decision_candles = self.strategy_config.get(
+                "execution_decision_candles", 12
+            )
+            self.incremental_candles = self.strategy_config.get(
+                "incremental_candles", 1
+            )
 
         # Candle cache for sliding window
         self.candle_cache: Dict[str, pd.DataFrame] = {}
@@ -188,7 +213,13 @@ class TradingBot:
         self.logger.info(f"   Mode: {self.trading_config.get('mode', 'paper')}")
         self.logger.info("   Trading Type: Futures (not spot)")
         self.logger.info(f"   Symbols: {len(self.symbols)}")
-        self.logger.info("   Strategy: Volume Profile Trading (240 candles, 15m)")
+        if self.strategy_type == "vwap":
+            timeframe = getattr(self.strategy, "timeframe", "5m")
+            self.logger.info(
+                f"   Strategy: VWAP Trading ({self.analysis_candles} candles, {timeframe})"
+            )
+        else:
+            self.logger.info("   Strategy: Volume Profile Trading (240 candles, 15m)")
 
         if self.websocket_enabled:
             self.logger.info("   Price Data: Real-time websocket connections")

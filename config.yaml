@@ -490,8 +490,36 @@ market:
   min_trade_size: 6.0  # Minimum trade size in USDT (CoinDCX requirement)
 
 strategy:
+  # VWAP Strategy (Anchored VWAP from Swing Points)
+  vwap_strategy:
+    enabled: true  # Set to true to use VWAP strategy, false to use volume_profile_strategy
+    
+    # Timeframe and data
+    analysis_timeframe: "30m"  # 30-minute candles for swing point detection and VWAP calculation
+    execution_timeframe: "5m"  # 5-minute candles for execution and price touch detection
+    lookback_candles: 240  # Last 240 candles (for 30m analysis timeframe)
+    
+    # Swing point detection
+    swing_lookback: 20  # Candles to look back for swing detection
+    swing_min_move_percent: 0.01  # 1% minimum move to qualify as swing
+    swing_confirmation_bars: 3  # Bars to confirm swing reversal
+    
+    # Trend detection (to filter range markets) - uses VWAP slope
+    trend_lookback: 50  # Candles to analyze for trend (not used, VWAP slope is used instead)
+    trend_min_move_percent: 0.02  # 2% minimum total move over VWAP period to qualify as trend (used to calculate minimum slope)
+    trend_adx_threshold: 20.0  # ADX threshold for trend (not used yet)
+    use_adx: false  # Use ADX for trend detection (future enhancement)
+    
+    # VWAP touch detection
+    vwap_touch_tolerance_percent: 0.001  # 0.1% tolerance for VWAP touch
+    min_approach_distance_percent: 0.005  # 0.5% minimum distance price must move from VWAP before touching
+    opposite_break_rejection_threshold: 0.003  # 0.3% - reject signal if price previously broke VWAP in opposite direction by more than this
+    
+    # Entry conditions
+    entry_tolerance_percent: 0.002  # 0.2% tolerance around VWAP for entry
+
   volume_profile_strategy:
-    enabled: true
+    enabled: false  # Set to false when using VWAP strategy
 
     # =========================
     # TIMEFRAMES (used by main.py)
@@ -526,7 +554,7 @@ strategy:
     accumulation_max_range_percent: 0.01  # Price range must be within 1% (no clear trend, consolidation only) (configurable)
     
     # Trend detection
-    trend_min_move_from_poc_percent: 0.012  # 1.5% minimum move from POC to qualify as trend (configurable)
+    trend_min_move_from_val_vah_percent: 0.005  # 0.5% minimum move from VAL/VAH to qualify as trend (from VAH for uptrend, from VAL for downtrend) - reduced from 0.8% as actual moves are 0.3-0.76%
     
     # Price movement requirements
     min_price_move_from_poc_percent: 0.02  # 2% minimum move from POC before returning to VAL/VAH (configurable)
@@ -541,7 +569,7 @@ strategy:
     # Professional accumulation detection parameters
     poc_variation_threshold: 0.005  # POC variation < 0.5% for horizontal structure (increased from 0.4%)
     volume_balance_threshold: 0.20  # Buy/sell volume difference < 20%
-    containment_threshold: 0.75  # 75%+ bars inside VAL-VAH (reduced from 80% - many zones at 70-75%)
+    containment_threshold: 0.70  # 70%+ bars inside VAL-VAH (reduced from 75% - many zones at 65-70%)
     
     # Trend establishment parameters
     consecutive_bars_outside_value: 6  # Must stay outside value area for 6+ bars (reduced from 8 - most rejections here)
@@ -607,7 +635,7 @@ strategy:
 
 
 execution:
-  execute_orders: true  # Set to false to disable order execution (testing)
+  execute_orders: false  # Set to false to disable order execution (testing)
   order_type: "LIMIT"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
   limit_price_max_buffer_pct: 0.002  # 0.2% maximum buffer for limit orders
