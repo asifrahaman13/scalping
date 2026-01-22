@@ -521,6 +521,60 @@ strategy:
   volume_profile_strategy:
     enabled: false  # Set to false when using VWAP strategy
 
+  smart_money_strategy:
+    enabled: true  # Enable Smart Money concept strategy
+
+    # =========================
+    # TIMEFRAMES
+    # =========================
+    higher_timeframe: "30m"         # 30-minute candles for direction and liquidity analysis
+    lower_timeframe: "5m"           # 5-minute candles for reversal pattern confirmation
+    analysis_timeframe: "30m"       # Used by main.py for higher timeframe analysis
+    execution_timeframe: "5m"       # Used by main.py for lower timeframe execution
+
+    # =========================
+    # DATA REQUIREMENTS
+    # =========================
+    higher_timeframe_candles: 200   # 30m candles for analysis (200 = ~4.2 days)
+    lower_timeframe_candles: 100    # 5m candles for confirmation (100 = ~8.3 hours)
+
+    # =========================
+    # VOLUME PROFILE SETTINGS
+    # =========================
+    volume_profile_window: 100      # Candles for volume profile calculation (liquidity zones)
+    liquidity_zone_bins: 20         # Number of bins for volume profile
+
+    # =========================
+    # DIRECTION ANALYSIS
+    # =========================
+    trend_lookback: 20              # Candles to analyze for trend direction
+    trend_threshold_percent: 0.015  # 1.5% minimum move to establish trend
+
+    # =========================
+    # REACTION POSITION PARAMETERS
+    # =========================
+    reaction_distance_percent: 0.01  # 1% distance from key levels for reaction points
+    reaction_confirmation_bars: 3   # Bars needed to confirm reaction level break
+
+    # =========================
+    # 5-MINUTE REVERSAL PATTERNS
+    # =========================
+    reversal_candles_to_check: 5    # Check latest 5 five-minute candles
+    wick_respect_threshold: 0.5     # 50% wick respect threshold
+    close_above_wick_threshold: 0.001  # Minimum distance above/below wick (0.1%)
+
+    # =========================
+    # RISK MANAGEMENT
+    # =========================
+    stop_loss_multiplier: 1.5       # Stop loss distance multiplier
+    take_profit_multiplier: 2.0     # Take profit = 2x stop loss distance
+
+    # =========================
+    # ENTRY FILTERS
+    # =========================
+    min_volume_threshold: 1000      # Minimum volume for valid candles
+    max_spread_percent: 0.002       # Maximum bid-ask spread (0.2%)
+
     # =========================
     # TIMEFRAMES (used by main.py)
     # =========================

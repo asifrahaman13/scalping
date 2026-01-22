@@ -27,6 +27,7 @@ from bot.exchange.coindcx_api import CoinDCXAPI
 from bot.exchange.order_manager import OrderManager
 from bot.strategies.volume_profile_strategy import VolumeProfileStrategy
 from bot.strategies.vwap_strategy import VWAPStrategy
+from bot.strategies.smart_money_strategy import SmartMoneyStrategy
 from bot.indicators.volume_profile import VolumeProfile
 from bot.indicators.atr import ATR
 
@@ -115,8 +116,13 @@ class TradingBot:
         volume_profile_config = self.config.get("strategy", {}).get(
             "volume_profile_strategy", {}
         )
+        smart_money_config = self.config.get("strategy", {}).get("smart_money_strategy", {})
 
-        if vwap_config.get("enabled", False):
+        if smart_money_config.get("enabled", False):
+            self.strategy = SmartMoneyStrategy(self.config, logger=self.logger, api=self.api)
+            self.strategy_type = "smart_money"
+            self.logger.info("   Strategy: Smart Money Concept (30m + 5m)")
+        elif vwap_config.get("enabled", False):
             self.strategy = VWAPStrategy(self.config, logger=self.logger, api=self.api)
             self.strategy_type = "vwap"
             self.logger.info("   Strategy: VWAP (Anchored from Swing Points)")
@@ -145,7 +151,16 @@ class TradingBot:
         self.websocket_cache_timeout = self.websocket_config.get("cache_timeout", 30.0)
 
         # Strategy configuration (dynamic based on strategy type)
-        if self.strategy_type == "vwap":
+        if self.strategy_type == "smart_money":
+            self.strategy_config = self.config.get("strategy", {}).get(
+                "smart_money_strategy", {}
+            )
+            self.analysis_candles = self.strategy_config.get("higher_timeframe_candles", 200)
+            self.profile_candles = self.strategy_config.get("higher_timeframe_candles", 200)
+            self.execution_candles = self.strategy_config.get("lower_timeframe_candles", 100)
+            self.execution_decision_candles = 12
+            self.incremental_candles = 1
+        elif self.strategy_type == "vwap":
             self.strategy_config = self.config.get("strategy", {}).get(
                 "vwap_strategy", {}
             )
@@ -214,7 +229,11 @@ class TradingBot:
         self.logger.info(f"   Mode: {self.trading_config.get('mode', 'paper')}")
         self.logger.info("   Trading Type: Futures (not spot)")
         self.logger.info(f"   Symbols: {len(self.symbols)}")
-        if self.strategy_type == "vwap":
+        if self.strategy_type == "smart_money":
+            self.logger.info(
+                f"   Strategy: Smart Money Concept ({self.analysis_candles} candles 30m + {self.execution_candles} candles 5m)"
+            )
+        elif self.strategy_type == "vwap":
             timeframe = getattr(self.strategy, "timeframe", "5m")
             self.logger.info(
                 f"   Strategy: VWAP Trading ({self.analysis_candles} candles, {timeframe})"
