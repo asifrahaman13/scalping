@@ -121,7 +121,7 @@ class TradingBot:
         if smart_money_config.get("enabled", False):
             self.strategy = SmartMoneyStrategy(self.config, logger=self.logger, api=self.api)
             self.strategy_type = "smart_money"
-            self.logger.info("   Strategy: Smart Money Concept (30m + 5m)")
+            self.logger.info("   Strategy: High Frequency Anchored VWAP (1m candles)")
         elif vwap_config.get("enabled", False):
             self.strategy = VWAPStrategy(self.config, logger=self.logger, api=self.api)
             self.strategy_type = "vwap"
@@ -155,9 +155,10 @@ class TradingBot:
             self.strategy_config = self.config.get("strategy", {}).get(
                 "smart_money_strategy", {}
             )
-            self.analysis_candles = self.strategy_config.get("higher_timeframe_candles", 200)
-            self.profile_candles = self.strategy_config.get("higher_timeframe_candles", 200)
-            self.execution_candles = self.strategy_config.get("lower_timeframe_candles", 100)
+            # High frequency VWAP uses 1-minute data for all operations
+            self.analysis_candles = self.strategy_config.get("candles_required", 200)
+            self.profile_candles = self.strategy_config.get("vwap_window", 200)
+            self.execution_candles = self.strategy_config.get("candles_required", 200)
             self.execution_decision_candles = 12
             self.incremental_candles = 1
         elif self.strategy_type == "vwap":
@@ -231,7 +232,7 @@ class TradingBot:
         self.logger.info(f"   Symbols: {len(self.symbols)}")
         if self.strategy_type == "smart_money":
             self.logger.info(
-                f"   Strategy: Smart Money Concept ({self.analysis_candles} candles 30m + {self.execution_candles} candles 5m)"
+                f"   Strategy: High Frequency VWAP ({self.analysis_candles} candles 1m)"
             )
         elif self.strategy_type == "vwap":
             timeframe = getattr(self.strategy, "timeframe", "5m")

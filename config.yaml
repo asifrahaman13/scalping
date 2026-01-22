@@ -4,7 +4,7 @@ trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
   max_open_positions: 5  # Maximum concurrent positions
-  cycle_interval: 60  # Seconds between trading cycles (increased to reduce frequency)
+  cycle_interval: 10  # Seconds between trading cycles (increased to reduce frequency)
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
   max_balance_per_trade: 0.17  # Maximum percentage of account balance to use per trade (1.0 = 100%)
@@ -521,60 +521,6 @@ strategy:
   volume_profile_strategy:
     enabled: false  # Set to false when using VWAP strategy
 
-  smart_money_strategy:
-    enabled: true  # Enable Smart Money concept strategy
-
-    # =========================
-    # TIMEFRAMES
-    # =========================
-    higher_timeframe: "30m"         # 30-minute candles for direction and liquidity analysis
-    lower_timeframe: "5m"           # 5-minute candles for reversal pattern confirmation
-    analysis_timeframe: "30m"       # Used by main.py for higher timeframe analysis
-    execution_timeframe: "5m"       # Used by main.py for lower timeframe execution
-
-    # =========================
-    # DATA REQUIREMENTS
-    # =========================
-    higher_timeframe_candles: 200   # 30m candles for analysis (200 = ~4.2 days)
-    lower_timeframe_candles: 100    # 5m candles for confirmation (100 = ~8.3 hours)
-
-    # =========================
-    # VOLUME PROFILE SETTINGS
-    # =========================
-    volume_profile_window: 100      # Candles for volume profile calculation (liquidity zones)
-    liquidity_zone_bins: 20         # Number of bins for volume profile
-
-    # =========================
-    # DIRECTION ANALYSIS
-    # =========================
-    trend_lookback: 20              # Candles to analyze for trend direction
-    trend_threshold_percent: 0.015  # 1.5% minimum move to establish trend
-
-    # =========================
-    # REACTION POSITION PARAMETERS
-    # =========================
-    reaction_distance_percent: 0.01  # 1% distance from key levels for reaction points
-    reaction_confirmation_bars: 3   # Bars needed to confirm reaction level break
-
-    # =========================
-    # 5-MINUTE REVERSAL PATTERNS
-    # =========================
-    reversal_candles_to_check: 5    # Check latest 5 five-minute candles
-    wick_respect_threshold: 0.5     # 50% wick respect threshold
-    close_above_wick_threshold: 0.001  # Minimum distance above/below wick (0.1%)
-
-    # =========================
-    # RISK MANAGEMENT
-    # =========================
-    stop_loss_multiplier: 1.5       # Stop loss distance multiplier
-    take_profit_multiplier: 2.0     # Take profit = 2x stop loss distance
-
-    # =========================
-    # ENTRY FILTERS
-    # =========================
-    min_volume_threshold: 1000      # Minimum volume for valid candles
-    max_spread_percent: 0.002       # Maximum bid-ask spread (0.2%)
-
     # =========================
     # TIMEFRAMES (used by main.py)
     # =========================
@@ -606,6 +552,86 @@ strategy:
     accumulation_overlap_percent: 0.90  # 90% of consecutive bar pairs must overlap (configurable)
     accumulation_min_bars: 20  # Minimum number of bars required for accumulation zone (configurable)
     accumulation_max_range_percent: 0.01  # Price range must be within 1% (no clear trend, consolidation only) (configurable)
+
+    # Trend detection
+    trend_min_move_from_val_vah_percent: 0.005  # 0.5% minimum move from VAL/VAH to qualify as trend (from VAH for uptrend, from VAL for downtrend) - reduced from 0.8% as actual moves are 0.3-0.76%
+
+    # Price movement requirements
+    min_price_move_from_poc_percent: 0.02  # 2% minimum move from POC before returning to VAL/VAH (configurable)
+
+    # Entry conditions
+    entry_tolerance_below_val_percent: 0.01  # 1.0% tolerance around VAL for short orders (increased from 0.3%)
+    entry_tolerance_above_vah_percent: 0.01  # 1.0% tolerance around VAH for long orders (increased from 0.3%)
+
+    # Risk management
+    take_profit_multiplier: 2.0  # TP = 2x stop loss (configurable)
+
+    # Professional accumulation detection parameters
+    poc_variation_threshold: 0.005  # POC variation < 0.5% for horizontal structure (increased from 0.4%)
+    volume_balance_threshold: 0.20  # Buy/sell volume difference < 20%
+    containment_threshold: 0.70  # 70%+ bars inside VAL-VAH (reduced from 75% - many zones at 65-70%)
+
+    # Trend establishment parameters
+    consecutive_bars_outside_value: 6  # Must stay outside value area for 6+ bars (reduced from 8 - most rejections here)
+
+    # Controlled return filter
+    return_momentum_atr_multiplier: 1.2  # Return speed < 1.2x ATR
+
+    # Market regime filter
+    adx_threshold: 25.0  # ADX < 25 for balanced market (not used yet, ATR-based used instead)
+    atr_expansion_multiplier: 1.6  # Current ATR < 1.6x moving ATR
+
+    # Multi-timeframe confirmation
+    use_mtf_confirmation: true  # Enable multi-timeframe confirmation
+
+    # Pattern detection parameters
+    consolidation_distance_tolerance: 0.01  # 1.0% tolerance for consolidation detection at VAL/VAH (relaxed from 0.5% for better signal generation)
+
+  smart_money_strategy:
+    enabled: true  # Enable High Frequency VWAP strategy
+
+    # =========================
+    # HIGH FREQUENCY ANCHORED VWAP SETTINGS
+    # =========================
+    timeframe: "1m"                 # High frequency 1-minute candles
+    analysis_timeframe: "1m"        # Used by main.py for analysis
+    execution_timeframe: "1m"       # Used by main.py for execution
+    profile_timeframe: "1m"         # Used by main.py
+
+    # =========================
+    # VWAP CALCULATION
+    # =========================
+    vwap_window: 200                # Candles for swing detection (anchored VWAP)
+    candles_required: 200           # Minimum candles needed
+
+    # =========================
+    # SWING POINT DETECTION
+    # =========================
+    swing_lookback: 5               # Candles to check for swing confirmation
+    swing_min_move_percent: 0.002   # 0.2% minimum move for swing significance
+
+    # =========================
+    # TRADING PARAMETERS
+    # =========================
+    vwap_threshold_percent: 0.6     # 60% of candle body size for VWAP crossing signals
+    min_volume_threshold: 100       # Minimum volume for valid candles
+
+    # =========================
+    # RISK MANAGEMENT
+    # =========================
+    stop_loss_percent: 0.003        # -0.3% stop loss
+    take_profit_percent: 0.005      # +0.5% take profit
+    max_spread_percent: 0.002       # Maximum bid-ask spread (0.2%)
+
+
+    # =========================
+    # MEAN REVERSION STRATEGY PARAMETERS
+    # =========================
+    # Accumulation zone detection
+    accumulation_boundary_percent: 0.02  # 2% boundary for accumulation detection (legacy, kept for compatibility)
+    accumulation_overlap_percent: 0.90  # 90% of consecutive bar pairs must overlap (configurable)
+    accumulation_min_bars: 20  # Minimum number of bars required for accumulation zone (configurable)
+    accumulation_max_range_percent: 0.01  # Price range must be within 1% (no clear trend, consolidation only) (configurable)
     
     # Trend detection
     trend_min_move_from_val_vah_percent: 0.005  # 0.5% minimum move from VAL/VAH to qualify as trend (from VAH for uptrend, from VAL for downtrend) - reduced from 0.8% as actual moves are 0.3-0.76%
@@ -617,8 +643,6 @@ strategy:
     entry_tolerance_below_val_percent: 0.01  # 1.0% tolerance around VAL for short orders (increased from 0.3%)
     entry_tolerance_above_vah_percent: 0.01  # 1.0% tolerance around VAH for long orders (increased from 0.3%)
     
-    # Risk management
-    take_profit_multiplier: 2.0  # TP = 2x stop loss (configurable)
     
     # Professional accumulation detection parameters
     poc_variation_threshold: 0.005  # POC variation < 0.5% for horizontal structure (increased from 0.4%)
@@ -689,8 +713,8 @@ strategy:
 
 
 execution:
-  execute_orders: false  # Set to false to disable order execution (testing)
-  order_type: "LIMIT"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
+  execute_orders: true  # Set to false to disable order execution (testing)
+  order_type: "MARKET"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
   limit_price_max_buffer_pct: 0.002  # 0.2% maximum buffer for limit orders
 
