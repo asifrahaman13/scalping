@@ -599,9 +599,11 @@ class LiquidationService:
 
             # Always publish current zones (like test script behavior)
             await self._publish_liquidation_data(symbol, direction_data, liquidation_zone)
+            return True  # Zone was published
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error in liquidation analysis: {e}")
+            return False
 
     async def run_analysis_cycle(self) -> None:
         """Run one complete analysis cycle for all symbols."""
@@ -611,10 +613,14 @@ class LiquidationService:
 
         # Analyze all symbols concurrently
         tasks = [self._analyze_symbol(symbol) for symbol in self.symbols]
-        await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Count symbols that had zones published
+        zones_published = sum(1 for result in results if result is True)
 
         cycle_time = time.time() - start_time
         self.logger.info(f"✅ Liquidation analysis cycle completed in {cycle_time:.2f} seconds")
+        self.logger.info(f"📤 Zones published for {zones_published}/{len(self.symbols)} symbols")
     async def run_service(self, interval_seconds: Optional[int] = None) -> None:
         """
         Run the liquidation service continuously.

@@ -5,8 +5,8 @@ Validation script for Smart Money Concept - Step 3: Execution
 This script validates the execution service by checking if reversal patterns
 are correctly detected in 5-minute candles for symbols within POI zones.
 
-2-Candle Reversal patterns with 5-candle lookback:
-- Looks back at last 5 candles (excluding latest) for pattern formation
+2-Candle Reversal patterns with 7-candle lookback:
+- Looks back at last 7 candles (excluding latest) for pattern formation
 - Checks all 2-candle combinations within the lookback period
 - Bullish market → Bearish rejection candle → Bullish confirmation candle (LONG)
 - Bearish market → Bullish rejection candle → Bearish confirmation candle (SHORT)
@@ -248,7 +248,7 @@ class ExecutionValidator:
     def _detect_reversal_pattern_manual(self, df: pd.DataFrame, direction: str) -> dict:
         """
         Manual implementation of reversal pattern detection for validation.
-        Tests 3-candle reversal patterns at POI zones.
+        Tests 2-candle reversal patterns in the last 7 candles at POI zones.
 
         Returns:
             Dict with pattern analysis results
@@ -259,13 +259,13 @@ class ExecutionValidator:
             "details": {}
         }
 
-        if len(df) < 6:
-            result["details"]["error"] = "Need at least 6 candles for 5-candle lookback"
+        if len(df) < 8:
+            result["details"]["error"] = "Need at least 8 candles for 7-candle lookback"
             return result
 
         try:
-            # Look back at last 5 candles (excluding latest) for pattern formation
-            lookback_candles = df.iloc[-6:-1]  # Last 5 candles excluding absolute latest
+            # Look back at last 7 candles (excluding latest) for pattern formation
+            lookback_candles = df.iloc[-8:-1]  # Last 7 candles excluding absolute latest
 
             result["details"]["lookback_info"] = {
                 "total_candles": len(df),
@@ -302,152 +302,12 @@ class ExecutionValidator:
                     return result
 
             # No pattern found in lookback period
-            result["details"]["validation"] = "No reversal pattern found in last 5 candles"
+            result["details"]["validation"] = "No reversal pattern found in last 7 candles"
             return result
 
-            if direction == "bullish":
-                # BULLISH REVERSAL validation: Bearish rejection → Bullish confirmation (2-candle)
-                result["details"]["pattern_type"] = "Bullish Reversal (LONG)"
-
-                # Step 1: Candle A should be bearish with significant lower wick
-                if candle_a['close'] >= candle_a['open']:
-                    result["details"]["validation"] = "Failed: Candle A not bearish"
-                    return result
-
-                candle_a_range = candle_a['high'] - candle_a['low']
-                if candle_a_range == 0:
-                    result["details"]["validation"] = "Failed: Candle A has zero range"
-                    return result
-
-                candle_a_lower_wick = min(candle_a['open'], candle_a['close']) - candle_a['low']
-                lower_wick_ratio = candle_a_lower_wick / candle_a_range
-
-                result["details"]["wick_analysis"] = {
-                    "candle_a_range": float(candle_a_range),
-                    "lower_wick": float(candle_a_lower_wick),
-                    "lower_wick_ratio": float(lower_wick_ratio),
-                    "threshold": 0.3
-                }
-
-                if lower_wick_ratio < 0.3:
-                    result["details"]["validation"] = f"Failed: Insufficient lower wick ({lower_wick_ratio:.2f} < 0.3)"
-                    return result
-
-                # Step 2: Candle B should respect 50% of the lower wick
-                wick_50_level = candle_a['low'] + (candle_a_lower_wick * 0.5)
-                respected = candle_b['low'] >= wick_50_level * 0.995
-
-                result["details"]["wick_respect"] = {
-                    "wick_50_level": float(wick_50_level),
-                    "candle_b_low": float(candle_b['low']),
-                    "respected": respected
-                }
-
-                if not respected:
-                    result["details"]["validation"] = f"Failed: Candle B didn't respect wick (low: {candle_b['low']:.4f} < {wick_50_level:.4f})"
-                    return result
-
-                # Step 3: Candle B should be strong bullish candle closing 0.15% above Candle A's high
-                if candle_b['close'] <= candle_b['open']:
-                    result["details"]["validation"] = "Failed: Candle B not bullish"
-                    return result
-
-                confirmation_level = candle_a['high'] * 1.0015
-                if candle_b['close'] <= confirmation_level:
-                    result["details"]["validation"] = f"Failed: Candle B didn't close 0.15% above A high ({candle_b['close']:.4f} <= {confirmation_level:.4f})"
-                    return result
-
-                # Pattern detected - LONG entry
-                entry_price = float(candle_b['close'])
-                sl_price = float(candle_a['low'])  # SL at rejection low
-                sl_distance = entry_price - sl_price
-                tp_price = entry_price + (sl_distance * 2.0)
-
-                result["has_pattern"] = True
-                result["direction"] = "long"
-                result["details"]["validation"] = "Success: Bullish reversal pattern detected"
-                result["details"]["trade_setup"] = {
-                    "entry": entry_price,
-                    "sl": sl_price,
-                    "tp": tp_price,
-                    "rr_ratio": (tp_price - entry_price) / sl_distance if sl_distance > 0 else 0
-                }
-
-            elif direction == "bearish":
-                # BEARISH REVERSAL validation: Bullish rejection → Bearish confirmation (2-candle)
-                result["details"]["pattern_type"] = "Bearish Reversal (SHORT)"
-
-                # Step 1: Candle A should be bullish with significant upper wick
-                if candle_a['close'] <= candle_a['open']:
-                    result["details"]["validation"] = "Failed: Candle A not bullish"
-                    return result
-
-                candle_a_range = candle_a['high'] - candle_a['low']
-                if candle_a_range == 0:
-                    result["details"]["validation"] = "Failed: Candle A has zero range"
-                    return result
-
-                candle_a_upper_wick = candle_a['high'] - max(candle_a['open'], candle_a['close'])
-                upper_wick_ratio = candle_a_upper_wick / candle_a_range
-
-                result["details"]["wick_analysis"] = {
-                    "candle_a_range": float(candle_a_range),
-                    "upper_wick": float(candle_a_upper_wick),
-                    "upper_wick_ratio": float(upper_wick_ratio),
-                    "threshold": 0.3
-                }
-
-                if upper_wick_ratio < 0.3:
-                    result["details"]["validation"] = f"Failed: Insufficient upper wick ({upper_wick_ratio:.2f} < 0.3)"
-                    return result
-
-                # Step 2: Candle B should respect 50% of the upper wick
-                wick_50_level = candle_a['high'] - (candle_a_upper_wick * 0.5)
-                respected = candle_b['high'] <= wick_50_level * 1.005
-
-                result["details"]["wick_respect"] = {
-                    "wick_50_level": float(wick_50_level),
-                    "candle_b_high": float(candle_b['high']),
-                    "respected": respected
-                }
-
-                if not respected:
-                    result["details"]["validation"] = f"Failed: Candle B didn't respect wick (high: {candle_b['high']:.4f} > {wick_50_level:.4f})"
-                    return result
-
-                # Step 3: Candle B should be strong bearish candle closing 0.15% below Candle A's low
-                if candle_b['close'] >= candle_b['open']:
-                    result["details"]["validation"] = "Failed: Candle B not bearish"
-                    return result
-
-                confirmation_level = candle_a['low'] * 0.9985
-                if candle_b['close'] >= confirmation_level:
-                    result["details"]["validation"] = f"Failed: Candle B didn't close 0.15% below A low ({candle_b['close']:.4f} >= {confirmation_level:.4f})"
-                    return result
-
-                # Pattern detected - SHORT entry
-                entry_price = float(candle_b['close'])
-                sl_price = float(candle_a['high'])  # SL at rejection high
-                sl_distance = sl_price - entry_price
-                tp_price = entry_price - (sl_distance * 2.0)
-
-                result["has_pattern"] = True
-                result["direction"] = "short"
-                result["details"]["validation"] = "Success: Bearish reversal pattern detected"
-                result["details"]["trade_setup"] = {
-                    "entry": entry_price,
-                    "sl": sl_price,
-                    "tp": tp_price,
-                    "rr_ratio": (entry_price - tp_price) / sl_distance if sl_distance > 0 else 0
-                }
-
-            else:
-                result["details"]["error"] = f"Invalid direction: {direction}"
-
         except Exception as e:
-            result["details"]["error"] = f"Analysis error: {str(e)}"
-
-        return result
+            result["details"]["error"] = f"Exception during pattern detection: {str(e)}"
+            return result
 
     async def validate_symbol(self, symbol: str, direction: str, zone_data: dict, test_redis: bool = False):
         """
@@ -540,7 +400,7 @@ class ExecutionValidator:
         except Exception as e:
             print(f"❌ Error during validation: {e}")
 
-    async def run_validation(self, symbols: list = None, test_redis: bool = False):
+    async def run_validation(self, symbols: list[str] | None = None, test_redis: bool = False) -> None:
         """Run validation for active symbols."""
         print("🎯 Smart Money Concept - Step 3 Execution Validation")
         print("=" * 80)

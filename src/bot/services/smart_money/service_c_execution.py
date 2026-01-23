@@ -65,9 +65,10 @@ class ExecutionService:
 
         self.logger.info("🚀 Execution Service (Service C) initialized")
         self.logger.info(f"   Timeframe: {self.timeframe}")
-        self.logger.info(f"   Symbols: {len(self.symbols)}")
+        self.logger.info(f"   Configured symbols: {len(self.symbols)}")
         self.logger.info(f"   Redis TTL: {self.execution_ttl}s")
         self.logger.info(f"   Analysis interval: {self.analysis_interval_seconds}s")
+        self.logger.info("   Active symbols will be determined dynamically from Service B zones")
 
     def _setup_logger(self) -> logging.Logger:
         """Setup logging for the execution service."""
@@ -83,6 +84,13 @@ class ExecutionService:
         console_handler = logging.StreamHandler()
         console_handler.setFormatter(formatter)
         logger.addHandler(console_handler)
+
+        # File handler
+        log_dir = Path("logs")
+        log_dir.mkdir(exist_ok=True)
+        file_handler = logging.FileHandler(log_dir / "service_c_execution.log")
+        file_handler.setFormatter(formatter)
+        logger.addHandler(file_handler)
 
         return logger
 
@@ -132,10 +140,10 @@ class ExecutionService:
 
     async def _get_active_symbols(self) -> List[str]:
         """
-        Get symbols that currently have active POI zones from Service B.
+        Get symbols that have POI zones from Service B (regardless of current price).
 
         Returns:
-            List of symbols with active liquidation zones
+            List of symbols with liquidation zones
         """
         try:
             # Get all liquidation keys
@@ -152,20 +160,18 @@ class ExecutionService:
                 if data:
                     try:
                         zone_data = json.loads(data)
-                        # Check if current price is within POI zone
-                        current_price = zone_data.get("last_price", 0)
-                        poi_low = zone_data.get("low", 0)
-                        poi_high = zone_data.get("high", 0)
+                        # Just check if zone data exists (no price validation needed)
+                        liquidation_zone = zone_data.get("liquidation_zone", {})
+                        poi_low = liquidation_zone.get("low", 0)
+                        poi_high = liquidation_zone.get("high", 0)
 
-                        if poi_low <= current_price <= poi_high:
+                        if poi_low > 0 and poi_high > 0:  # Valid zone exists
                             active_symbols.append(symbol)
-                            self.logger.debug(f"[{symbol}] Active POI zone: [{poi_low:.4f}, {poi_high:.4f}], Current: {current_price:.4f}")
-                        else:
-                            self.logger.debug(f"[{symbol}] Price {current_price:.4f} outside POI zone [{poi_low:.4f}, {poi_high:.4f}]")
+                            self.logger.debug(f"[{symbol}] POI zone available: [{poi_low:.4f}, {poi_high:.4f}]")
                     except json.JSONDecodeError:
                         self.logger.warning(f"[{symbol}] Invalid liquidation data in Redis")
 
-            self.logger.info(f"📊 Found {len(active_symbols)} symbols with active POI zones")
+            self.logger.info(f"📊 Found {len(active_symbols)} symbols with POI zones")
             return active_symbols
 
         except Exception as e:
@@ -194,7 +200,7 @@ class ExecutionService:
         - Pattern: Bullish rejection candle (A) → Bearish confirmation candle (B)
 
         Args:
-            df: DataFrame with 5-minute candle data (minimum 6 candles required)
+            df: DataFrame with 5-minute candle data (minimum 8 candles required)
             direction: "bullish" or "bearish" from Service A
 
         Returns:
@@ -204,13 +210,13 @@ class ExecutionService:
             return None
 
         try:
-            # Need at least 6 candles to look back 5 candles (last 5 + 1 buffer)
-            if len(df) < 6:
+            # Need at least 8 candles to look back 7 candles (last 7 + 1 buffer)
+            if len(df) < 8:
                 return None
 
-            # Look back at last 5 candles, check for pattern formation (skip latest candle)
-            # Check positions: df.iloc[-6:-1] gives us candles at positions -6, -5, -4, -3, -2
-            lookback_candles = df.iloc[-6:-1]  # Last 5 candles excluding the absolute latest
+            # Look back at last 7 candles, check for pattern formation (skip latest candle)
+            # Check positions: df.iloc[-8:-1] gives us candles at positions -8, -7, -6, -5, -4, -3, -2
+            lookback_candles = df.iloc[-8:-1]  # Last 7 candles excluding the absolute latest
 
             # Check for pattern in sliding windows of 2 candles within these 5
             for i in range(len(lookback_candles) - 1):
@@ -524,7 +530,14 @@ class ExecutionService:
                 liquidation_zone = zone_info.get("liquidation_zone", {})
                 poi_low = liquidation_zone.get("low", 0)
                 poi_high = liquidation_zone.get("high", 0)
-                current_price = liquidation_zone.get("last_price", 0)
+
+                # Get live current price from API
+                try:
+                    ticker_data = await self.api.get_ticker(symbol)
+                    current_price = float(ticker_data.get("last_price", 0)) if ticker_data else 0
+                except Exception as e:
+                    self.logger.warning(f"[{symbol}] Failed to get live price: {e}, using cached price")
+                    current_price = liquidation_zone.get("last_price", 0)
 
                 # 📍 Service B: POI Zone Analysis
                 zone_type = liquidation_zone.get("type", "unknown")
@@ -596,6 +609,10 @@ class ExecutionService:
         try:
             # Get symbols with active POI zones
             active_symbols = await self._get_active_symbols()
+
+            # Log total symbols with zone data available
+            total_symbols_with_zones = len(active_symbols)
+            self.logger.info(f"🎯 Execution cycle: {total_symbols_with_zones} symbols have zone data available")
 
             if not active_symbols:
                 self.logger.info("ℹ️ No symbols with active POI zones")
