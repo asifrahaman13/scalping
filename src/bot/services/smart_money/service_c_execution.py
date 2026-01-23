@@ -174,20 +174,27 @@ class ExecutionService:
 
     def _detect_reversal_pattern(self, df: pd.DataFrame, direction: str) -> Optional[Dict]:
         """
-        Detect reversal pattern in 5-minute candles.
+        Detect 2-candle reversal pattern in 5-minute candles at POI zones.
 
-        Long Pattern:
-        - Previous candle has high wick (>30% of range)
-        - Current candle respects lower 50% of previous wick
-        - Current candle closes above 0.15% of previous high
+        Looks back at the last 5 candles (excluding the latest) to find reversal patterns.
+        Checks for pattern formation in any of the 2-candle combinations within the lookback period.
 
-        Short Pattern:
-        - Previous candle has low wick (>30% of range)
-        - Current candle respects upper 50% of previous wick
-        - Current candle closes below 0.15% of previous low
+        POI zones are areas where price is expected to REVERSE.
+        When price enters POI zone, we look for 2-candle reversal patterns that signal
+        the start of our intended direction (from Service A).
+
+        Bullish Reversal (LONG entry):
+        - Market direction: BULLISH (from Service A)
+        - POI zone entered, expect price to reverse UP
+        - Pattern: Bearish rejection candle (A) → Bullish confirmation candle (B)
+
+        Bearish Reversal (SHORT entry):
+        - Market direction: BEARISH (from Service A)
+        - POI zone entered, expect price to reverse DOWN
+        - Pattern: Bullish rejection candle (A) → Bearish confirmation candle (B)
 
         Args:
-            df: DataFrame with 5-minute candle data
+            df: DataFrame with 5-minute candle data (minimum 6 candles required)
             direction: "bullish" or "bearish" from Service A
 
         Returns:
@@ -197,106 +204,144 @@ class ExecutionService:
             return None
 
         try:
-            # Get last two candles
-            prev_candle = df.iloc[-2]
-            curr_candle = df.iloc[-1]
+            # Need at least 6 candles to look back 5 candles (last 5 + 1 buffer)
+            if len(df) < 6:
+                return None
 
-            # Debug: Log candle data
-            self.logger.debug(f"Pattern check - Prev: O:{prev_candle['open']:.6f} H:{prev_candle['high']:.6f} L:{prev_candle['low']:.6f} C:{prev_candle['close']:.6f}")
-            self.logger.debug(f"Pattern check - Curr: O:{curr_candle['open']:.6f} H:{curr_candle['high']:.6f} L:{curr_candle['low']:.6f} C:{curr_candle['close']:.6f}")
+            # Look back at last 5 candles, check for pattern formation (skip latest candle)
+            # Check positions: df.iloc[-6:-1] gives us candles at positions -6, -5, -4, -3, -2
+            lookback_candles = df.iloc[-6:-1]  # Last 5 candles excluding the absolute latest
 
-            if direction == "bullish":
-                # LONG PATTERN: Look for bullish reversal in bearish direction
-                # Previous candle should have high wick (bearish rejection)
-                prev_range = prev_candle['high'] - prev_candle['low']
-                if prev_range == 0:
-                    return None
+            # Check for pattern in sliding windows of 2 candles within these 5
+            for i in range(len(lookback_candles) - 1):
+                candle_a = lookback_candles.iloc[i]      # Potential rejection candle
+                candle_b = lookback_candles.iloc[i + 1]  # Potential confirmation candle
 
-                prev_upper_wick = prev_candle['high'] - max(prev_candle['open'], prev_candle['close'])
-                wick_ratio = prev_upper_wick / prev_range
+                # Debug: Log which candles we're checking
+                self.logger.debug(f"Checking pattern at position {i}: A:{candle_a.name} B:{candle_b.name}")
 
-                if wick_ratio < self.wick_ratio_threshold:
-                    return None  # Not enough upper wick
+                pattern_found = self._check_reversal_pattern(candle_a, candle_b, direction)
+                if pattern_found:
+                    return pattern_found
 
-                # Current candle should respect lower 50% of wick
-                wick_50_level = prev_candle['high'] - (prev_upper_wick * 0.5)
-                if curr_candle['low'] < (wick_50_level * (1 - self.respect_tolerance)):
-                    return None  # Didn't respect wick
-
-                # Current candle should close above threshold of previous high
-                close_threshold = prev_candle['high'] * (1 + self.close_above_threshold)
-                if curr_candle['close'] < close_threshold * (1 - self.pattern_tolerance):
-                    return None  # Didn't close high enough
-
-                # Pattern detected - LONG entry
-                entry_price = curr_candle['close']
-                sl_price = curr_candle['low']  # SL at current candle low (lower wick)
-                sl_distance = entry_price - sl_price
-                tp_price = entry_price + (sl_distance * 1.5)  # TP = 1.5x SL distance
-
-                return {
-                    "direction": "long",
-                    "entry_price": entry_price,
-                    "sl_price": sl_price,
-                    "tp_price": tp_price,
-                    "pattern_candle": {
-                        "timestamp": str(curr_candle.name),
-                        "open": float(curr_candle['open']),
-                        "high": float(curr_candle['high']),
-                        "low": float(curr_candle['low']),
-                        "close": float(curr_candle['close']),
-                        "volume": float(curr_candle['volume'])
-                    }
-                }
-
-            elif direction == "bearish":
-                # SHORT PATTERN: Look for bearish reversal in bullish direction
-                # Previous candle should have low wick (bullish rejection)
-                prev_range = prev_candle['high'] - prev_candle['low']
-                if prev_range == 0:
-                    return None
-
-                prev_lower_wick = min(prev_candle['open'], prev_candle['close']) - prev_candle['low']
-                wick_ratio = prev_lower_wick / prev_range
-
-                if wick_ratio < self.wick_ratio_threshold:
-                    return None  # Not enough lower wick
-
-                # Current candle should respect upper 50% of wick
-                wick_50_level = prev_candle['low'] + (prev_lower_wick * 0.5)
-                if curr_candle['high'] > (wick_50_level * (1 + self.respect_tolerance)):
-                    return None  # Didn't respect wick
-
-                # Current candle should close below threshold of previous low
-                close_threshold = prev_candle['low'] * (1 - self.close_above_threshold)
-                if curr_candle['close'] > close_threshold * (1 + self.pattern_tolerance):
-                    return None  # Didn't close low enough
-
-                # Pattern detected - SHORT entry
-                entry_price = curr_candle['close']
-                sl_price = curr_candle['high']  # SL at current candle high (upper wick)
-                sl_distance = sl_price - entry_price
-                tp_price = entry_price - (sl_distance * 1.5)  # TP = 1.5x SL distance
-
-                return {
-                    "direction": "short",
-                    "entry_price": entry_price,
-                    "sl_price": sl_price,
-                    "tp_price": tp_price,
-                    "pattern_candle": {
-                        "timestamp": str(curr_candle.name),
-                        "open": float(curr_candle['open']),
-                        "high": float(curr_candle['high']),
-                        "low": float(curr_candle['low']),
-                        "close": float(curr_candle['close']),
-                        "volume": float(curr_candle['volume'])
-                    }
-                }
+            # No pattern found in the lookback period
+            return None
 
         except Exception as e:
-            self.logger.debug(f"Error detecting reversal pattern: {e}")
+            self.logger.debug(f"Error detecting reversal pattern in lookback: {e}")
+            return None
+
+    def _check_reversal_pattern(self, candle_a, candle_b, direction):
+        """Check if two specific candles form a valid reversal pattern"""
+
+        if direction == "bullish":
+            # BULLISH REVERSAL: Bearish rejection → Bullish confirmation (2-candle pattern)
+
+            # Step 1: Candle A should be bearish with significant lower wick (bearish rejection)
+            if candle_a['close'] >= candle_a['open']:
+                return None  # Candle A not bearish
+
+            candle_a_range = candle_a['high'] - candle_a['low']
+            if candle_a_range == 0:
+                return None
+
+            # Lower wick should be significant (>30% of range)
+            candle_a_lower_wick = min(candle_a['open'], candle_a['close']) - candle_a['low']
+            lower_wick_ratio = candle_a_lower_wick / candle_a_range
+
+            if lower_wick_ratio < 0.3:  # Not enough lower wick
+                return None
+
+            # Step 2: Candle B should respect 50% of the lower wick
+            wick_50_level = candle_a['low'] + (candle_a_lower_wick * 0.5)
+            if candle_b['low'] < wick_50_level * 0.995:  # Didn't respect wick (with tolerance)
+                return None
+
+            # Step 3: Candle B should be strong bullish candle that closes above Candle A's high
+            if candle_b['close'] <= candle_b['open']:
+                return None  # Candle B not bullish
+
+            # Calculate 0.15% above Candle A's high for confirmation
+            confirmation_level = candle_a['high'] * 1.0015
+            if candle_b['close'] <= confirmation_level:
+                return None  # Didn't close high enough above Candle A's high
+
+            # Pattern detected - LONG entry (bullish reversal confirmed)
+            entry_price = candle_b['close']
+            sl_price = candle_a['low']  # SL at rejection low
+            sl_distance = entry_price - sl_price
+            tp_price = entry_price + (sl_distance * 2.0)  # TP = 2x SL distance
+
+            return {
+                "direction": "long",
+                "entry_price": entry_price,
+                "sl_price": sl_price,
+                "tp_price": tp_price,
+                "pattern_candle": {
+                    "timestamp": str(candle_b.name),
+                    "open": float(candle_b['open']),
+                    "high": float(candle_b['high']),
+                    "low": float(candle_b['low']),
+                    "close": float(candle_b['close']),
+                    "volume": float(candle_b['volume'])
+                }
+            }
+
+        elif direction == "bearish":
+            # BEARISH REVERSAL: Bullish rejection → Bearish confirmation (2-candle pattern)
+
+            # Step 1: Candle A should be bullish with significant upper wick (bullish rejection)
+            if candle_a['close'] <= candle_a['open']:
+                return None  # Candle A not bullish
+
+            candle_a_range = candle_a['high'] - candle_a['low']
+            if candle_a_range == 0:
+                return None
+
+            # Upper wick should be significant (>30% of range)
+            candle_a_upper_wick = candle_a['high'] - max(candle_a['open'], candle_a['close'])
+            upper_wick_ratio = candle_a_upper_wick / candle_a_range
+
+            if upper_wick_ratio < 0.3:  # Not enough upper wick
+                return None
+
+            # Step 2: Candle B should respect 50% of the upper wick
+            wick_50_level = candle_a['high'] - (candle_a_upper_wick * 0.5)
+            if candle_b['high'] > wick_50_level * 1.005:  # Didn't respect wick (with tolerance)
+                return None
+
+            # Step 3: Candle B should be strong bearish candle that closes below Candle A's low
+            if candle_b['close'] >= candle_b['open']:
+                return None  # Candle B not bearish
+
+            # Calculate 0.15% below Candle A's low for confirmation
+            confirmation_level = candle_a['low'] * 0.9985
+            if candle_b['close'] >= confirmation_level:
+                return None  # Didn't close low enough below Candle A's low
+
+            # Pattern detected - SHORT entry (bearish reversal confirmed)
+            entry_price = candle_b['close']
+            sl_price = candle_a['high']  # SL at rejection high
+            sl_distance = sl_price - entry_price
+            tp_price = entry_price - (sl_distance * 2.0)  # TP = 2x SL distance
+
+            return {
+                "direction": "short",
+                "entry_price": entry_price,
+                "sl_price": sl_price,
+                "tp_price": tp_price,
+                "pattern_candle": {
+                    "timestamp": str(candle_b.name),
+                    "open": float(candle_b['open']),
+                    "high": float(candle_b['high']),
+                    "low": float(candle_b['low']),
+                    "close": float(candle_b['close']),
+                    "volume": float(candle_b['volume'])
+                }
+            }
 
         return None
+
 
     async def _execute_trade(self, symbol: str, trade_data: Dict) -> bool:
         """
@@ -315,40 +360,81 @@ class ExecutionService:
             sl_price = trade_data["sl_price"]
             tp_price = trade_data["tp_price"]
 
+            # Validate entry price is within POI zone boundaries
+            liquidation_key = self._get_liquidation_key(symbol)
+            zone_data = await self.redis_client.get(liquidation_key)
+
+            if not zone_data:
+                self.logger.error(f"[{symbol}] No POI zone data found - cannot validate entry price")
+                return False
+
+            try:
+                zone_info = json.loads(zone_data)
+                liquidation_zone = zone_info.get("liquidation_zone", {})
+                poi_low = liquidation_zone.get("low", 0)
+                poi_high = liquidation_zone.get("high", 0)
+
+                # CRITICAL VALIDATION: Entry price must be within POI zone
+                if not (poi_low <= entry_price <= poi_high):
+                    self.logger.warning(f"❌ [{symbol}] ENTRY PRICE OUTSIDE POI ZONE - TRADE REJECTED:")
+                    self.logger.warning(f"   Entry Price: {entry_price:.6f}")
+                    self.logger.warning(f"   POI Zone: [{poi_low:.6f}, {poi_high:.6f}]")
+                    self.logger.warning(f"   Zone Size: {((poi_high - poi_low) / poi_low * 100):.2f}%")
+                    self.logger.warning(f"   Reason: Entry price must be within POI zone boundaries")
+                    return False
+
+                self.logger.info(f"✅ [{symbol}] POI ZONE VALIDATION PASSED:")
+                self.logger.info(f"   Entry Price: {entry_price:.6f} is within POI zone [{poi_low:.6f}, {poi_high:.6f}]")
+
+            except json.JSONDecodeError:
+                self.logger.error(f"[{symbol}] Invalid POI zone data format")
+                return False
+
             self.logger.info(f"📈 [{symbol}] Executing {direction.upper()} trade")
             self.logger.info(f"   Entry: {entry_price:.4f}")
             self.logger.info(f"   SL: {sl_price:.4f}")
             self.logger.info(f"   TP: {tp_price:.4f}")
 
-            # Calculate position size - fixed $10 per trade
+            # 💰 Service C: Position Sizing & Execution
             trade_value_usdt = 10.0  # Fixed $10 trade size as per config
             quantity = trade_value_usdt / entry_price  # Quantity needed for $10 value
 
-            # Log the calculated quantity before rounding
-            self.logger.debug(f"[{symbol}] Calculated quantity: {quantity:.6f} for ${trade_value_usdt:.2f} trade at {entry_price:.6f}")
+            self.logger.info(f"💰 [{symbol}] POSITION SIZING - SERVICE C:")
+            self.logger.info(f"   Trade Value: ${trade_value_usdt:.2f} USDT")
+            self.logger.info(f"   Entry Price: ${entry_price:.6f}")
+            self.logger.info(f"   Calculated Quantity: {quantity:.6f} units")
+            self.logger.info(f"   Expected Position Value: ${(quantity * entry_price):.2f} USDT")
 
             # Ensure minimum quantity to avoid rounding to zero
             if quantity < 0.001:
-                quantity = 0.001  # Minimum quantity to avoid zero after rounding
+                self.logger.warning(f"[{symbol}] Quantity {quantity:.6f} too small, using minimum 0.001")
+                quantity = 0.001
 
-            # Log the trade details before execution
-            self.logger.info(f"🔄 Executing {direction.upper()} order for {symbol}: Qty={quantity:.6f}, Entry={entry_price:.6f}, SL={sl_price:.6f}, TP={tp_price:.6f}")
-            
+            # 🚀 Service C: Order Execution
+            self.logger.info(f"🚀 [{symbol}] ORDER EXECUTION - SERVICE C:")
+            self.logger.info(f"   Exchange: CoinDCX Futures")
+            self.logger.info(f"   Symbol: {symbol}")
+            self.logger.info(f"   Side: {'BUY' if direction == 'long' else 'SELL'}")
+            self.logger.info(f"   Order Type: MARKET")
+            self.logger.info(f"   Quantity: {quantity:.6f} units")
+            self.logger.info(f"   Stop Loss: {sl_price:.6f}")
+            self.logger.info(f"   Take Profit: {tp_price:.6f}")
 
-            # Get the latest price from the API for SL/TP precision calculations
+            # Get current market price for execution context
             current_market_price = None
             try:
                 ticker_data = await self.api.get_ticker(symbol)
                 if ticker_data and "last_price" in ticker_data:
                     current_market_price = ticker_data["last_price"]
-                    self.logger.debug(f"Using current market price {current_market_price:.6f} for {symbol} SL/TP precision")
+                    self.logger.info(f"   Current Market Price: {current_market_price:.6f}")
+                    self.logger.info(f"   Slippage Check: {abs(current_market_price - entry_price)/entry_price*100:.2f}% from signal")
                 else:
-                    self.logger.warning(f"Could not get current price for {symbol}")
+                    self.logger.warning(f"   Current Price: Unavailable")
             except Exception as e:
-                self.logger.warning(f"Error getting current price for {symbol}: {e}")
-
+                self.logger.warning(f"   Current Price: Error retrieving ({e})")
 
             # Place market order
+            self.logger.info(f"📡 [{symbol}] SENDING ORDER TO API...")
             order_result = await self.api.place_order(
                 pair=symbol,
                 price=current_market_price,  # Use current market price for SL/TP precision
@@ -422,15 +508,36 @@ class ExecutionService:
                     self.logger.debug(f"[{symbol}] No clear direction ({direction})")
                     return
 
+                # 🔍 Service A: Direction Analysis Details
+                service_a_direction = direction_data.get("direction", "unknown") if isinstance(direction_data, dict) else direction
+                candles_analyzed = direction_data.get("candles_analyzed", 0) if isinstance(direction_data, dict) else 0
+                last_candle = direction_data.get("last_candle", {}) if isinstance(direction_data, dict) else {}
+
+                self.logger.info(f"🔍 [{symbol}] DIRECTION FROM SERVICE A:")
+                self.logger.info(f"   Market Direction: {service_a_direction.upper()}")
+                self.logger.info(f"   Analysis Window: {candles_analyzed} candles")
+                if last_candle and isinstance(last_candle, dict):
+                    self.logger.info(f"   Last Candle: O:{last_candle.get('open', 0):.6f} H:{last_candle.get('high', 0):.6f} L:{last_candle.get('low', 0):.6f} C:{last_candle.get('close', 0):.6f}")
+                self.logger.info(f"   Bias: {'BULLISH' if service_a_direction == 'bullish' else 'BEARISH' if service_a_direction == 'bearish' else 'NEUTRAL'}")
+
                 # Extract POI zone coordinates
                 liquidation_zone = zone_info.get("liquidation_zone", {})
                 poi_low = liquidation_zone.get("low", 0)
                 poi_high = liquidation_zone.get("high", 0)
                 current_price = liquidation_zone.get("last_price", 0)
 
-                # Debug: Log raw zone data
-                self.logger.debug(f"[{symbol}] Raw liquidation_zone: {liquidation_zone}")
-                self.logger.debug(f"[{symbol}] Active POI zone: [{poi_low:.4f}, {poi_high:.4f}], Current: {current_price:.4f}")
+                # 📍 Service B: POI Zone Analysis
+                zone_type = liquidation_zone.get("type", "unknown")
+                confidence = liquidation_zone.get("confidence", 0)
+                zone_size_percent = ((poi_high - poi_low) / poi_low * 100) if poi_low > 0 else 0
+
+                self.logger.info(f"📍 [{symbol}] POI ZONE FROM SERVICE B:")
+                self.logger.info(f"   Zone Type: {zone_type.upper()}")
+                self.logger.info(f"   Zone Range: [{poi_low:.6f}, {poi_high:.6f}]")
+                self.logger.info(f"   Zone Size: {zone_size_percent:.2f}%")
+                self.logger.info(f"   Current Price: {current_price:.6f}")
+                self.logger.info(f"   Confidence: {confidence:.1%}")
+                self.logger.info(f"   Price Position: {'ABOVE' if current_price > poi_high else 'BELOW' if current_price < poi_low else 'WITHIN'} zone")
 
             except json.JSONDecodeError:
                 self.logger.warning(f"[{symbol}] Invalid zone data format")
@@ -447,21 +554,35 @@ class ExecutionService:
                 self.logger.debug(f"[{symbol}] Insufficient 5m candle data")
                 return
 
-            # Detect reversal pattern
+            # Detect reversal pattern (trade WITH the reversal at POI zone)
             pattern = self._detect_reversal_pattern(df, direction)
 
             if pattern:
-                self.logger.info(f"🎯 [{symbol}] Reversal pattern detected: {pattern['direction'].upper()}")
+                # 🎯 Service C: Pattern Detection Analysis
+                candle = pattern['pattern_candle']
+
+                self.logger.info(f"🎯 [{symbol}] REVERSAL PATTERN DETECTED - SERVICE C:")
+                self.logger.info(f"   Signal Type: {direction.upper()} reversal at POI zone")
+                self.logger.info(f"   Entry Price: {pattern['entry_price']:.6f}")
+                self.logger.info(f"   Pattern Candle: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}")
+                self.logger.info(f"   Reversal: Price reversed from {'bullish' if direction == 'bearish' else 'bearish'} to {direction}")
+                self.logger.info(f"   Stop Loss: {pattern['sl_price']:.6f} (at rejection level)")
+                self.logger.info(f"   Take Profit: {pattern['tp_price']:.6f} (2x risk distance)")
+                self.logger.info(f"   Risk-Reward: {(abs(pattern['tp_price'] - pattern['entry_price']) / abs(pattern['sl_price'] - pattern['entry_price'])):.2f}:1")
 
                 # Execute trade
                 success = await self._execute_trade(symbol, pattern)
 
                 if success:
-                    self.logger.info(f"💰 [{symbol}] Trade executed successfully")
+                    self.logger.info(f"✅ [{symbol}] TRADE EXECUTION COMPLETE:")
+                    self.logger.info(f"   Status: Order placed successfully")
+                    self.logger.info(f"   Next: Monitor for fill confirmation")
                 else:
-                    self.logger.warning(f"⚠️ [{symbol}] Trade execution failed")
+                    self.logger.error(f"❌ [{symbol}] TRADE EXECUTION FAILED:")
+                    self.logger.error(f"   Status: Order placement rejected")
+                    self.logger.error(f"   Reason: Check API credentials/connection")
             else:
-                self.logger.debug(f"[{symbol}] No reversal pattern detected")
+                self.logger.debug(f"[{symbol}] No reversal pattern detected - conditions not met")
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error in execution analysis: {e}")

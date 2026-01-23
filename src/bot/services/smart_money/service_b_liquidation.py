@@ -256,16 +256,16 @@ class LiquidationService:
 
         return filtered_highs, filtered_lows
 
-    def _find_impulse_origin_candle(self, df: pd.DataFrame, direction: str, symbol: str) -> pd.Series | None:
-        """Find the POI candle as the one before the latest Break of Structure.
+    def _find_impulse_origin_candle(self, df: pd.DataFrame, direction: str, symbol: str) -> list | None:
+        """Find ALL POI zones as candles before Break of Structure events.
 
         Algorithm:
         1. Find swing highs and swing lows across available candles
-        2. Find the most recent Break of Structure (BOS) in the given direction:
+        2. Find ALL Break of Structure (BOS) events in the given direction:
            - Bullish BOS: Candle that closes above a swing high
            - Bearish BOS: Candle that closes below a swing low
-        3. The candle immediately before the BOS candle becomes the POI
-        4. Return that POI candle for liquidation zone calculation
+        3. For each BOS, the candle immediately before becomes a POI
+        4. Return list of all POI zones found
 
         Args:
             df: DataFrame with OHLCV data
@@ -273,68 +273,89 @@ class LiquidationService:
             symbol: Trading symbol for logging
 
         Returns:
-            The POI candle (previous to BOS) or None if not found
+            List of POI zone dicts or None if none found
         """
         if len(df) < 10:  # Need enough candles for swing detection and BOS
             return None
 
         try:
+            # Set symbol attribute on dataframe for logging
+            df.attrs['symbol'] = symbol
+
             # Find swing points across available data (not just recent candles)
             swing_highs, swing_lows = self._find_swing_points(df, direction)
 
             if not swing_highs or not swing_lows:
                 return None
 
-            # Find the most recent Break of Structure
-            bos_candle = None
+            poi_zones = []
 
             if direction == "bullish":
-                # Find most recent bullish BOS: candle that closed above the most recent swing high
-                if swing_highs:
-                    swing_idx, most_recent_swing_high = swing_highs[-1]  # Index and price of most recent swing high
-                    for i in range(len(df) - 1, -1, -1):  # Scan backwards from most recent
+                # Find ALL bullish BOS events: candles that closed above ANY swing high
+                self.logger.debug(f"[{symbol}] Finding ALL bullish BOS events (candles closing above ANY swing high)...")
+                for swing_num, (swing_idx, swing_high_price) in enumerate(swing_highs):
+                    self.logger.debug(f"  Checking swing high #{swing_num+1} at {swing_high_price:.6f}...")
+
+                    # Look for candles that broke above this swing high
+                    for i in range(swing_idx + 1, len(df)):  # Start from candle after swing high
                         candle = df.iloc[i]
                         candle_close = candle['close']
 
-                        # Check if this candle broke above the most recent swing high
-                        # AND is a bullish candle (close > open)
-                        if candle_close > most_recent_swing_high and candle['close'] > candle['open']:
-                            bos_candle = candle
-                            self.logger.debug(f"[{symbol}] Bullish BOS: close {candle_close:.6f} broke ABOVE level {most_recent_swing_high:.6f} (swing high #{len(swing_highs)}, idx:{swing_idx}) - Bullish candle (O:{candle['open']:.4f} C:{candle_close:.4f})")
-                            break
+                        # Check if this candle broke above the swing high
+                        if candle_close > swing_high_price and candle['close'] > candle['open']:
+                            # Found BOS! The previous candle becomes POI
+                            if i > 0:  # Make sure there's a previous candle
+                                poi_candle = df.iloc[i - 1]  # Candle before BOS
+                                poi_zones.append({
+                                    'bos_candle_idx': i,
+                                    'swing_high_idx': swing_idx,
+                                    'swing_high_price': swing_high_price,
+                                    'bos_price': candle_close,
+                                    'poi_candle': poi_candle,
+                                    'zone_type': 'support' if direction == "bullish" else 'resistance'
+                                })
+                                self.logger.debug(f"    ✅ BOS #{len(poi_zones)}: Candle {i} broke above swing high #{swing_num+1}")
+                                self.logger.debug(f"       BOS Level: {swing_high_price:.6f}")
+                                self.logger.debug(f"       BOS Close: {candle_close:.6f}")
+                                self.logger.debug(f"       POI Candle: O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}")
+                            break  # Found BOS for this swing high, move to next
 
             elif direction == "bearish":
-                # Find most recent bearish BOS: candle that closed below the most recent swing low
-                if swing_lows:
-                    swing_idx, most_recent_swing_low = swing_lows[-1]  # Index and price of most recent swing low
-                    for i in range(len(df) - 1, -1, -1):  # Scan backwards from most recent
+                # Find ALL bearish BOS events: candles that closed below ANY swing low
+                self.logger.debug(f"[{symbol}] Finding ALL bearish BOS events (candles closing below ANY swing low)...")
+                for swing_num, (swing_idx, swing_low_price) in enumerate(swing_lows):
+                    self.logger.debug(f"  Checking swing low #{swing_num+1} at {swing_low_price:.6f}...")
+
+                    # Look for candles that broke below this swing low
+                    for i in range(swing_idx + 1, len(df)):  # Start from candle after swing low
                         candle = df.iloc[i]
                         candle_close = candle['close']
 
-                        # Check if this candle broke below the most recent swing low
-                        # AND is a bearish candle (close < open)
-                        if candle_close < most_recent_swing_low and candle['close'] < candle['open']:
-                            bos_candle = candle
-                            self.logger.debug(f"[{symbol}] Bearish BOS: close {candle_close:.6f} broke BELOW level {most_recent_swing_low:.6f} (swing low #{len(swing_lows)}, idx:{swing_idx}) - Bearish candle (O:{candle['open']:.4f} C:{candle_close:.4f})")
-                            break
+                        # Check if this candle broke below the swing low
+                        if candle_close < swing_low_price and candle['close'] < candle['open']:
+                            # Found BOS! The previous candle becomes POI
+                            if i > 0:  # Make sure there's a previous candle
+                                poi_candle = df.iloc[i - 1]  # Candle before BOS
+                                poi_zones.append({
+                                    'bos_candle_idx': i,
+                                    'swing_low_idx': swing_idx,
+                                    'swing_low_price': swing_low_price,
+                                    'bos_price': candle_close,
+                                    'poi_candle': poi_candle,
+                                    'zone_type': 'resistance' if direction == "bearish" else 'support'
+                                })
+                                self.logger.debug(f"    ✅ BOS #{len(poi_zones)}: Candle {i} broke below swing low #{swing_num+1}")
+                                self.logger.debug(f"       BOS Level: {swing_low_price:.6f}")
+                                self.logger.debug(f"       BOS Close: {candle_close:.6f}")
+                                self.logger.debug(f"       POI Candle: O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}")
+                            break  # Found BOS for this swing low, move to next
 
-            if bos_candle is None:
-                return None  # No BOS found
-
-            # Find the candle immediately before the BOS candle
-            bos_index = df[df['close'] == bos_candle['close']].index
-            if len(bos_index) == 0:
+            if not poi_zones:
+                self.logger.debug(f"[{symbol}] No BOS events found for {direction} direction")
                 return None
 
-            bos_idx = bos_index[0]
-            if bos_idx == df.index[0]:  # BOS is the first candle, no previous candle
-                return None
-
-            # Get the previous candle (POI)
-            prev_idx = df.index.get_loc(bos_idx) - 1
-            poi_candle = df.iloc[prev_idx]
-
-            return poi_candle
+            self.logger.debug(f"[{symbol}] Found {len(poi_zones)} POI zones")
+            return poi_zones
 
         except Exception as e:
             self.logger.debug(f"Error finding BOS-based POI: {e}")
@@ -361,28 +382,34 @@ class LiquidationService:
             return None
 
         try:
-            # Find the impulse origin candle (last candle opposite to trend before impulse leg)
-            origin_candle = self._find_impulse_origin_candle(df, direction, symbol)
+            # Find ALL impulse origin candles (POI zones)
+            all_poi_zones = self._find_impulse_origin_candle(df, direction, symbol)
 
-            if origin_candle is None:
-                self.logger.debug(f"[{symbol}] No impulse origin candle found for {direction} direction")
+            if all_poi_zones is None or len(all_poi_zones) == 0:
+                self.logger.debug(f"[{symbol}] No impulse origin candles found for {direction} direction")
                 return None
+
+            # Use the most recent POI zone (like test script does)
+            most_recent_zone = all_poi_zones[-1]  # Last in list is most recent
+            origin_candle = most_recent_zone['poi_candle']
+
+            self.logger.debug(f"[{symbol}] Found {len(all_poi_zones)} POI zones, using most recent: {most_recent_zone['zone_type']} zone")
 
             # POI (Point of Interest) is the origin candle's high/low range
             zone_low = origin_candle['low']
             zone_high = origin_candle['high']
 
+            # Zone type based on market direction as specified
             if direction == "bullish":
-                zone_type = "support"  # Bullish bounce off this level
-            elif direction == "bearish":  # bearish
-                zone_type = "resistance"  # Bearish rejection off this level
-
+                zone_type = "support"  # Bullish markets create support zones
+            elif direction == "bearish":
+                zone_type = "resistance"  # Bearish markets create resistance zones
             else:
-                # Ranged direction - no clear liquidation zone
+                self.logger.debug(f"[{symbol}] Invalid direction: {direction}")
                 return None
 
-            # Add 0.02% tolerance as specified
-            tolerance = 0.0002  # 0.02%
+            # Add 0.2% tolerance as specified in SMC
+            tolerance = 0.002  # 0.2%
             zone_low = zone_low * (1 - tolerance)
             zone_high = zone_high * (1 + tolerance)
 
@@ -483,11 +510,38 @@ class LiquidationService:
             zone_type = liquidation_zone['type']
             zone_low = liquidation_zone['low']
             zone_high = liquidation_zone['high']
+            zone_size_percent = liquidation_zone['size_percent']
 
+            # Log the complete liquidation zone data being published to Redis
             self.logger.info(
-                f"📤 [{symbol}] Published {zone_type} zone: "
-                f"[{zone_low:.4f}, {zone_high:.4f}] for {direction_data['direction']} direction "
-                f"(TTL: {self.liquidation_ttl}s)"
+                f"📤 [{symbol}] Published LIQUIDATION_ZONE to Redis:"
+            )
+            self.logger.info(
+                f"   Key: {redis_key}"
+            )
+            self.logger.info(
+                f"   Zone Type: {zone_type}"
+            )
+            self.logger.info(
+                f"   Zone Range: [{zone_low:.6f}, {zone_high:.6f}]"
+            )
+            self.logger.info(
+                f"   Zone Size: {zone_size_percent:.2f}%"
+            )
+            self.logger.info(
+                f"   Direction: {direction_data['direction']}"
+            )
+            self.logger.info(
+                f"   Last Price: {liquidation_zone['last_price']:.6f}"
+            )
+            self.logger.info(
+                f"   Confidence: {liquidation_zone['confidence']:.1f}%"
+            )
+            self.logger.info(
+                f"   TTL: {self.liquidation_ttl}s"
+            )
+            self.logger.info(
+                f"   Full Data: {json.dumps(liquidation_data, indent=2)}"
             )
 
         except Exception as e:
@@ -543,10 +597,8 @@ class LiquidationService:
                 except:
                     pass
 
-            if self._should_update_zone(existing_zone, liquidation_zone, symbol):
-                await self._publish_liquidation_data(symbol, direction_data, liquidation_zone)
-            else:
-                self.logger.debug(f"[{symbol}] Zone unchanged, not updating")
+            # Always publish current zones (like test script behavior)
+            await self._publish_liquidation_data(symbol, direction_data, liquidation_zone)
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error in liquidation analysis: {e}")

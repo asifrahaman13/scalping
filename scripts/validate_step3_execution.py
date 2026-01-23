@@ -4,6 +4,16 @@ Validation script for Smart Money Concept - Step 3: Execution
 
 This script validates the execution service by checking if reversal patterns
 are correctly detected in 5-minute candles for symbols within POI zones.
+
+2-Candle Reversal patterns with 5-candle lookback:
+- Looks back at last 5 candles (excluding latest) for pattern formation
+- Checks all 2-candle combinations within the lookback period
+- Bullish market → Bearish rejection candle → Bullish confirmation candle (LONG)
+- Bearish market → Bullish rejection candle → Bearish confirmation candle (SHORT)
+
+Continuation patterns trade WITH the trend:
+- Bullish market → LONG entries (continuation of uptrend)
+- Bearish market → SHORT entries (continuation of downtrend)
 """
 
 import asyncio
@@ -105,9 +115,140 @@ class ExecutionValidator:
             print(f"❌ Error getting active symbols: {e}")
             return []
 
+    def _check_reversal_pattern_manual(self, candle_a, candle_b, direction: str, details_dict: dict) -> dict:
+        """Check if two specific candles form a valid reversal pattern (helper for validation)"""
+        result = {"has_pattern": False, "direction": None}
+
+        if direction == "bullish":
+            # BULLISH REVERSAL validation: Bearish rejection → Bullish confirmation
+
+            # Step 1: Candle A should be bearish with significant lower wick
+            if candle_a['close'] >= candle_a['open']:
+                details_dict["validation"] = "Failed: Candle A not bearish"
+                return result
+
+            candle_a_range = candle_a['high'] - candle_a['low']
+            if candle_a_range == 0:
+                details_dict["validation"] = "Failed: Candle A has zero range"
+                return result
+
+            candle_a_lower_wick = min(candle_a['open'], candle_a['close']) - candle_a['low']
+            lower_wick_ratio = candle_a_lower_wick / candle_a_range
+
+            details_dict["wick_analysis"] = {
+                "candle_a_range": float(candle_a_range),
+                "lower_wick": float(candle_a_lower_wick),
+                "lower_wick_ratio": float(lower_wick_ratio),
+                "threshold": 0.3
+            }
+
+            if lower_wick_ratio < 0.3:
+                details_dict["validation"] = f"Failed: Insufficient lower wick ({lower_wick_ratio:.2f} < 0.3)"
+                return result
+
+            # Step 2: Candle B should respect 50% of the lower wick
+            wick_50_level = candle_a['low'] + (candle_a_lower_wick * 0.5)
+            respected = candle_b['low'] >= wick_50_level * 0.995
+
+            details_dict["wick_respect"] = {
+                "wick_50_level": float(wick_50_level),
+                "candle_b_low": float(candle_b['low']),
+                "respected": respected
+            }
+
+            if not respected:
+                details_dict["validation"] = f"Failed: Candle B didn't respect wick (low: {candle_b['low']:.4f} < {wick_50_level:.4f})"
+                return result
+
+            # Step 3: Candle B should be strong bullish candle closing 0.15% above Candle A's high
+            if candle_b['close'] <= candle_b['open']:
+                details_dict["validation"] = "Failed: Candle B not bullish"
+                return result
+
+            confirmation_level = candle_a['high'] * 1.0015
+            if candle_b['close'] <= confirmation_level:
+                details_dict["validation"] = f"Failed: Candle B didn't close 0.15% above A high ({candle_b['close']:.4f} <= {confirmation_level:.4f})"
+                return result
+
+            # Pattern detected - LONG entry
+            result["has_pattern"] = True
+            result["direction"] = "long"
+            details_dict["validation"] = "Success: Bullish reversal pattern detected"
+            result["trade_setup"] = {
+                "entry": float(candle_b['close']),
+                "sl": float(candle_a['low']),
+                "tp": float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * 2.0,
+                "rr_ratio": ((float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * 2.0) - float(candle_b['close'])) / (float(candle_b['close']) - float(candle_a['low']))
+            }
+
+        elif direction == "bearish":
+            # BEARISH REVERSAL validation: Bullish rejection → Bearish confirmation
+
+            # Step 1: Candle A should be bullish with significant upper wick
+            if candle_a['close'] <= candle_a['open']:
+                details_dict["validation"] = "Failed: Candle A not bullish"
+                return result
+
+            candle_a_range = candle_a['high'] - candle_a['low']
+            if candle_a_range == 0:
+                details_dict["validation"] = "Failed: Candle A has zero range"
+                return result
+
+            candle_a_upper_wick = candle_a['high'] - max(candle_a['open'], candle_a['close'])
+            upper_wick_ratio = candle_a_upper_wick / candle_a_range
+
+            details_dict["wick_analysis"] = {
+                "candle_a_range": float(candle_a_range),
+                "upper_wick": float(candle_a_upper_wick),
+                "upper_wick_ratio": float(upper_wick_ratio),
+                "threshold": 0.3
+            }
+
+            if upper_wick_ratio < 0.3:
+                details_dict["validation"] = f"Failed: Insufficient upper wick ({upper_wick_ratio:.2f} < 0.3)"
+                return result
+
+            # Step 2: Candle B should respect 50% of the upper wick
+            wick_50_level = candle_a['high'] - (candle_a_upper_wick * 0.5)
+            respected = candle_b['high'] <= wick_50_level * 1.005
+
+            details_dict["wick_respect"] = {
+                "wick_50_level": float(wick_50_level),
+                "candle_b_high": float(candle_b['high']),
+                "respected": respected
+            }
+
+            if not respected:
+                details_dict["validation"] = f"Failed: Candle B didn't respect wick (high: {candle_b['high']:.4f} > {wick_50_level:.4f})"
+                return result
+
+            # Step 3: Candle B should be strong bearish candle closing 0.15% below Candle A's low
+            if candle_b['close'] >= candle_b['open']:
+                details_dict["validation"] = "Failed: Candle B not bearish"
+                return result
+
+            confirmation_level = candle_a['low'] * 0.9985
+            if candle_b['close'] >= confirmation_level:
+                details_dict["validation"] = f"Failed: Candle B didn't close 0.15% below A low ({candle_b['close']:.4f} >= {confirmation_level:.4f})"
+                return result
+
+            # Pattern detected - SHORT entry
+            result["has_pattern"] = True
+            result["direction"] = "short"
+            details_dict["validation"] = "Success: Bearish reversal pattern detected"
+            result["trade_setup"] = {
+                "entry": float(candle_b['close']),
+                "sl": float(candle_a['high']),
+                "tp": float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * 2.0,
+                "rr_ratio": (float(candle_b['close']) - (float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * 2.0)) / (float(candle_a['high']) - float(candle_b['close']))
+            }
+
+        return result
+
     def _detect_reversal_pattern_manual(self, df: pd.DataFrame, direction: str) -> dict:
         """
         Manual implementation of reversal pattern detection for validation.
+        Tests 3-candle reversal patterns at POI zones.
 
         Returns:
             Dict with pattern analysis results
@@ -118,159 +259,186 @@ class ExecutionValidator:
             "details": {}
         }
 
-        if len(df) < 2:
-            result["details"]["error"] = "Insufficient candle data"
+        if len(df) < 6:
+            result["details"]["error"] = "Need at least 6 candles for 5-candle lookback"
             return result
 
         try:
-            # Get last two candles
-            prev_candle = df.iloc[-2]
-            curr_candle = df.iloc[-1]
+            # Look back at last 5 candles (excluding latest) for pattern formation
+            lookback_candles = df.iloc[-6:-1]  # Last 5 candles excluding absolute latest
 
-            result["details"]["prev_candle"] = {
-                "open": float(prev_candle['open']),
-                "high": float(prev_candle['high']),
-                "low": float(prev_candle['low']),
-                "close": float(prev_candle['close'])
+            result["details"]["lookback_info"] = {
+                "total_candles": len(df),
+                "lookback_range": f"{lookback_candles.index[0]} to {lookback_candles.index[-1]}",
+                "candles_checked": len(lookback_candles)
             }
 
-            result["details"]["curr_candle"] = {
-                "open": float(curr_candle['open']),
-                "high": float(curr_candle['high']),
-                "low": float(curr_candle['low']),
-                "close": float(curr_candle['close'])
-            }
+            # Check for pattern in sliding windows within the lookback period
+            for i in range(len(lookback_candles) - 1):
+                candle_a = lookback_candles.iloc[i]
+                candle_b = lookback_candles.iloc[i + 1]
 
-            if direction == "bullish":
-                # LONG PATTERN validation
-                prev_range = prev_candle['high'] - prev_candle['low']
-                if prev_range == 0:
-                    result["details"]["error"] = "Previous candle has zero range"
-                    return result
-
-                prev_upper_wick = prev_candle['high'] - max(prev_candle['open'], prev_candle['close'])
-                wick_ratio = prev_upper_wick / prev_range
-
-                result["details"]["wick_analysis"] = {
-                    "prev_range": float(prev_range),
-                    "upper_wick": float(prev_upper_wick),
-                    "wick_ratio": float(wick_ratio),
-                    "wick_threshold": self.wick_ratio_threshold
+                result["details"][f"candle_pair_{i}"] = {
+                    "position": i,
+                    "candle_a": {
+                        "timestamp": str(candle_a.name),
+                        "open": float(candle_a['open']),
+                        "high": float(candle_a['high']),
+                        "low": float(candle_a['low']),
+                        "close": float(candle_a['close'])
+                    },
+                    "candle_b": {
+                        "timestamp": str(candle_b.name),
+                        "open": float(candle_b['open']),
+                        "high": float(candle_b['high']),
+                        "low": float(candle_b['low']),
+                        "close": float(candle_b['close'])
+                    }
                 }
 
-                if wick_ratio < self.wick_ratio_threshold:
-                    result["details"]["error"] = f"Upper wick ratio {wick_ratio:.3f} < threshold {self.wick_ratio_threshold}"
+                pattern_result = self._check_reversal_pattern_manual(candle_a, candle_b, direction, result["details"][f"candle_pair_{i}"])
+                if pattern_result["has_pattern"]:
+                    result.update(pattern_result)
                     return result
 
-                # Check wick respect
-                wick_50_level = prev_candle['high'] - (prev_upper_wick * 0.5)
-                curr_low_respect = curr_candle['low'] < (wick_50_level * (1 - self.respect_tolerance))
+            # No pattern found in lookback period
+            result["details"]["validation"] = "No reversal pattern found in last 5 candles"
+            return result
+
+            if direction == "bullish":
+                # BULLISH REVERSAL validation: Bearish rejection → Bullish confirmation (2-candle)
+                result["details"]["pattern_type"] = "Bullish Reversal (LONG)"
+
+                # Step 1: Candle A should be bearish with significant lower wick
+                if candle_a['close'] >= candle_a['open']:
+                    result["details"]["validation"] = "Failed: Candle A not bearish"
+                    return result
+
+                candle_a_range = candle_a['high'] - candle_a['low']
+                if candle_a_range == 0:
+                    result["details"]["validation"] = "Failed: Candle A has zero range"
+                    return result
+
+                candle_a_lower_wick = min(candle_a['open'], candle_a['close']) - candle_a['low']
+                lower_wick_ratio = candle_a_lower_wick / candle_a_range
+
+                result["details"]["wick_analysis"] = {
+                    "candle_a_range": float(candle_a_range),
+                    "lower_wick": float(candle_a_lower_wick),
+                    "lower_wick_ratio": float(lower_wick_ratio),
+                    "threshold": 0.3
+                }
+
+                if lower_wick_ratio < 0.3:
+                    result["details"]["validation"] = f"Failed: Insufficient lower wick ({lower_wick_ratio:.2f} < 0.3)"
+                    return result
+
+                # Step 2: Candle B should respect 50% of the lower wick
+                wick_50_level = candle_a['low'] + (candle_a_lower_wick * 0.5)
+                respected = candle_b['low'] >= wick_50_level * 0.995
 
                 result["details"]["wick_respect"] = {
                     "wick_50_level": float(wick_50_level),
-                    "curr_low": float(curr_candle['low']),
-                    "respected": not curr_low_respect,
-                    "tolerance": self.respect_tolerance
+                    "candle_b_low": float(candle_b['low']),
+                    "respected": respected
                 }
 
-                if curr_low_respect:
-                    result["details"]["error"] = "Current candle did not respect wick"
+                if not respected:
+                    result["details"]["validation"] = f"Failed: Candle B didn't respect wick (low: {candle_b['low']:.4f} < {wick_50_level:.4f})"
                     return result
 
-                # Check close above threshold
-                close_threshold = prev_candle['high'] * (1 + self.close_above_threshold)
-                curr_close_above = curr_candle['close'] >= (close_threshold * (1 - self.pattern_tolerance))
-
-                result["details"]["close_analysis"] = {
-                    "close_threshold": float(close_threshold),
-                    "curr_close": float(curr_candle['close']),
-                    "above_threshold": curr_close_above,
-                    "tolerance": self.pattern_tolerance
-                }
-
-                if not curr_close_above:
-                    result["details"]["error"] = "Current candle did not close high enough"
+                # Step 3: Candle B should be strong bullish candle closing 0.15% above Candle A's high
+                if candle_b['close'] <= candle_b['open']:
+                    result["details"]["validation"] = "Failed: Candle B not bullish"
                     return result
 
-                # Pattern detected
+                confirmation_level = candle_a['high'] * 1.0015
+                if candle_b['close'] <= confirmation_level:
+                    result["details"]["validation"] = f"Failed: Candle B didn't close 0.15% above A high ({candle_b['close']:.4f} <= {confirmation_level:.4f})"
+                    return result
+
+                # Pattern detected - LONG entry
+                entry_price = float(candle_b['close'])
+                sl_price = float(candle_a['low'])  # SL at rejection low
+                sl_distance = entry_price - sl_price
+                tp_price = entry_price + (sl_distance * 2.0)
+
                 result["has_pattern"] = True
                 result["direction"] = "long"
-
-                # Calculate SL/TP
-                sl_price = prev_candle['low']
-                tp_price = curr_candle['close'] + (curr_candle['close'] - sl_price) * 2.0
-
+                result["details"]["validation"] = "Success: Bullish reversal pattern detected"
                 result["details"]["trade_setup"] = {
-                    "entry": float(curr_candle['close']),
-                    "sl": float(sl_price),
-                    "tp": float(tp_price),
-                    "rr_ratio": (tp_price - curr_candle['close']) / (curr_candle['close'] - sl_price)
+                    "entry": entry_price,
+                    "sl": sl_price,
+                    "tp": tp_price,
+                    "rr_ratio": (tp_price - entry_price) / sl_distance if sl_distance > 0 else 0
                 }
 
             elif direction == "bearish":
-                # SHORT PATTERN validation
-                prev_range = prev_candle['high'] - prev_candle['low']
-                if prev_range == 0:
-                    result["details"]["error"] = "Previous candle has zero range"
+                # BEARISH REVERSAL validation: Bullish rejection → Bearish confirmation (2-candle)
+                result["details"]["pattern_type"] = "Bearish Reversal (SHORT)"
+
+                # Step 1: Candle A should be bullish with significant upper wick
+                if candle_a['close'] <= candle_a['open']:
+                    result["details"]["validation"] = "Failed: Candle A not bullish"
                     return result
 
-                prev_lower_wick = min(prev_candle['open'], prev_candle['close']) - prev_candle['low']
-                wick_ratio = prev_lower_wick / prev_range
+                candle_a_range = candle_a['high'] - candle_a['low']
+                if candle_a_range == 0:
+                    result["details"]["validation"] = "Failed: Candle A has zero range"
+                    return result
+
+                candle_a_upper_wick = candle_a['high'] - max(candle_a['open'], candle_a['close'])
+                upper_wick_ratio = candle_a_upper_wick / candle_a_range
 
                 result["details"]["wick_analysis"] = {
-                    "prev_range": float(prev_range),
-                    "lower_wick": float(prev_lower_wick),
-                    "wick_ratio": float(wick_ratio),
-                    "wick_threshold": self.wick_ratio_threshold
+                    "candle_a_range": float(candle_a_range),
+                    "upper_wick": float(candle_a_upper_wick),
+                    "upper_wick_ratio": float(upper_wick_ratio),
+                    "threshold": 0.3
                 }
 
-                if wick_ratio < self.wick_ratio_threshold:
-                    result["details"]["error"] = f"Lower wick ratio {wick_ratio:.3f} < threshold {self.wick_ratio_threshold}"
+                if upper_wick_ratio < 0.3:
+                    result["details"]["validation"] = f"Failed: Insufficient upper wick ({upper_wick_ratio:.2f} < 0.3)"
                     return result
 
-                # Check wick respect
-                wick_50_level = prev_candle['low'] + (prev_lower_wick * 0.5)
-                curr_high_respect = curr_candle['high'] > (wick_50_level * (1 + self.respect_tolerance))
+                # Step 2: Candle B should respect 50% of the upper wick
+                wick_50_level = candle_a['high'] - (candle_a_upper_wick * 0.5)
+                respected = candle_b['high'] <= wick_50_level * 1.005
 
                 result["details"]["wick_respect"] = {
                     "wick_50_level": float(wick_50_level),
-                    "curr_high": float(curr_candle['high']),
-                    "respected": not curr_high_respect,
-                    "tolerance": self.respect_tolerance
+                    "candle_b_high": float(candle_b['high']),
+                    "respected": respected
                 }
 
-                if curr_high_respect:
-                    result["details"]["error"] = "Current candle did not respect wick"
+                if not respected:
+                    result["details"]["validation"] = f"Failed: Candle B didn't respect wick (high: {candle_b['high']:.4f} > {wick_50_level:.4f})"
                     return result
 
-                # Check close below threshold
-                close_threshold = prev_candle['low'] * (1 - self.close_above_threshold)
-                curr_close_below = curr_candle['close'] <= (close_threshold * (1 + self.pattern_tolerance))
-
-                result["details"]["close_analysis"] = {
-                    "close_threshold": float(close_threshold),
-                    "curr_close": float(curr_candle['close']),
-                    "below_threshold": curr_close_below,
-                    "tolerance": self.pattern_tolerance
-                }
-
-                if not curr_close_below:
-                    result["details"]["error"] = "Current candle did not close low enough"
+                # Step 3: Candle B should be strong bearish candle closing 0.15% below Candle A's low
+                if candle_b['close'] >= candle_b['open']:
+                    result["details"]["validation"] = "Failed: Candle B not bearish"
                     return result
 
-                # Pattern detected
+                confirmation_level = candle_a['low'] * 0.9985
+                if candle_b['close'] >= confirmation_level:
+                    result["details"]["validation"] = f"Failed: Candle B didn't close 0.15% below A low ({candle_b['close']:.4f} >= {confirmation_level:.4f})"
+                    return result
+
+                # Pattern detected - SHORT entry
+                entry_price = float(candle_b['close'])
+                sl_price = float(candle_a['high'])  # SL at rejection high
+                sl_distance = sl_price - entry_price
+                tp_price = entry_price - (sl_distance * 2.0)
+
                 result["has_pattern"] = True
                 result["direction"] = "short"
-
-                # Calculate SL/TP
-                sl_price = prev_candle['high']
-                tp_price = curr_candle['close'] - (sl_price - curr_candle['close']) * 2.0
-
+                result["details"]["validation"] = "Success: Bearish reversal pattern detected"
                 result["details"]["trade_setup"] = {
-                    "entry": float(curr_candle['close']),
-                    "sl": float(sl_price),
-                    "tp": float(tp_price),
-                    "rr_ratio": (curr_candle['close'] - tp_price) / (sl_price - curr_candle['close'])
+                    "entry": entry_price,
+                    "sl": sl_price,
+                    "tp": tp_price,
+                    "rr_ratio": (entry_price - tp_price) / sl_distance if sl_distance > 0 else 0
                 }
 
             else:

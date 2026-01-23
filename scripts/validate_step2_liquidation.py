@@ -328,7 +328,7 @@ def _find_impulse_origin_candle(df: pd.DataFrame, direction: str) -> pd.Series |
                                 'swing_high_price': swing_high_price,
                                 'bos_price': candle_close,
                                 'poi_candle': poi_candle,
-                                'zone_type': 'resistance'
+                                'zone_type': 'support' if direction == "bullish" else 'resistance'
                             })
                         break  # Found BOS for this swing high, move to next
 
@@ -362,7 +362,7 @@ def _find_impulse_origin_candle(df: pd.DataFrame, direction: str) -> pd.Series |
                                 'swing_low_price': swing_low_price,
                                 'bos_price': candle_close,
                                 'poi_candle': poi_candle,
-                                'zone_type': 'support'
+                                'zone_type': 'resistance' if direction == "bearish" else 'support'
                             })
                         break  # Found BOS for this swing low, move to next
 
@@ -429,12 +429,12 @@ def _find_liquidation_zone_static(
         poi_high = origin_candle["high"]
 
         if direction == "bullish":
-            zone_type = "support"
+            zone_type = "support"  # Bullish markets create support zones
             print(
                 f"   Impulse Origin Candle (Bullish): O={origin_candle['open']:.6f} H={origin_candle['high']:.6f} L={origin_candle['low']:.6f} C={origin_candle['close']:.6f}"
             )
         else:  # bearish
-            zone_type = "resistance"
+            zone_type = "resistance"  # Bearish markets create resistance zones
             print(
                 f"   Impulse Origin Candle (Bearish): O={origin_candle['open']:.6f} H={origin_candle['high']:.6f} L={origin_candle['low']:.6f} C={origin_candle['close']:.6f}"
             )
@@ -608,14 +608,14 @@ class LiquidationValidator:
         poi_high = origin_candle["high"]
 
         if direction == "bullish":
-            zone_type = "support"
+            zone_type = "resistance"  # Bullish BOS creates resistance
             print("\n🎯 Bullish Direction - Impulse Origin (Liquidity Zone)")
             print(
                 f"   Origin Candle: O={origin_candle['open']:{format_str}} H={origin_candle['high']:{format_str}} L={origin_candle['low']:{format_str}} C={origin_candle['close']:{format_str}}"
             )
 
         elif direction == "bearish":
-            zone_type = "resistance"
+            zone_type = "support"  # Bearish BOS creates support
             print("\n🎯 Bearish Direction - Impulse Origin (Liquidity Zone)")
             print(
                 f"   Origin Candle: O={origin_candle['open']:{format_str}} H={origin_candle['high']:{format_str}} L={origin_candle['low']:{format_str}} C={origin_candle['close']:{format_str}}"
