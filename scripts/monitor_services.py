@@ -73,6 +73,18 @@ class ServiceMonitor:
             print(f"Error getting direction data for {symbol}: {e}")
             return None
 
+    async def get_execution_data(self, symbol: str) -> dict | None:
+        """Get execution data for a symbol."""
+        try:
+            key = self._get_redis_key(symbol, "execution")
+            data = await self.redis_client.get(key)
+            if data:
+                return json.loads(data)
+            return None
+        except Exception as e:
+            print(f"Error getting execution data for {symbol}: {e}")
+            return None
+
     def check_running_services(self) -> list:
         """Check which SMC services are currently running."""
         services = []
@@ -133,7 +145,23 @@ class ServiceMonitor:
 
             print(f"📊 Direction keys: {len(direction_keys)}")
             print(f"📊 Liquidation keys: {len(liquidation_keys)}")
-            print(f"📊 Execution keys: {len(execution_keys)} (coming soon)")
+            print(f"📊 Execution keys: {len(execution_keys)}")
+
+            if execution_keys:
+                print("\n💰 Recent Trades:")
+                # Show last 3 execution records
+                for key in execution_keys[-3:]:
+                    exec_data = await self.redis_client.get(key)
+                    if exec_data:
+                        try:
+                            data = json.loads(exec_data)
+                            symbol = data.get('symbol', 'unknown')
+                            direction = data.get('direction', 'unknown').upper()
+                            entry = data.get('entry_price', 0)
+                            timestamp = data.get('timestamp', 'unknown')
+                            print(".4f")
+                        except json.JSONDecodeError:
+                            pass
 
             if direction_keys:
                 print("\n📋 Sample Direction Data:")
@@ -160,7 +188,9 @@ class ServiceMonitor:
         if not services:
             print("❌ No SMC services currently running")
             print("\nTo start services:")
-            print("  python run_direction_service.py  # Service A")
+            print("  python run_direction_service.py  # Service A (Direction)")
+            print("  python run_liquidation_service.py  # Service B (Liquidation)")
+            print("  python run_execution_service.py   # Service C (Execution)")
             return
 
         print("✅ Running Services:")
@@ -180,17 +210,27 @@ class ServiceMonitor:
         for symbol in symbols_to_check:
             direction_data = await self.get_direction_data(symbol)
             liquidation_data = await self.get_liquidation_data(symbol)
+            execution_data = await self.get_execution_data(symbol)
 
-            if direction_data and liquidation_data:
+            status_parts = []
+
+            if direction_data:
                 direction = direction_data["direction"].upper()
-                zone = liquidation_data.get("liquidation_zone", {})
-                zone_type = zone.get("type", "unknown")
-                print(f"   {symbol}: {direction} → {zone_type} zone")
-            elif direction_data:
-                direction = direction_data["direction"].upper()
-                print(f"   {symbol}: {direction} (no liquidation zone yet)")
+                status_parts.append(direction)
             else:
-                print(f"   {symbol}: No direction data")
+                status_parts.append("No direction")
+
+            if liquidation_data:
+                zone_type = liquidation_data.get("type", "unknown")
+                status_parts.append(f"{zone_type} zone")
+            else:
+                status_parts.append("no zone")
+
+            if execution_data:
+                trade_direction = execution_data.get("direction", "unknown").upper()
+                status_parts.append(f"⚡ {trade_direction} trade")
+
+            print(f"   {symbol}: {' → '.join(status_parts)}")
 
     async def run_monitoring_loop(self):
         """Run continuous monitoring."""
@@ -244,8 +284,9 @@ class ServiceMonitor:
             print("❌ Redis not accessible")
 
         print("\n🚀 Quick Actions:")
-        print("  python run_direction_service.py     # Start Direction Service")
-        print("  python run_liquidation_service.py   # Start Liquidation Service")
+        print("  python run_direction_service.py     # Start Direction Service (A)")
+        print("  python run_liquidation_service.py   # Start Liquidation Service (B)")
+        print("  python run_execution_service.py     # Start Execution Service (C)")
         print("  python scripts/monitor_services.py  # Continuous monitoring")
 
 

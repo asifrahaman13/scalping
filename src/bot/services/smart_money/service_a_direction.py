@@ -71,11 +71,11 @@ class DirectionService:
         # Market configuration
         market_config = self.config.get("market", {})
         self.symbols = market_config.get("symbols", ["BTCUSDT"])
-        self.timeframe = "1h"  # 1-hour candles for market structure
+        self.timeframe = "30m"  # 30-minute candles for market structure
 
         # Direction determination parameters
         self.candles_required = (
-            150  # Minimum candles needed for analysis (need enough for swing detection)
+            250  # Minimum candles needed for analysis (need enough for swing detection)
         )
         self.structure_lookback = 20  # Candles to check for structure breaks
 
@@ -194,60 +194,67 @@ class DirectionService:
             most_recent_swing_high = recent_swing_highs[-1][1]
             most_recent_swing_low = recent_swing_lows[-1][1]
 
-            # Check if we're in an uptrend (higher highs and higher lows)
-            higher_highs = (
-                len(recent_swing_highs) >= 2
-                and recent_swing_highs[-1][1] > recent_swing_highs[-2][1]
-            )
-            higher_lows = (
-                len(recent_swing_lows) >= 2
-                and recent_swing_lows[-1][1] > recent_swing_lows[-2][1]
-            )
+            # Check for consistent trend in recent swing sequence (need at least 3 for proper structure)
+            higher_highs = False
+            higher_lows = False
+            lower_highs = False
+            lower_lows = False
 
-            # Check if we're in a downtrend (lower highs and lower lows)
-            lower_highs = (
-                len(recent_swing_highs) >= 2
-                and recent_swing_highs[-1][1] < recent_swing_highs[-2][1]
-            )
-            lower_lows = (
-                len(recent_swing_lows) >= 2
-                and recent_swing_lows[-1][1] < recent_swing_lows[-2][1]
-            )
+            if len(recent_swing_highs) >= 3:
+                recent_highs = [price for _, price in recent_swing_highs[-3:]]
+                # Higher highs: each recent swing high higher than previous in sequence
+                higher_highs = recent_highs[2] > recent_highs[1] > recent_highs[0]
+
+            if len(recent_swing_lows) >= 3:
+                recent_lows = [price for _, price in recent_swing_lows[-3:]]
+                # Higher lows: each recent swing low higher than previous in sequence
+                higher_lows = recent_lows[2] > recent_lows[1] > recent_lows[0]
+
+            if len(recent_swing_highs) >= 3:
+                recent_highs = [price for _, price in recent_swing_highs[-3:]]
+                # Lower highs: each recent swing high lower than previous in sequence
+                lower_highs = recent_highs[2] < recent_highs[1] < recent_highs[0]
+
+            if len(recent_swing_lows) >= 3:
+                recent_lows = [price for _, price in recent_swing_lows[-3:]]
+                # Lower lows: each recent swing low lower than previous in sequence
+                lower_lows = recent_lows[2] < recent_lows[1] < recent_lows[0]
 
             # Additional check: current price relative to recent swing levels
             bullish_break = current_price > most_recent_swing_high
             bearish_break = current_price < most_recent_swing_low
 
-            # Determine direction with more flexible logic
-            if bullish_break:
-                # If price broke above recent swing high, consider it bullish regardless of swing progression
-                self.logger.debug(
-                    f"[{symbol}] Bullish structure detected (price broke above swing high {most_recent_swing_high:.4f})"
-                )
-                return "bullish"
-            elif bearish_break:
-                # If price broke below recent swing low, consider it bearish regardless of swing progression
-                self.logger.debug(
-                    f"[{symbol}] Bearish structure detected (price broke below swing low {most_recent_swing_low:.4f})"
-                )
-                return "bearish"
-            elif higher_highs and higher_lows:
-                # Clear uptrend even without current break
+            # Determine direction based on MARKET STRUCTURE (SMC principle)
+            # Structure takes precedence over individual breaks
+            if higher_highs and higher_lows:
+                # Clear bullish structure (higher highs + higher lows)
                 self.logger.debug(
                     f"[{symbol}] Bullish structure detected (higher highs + higher lows)"
                 )
                 return "bullish"
             elif lower_highs and lower_lows:
-                # Clear downtrend even without current break
+                # Clear bearish structure (lower highs + lower lows)
                 self.logger.debug(
                     f"[{symbol}] Bearish structure detected (lower highs + lower lows)"
                 )
                 return "bearish"
             else:
-                self.logger.debug(
-                    f"[{symbol}] Ranged structure detected (no clear trend or break)"
-                )
-                return "ranged"
+                # No clear structure - check for potential break-based direction
+                if bullish_break:
+                    self.logger.debug(
+                        f"[{symbol}] Potential bullish (price broke above swing high {most_recent_swing_high:.4f})"
+                    )
+                    return "bullish"
+                elif bearish_break:
+                    self.logger.debug(
+                        f"[{symbol}] Potential bearish (price broke below swing low {most_recent_swing_low:.4f})"
+                    )
+                    return "bearish"
+                else:
+                    self.logger.debug(
+                        f"[{symbol}] Ranged structure detected (no clear trend or break)"
+                    )
+                    return "ranged"
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error analyzing market structure: {e}")

@@ -4,7 +4,7 @@ Validation Script for Step 2: Liquidation Zone Identification
 
 This script validates Service B (Liquidation Service) functionality by:
 1. Reading direction data from Service A (Redis)
-2. Finding the impulse origin candle (last candle opposite to trend before impulse leg) in latest 180 candles
+2. Finding the impulse origin candle (last candle opposite to trend before impulse leg) in latest 70 candles
 3. Using origin candle's high/low range as Point of Interest (POI) with ±0.2% tolerance
 4. Displaying results for manual verification
 
@@ -475,12 +475,12 @@ class LiquidationValidator:
                 print("⚪ Ranged direction - skipping liquidation analysis")
                 return
 
-            # Fetch candle data - use only latest 180 candles for liquidation analysis
+            # Fetch candle data - use only latest 70 candles for liquidation analysis
             print(f"\n📡 Fetching latest 1-hour candle data for {symbol}...")
             df = await self.api.get_klines(
                 pair=symbol,
                 interval="1h",
-                limit=180,  # Use only latest 180 candles for liquidation zone analysis
+                limit=70,  # Use only latest 70 candles for liquidation zone analysis
             )
 
             if df is None or len(df) == 0:

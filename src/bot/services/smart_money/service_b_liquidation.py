@@ -99,7 +99,7 @@ class LiquidationService:
         self.logger.info(f"   Timeframe: {self.timeframe}")
         self.logger.info(f"   Symbols: {len(self.symbols)}")
         self.logger.info(f"   Redis TTL: {self.liquidation_ttl}s")
-        self.logger.info(f"   Analysis: 180 candles (latest)")
+        self.logger.info(f"   Analysis: 70 candles (latest)")
 
     def _load_config(self) -> dict:
         """Load configuration from YAML file."""
@@ -261,7 +261,7 @@ class LiquidationService:
 
             if direction == "bullish":
                 zone_type = "support"  # Bullish bounce off this level
-            else:  # bearish
+            elif direction == "bearish":  # bearish
                 zone_type = "resistance"  # Bearish rejection off this level
 
             else:
@@ -289,13 +289,13 @@ class LiquidationService:
                 "confidence": 0.8,  # Higher confidence for break of structure
                 "candles_analyzed": len(df),
                 "last_price": float(df.iloc[-1]['close']),
-                "break_candle": {
-                    "timestamp": str(break_candle.name) if hasattr(break_candle.name, 'isoformat') else str(break_candle.name),
-                    "open": float(break_candle['open']),
-                    "high": float(break_candle['high']),
-                    "low": float(break_candle['low']),
-                    "close": float(break_candle['close']),
-                    "volume": float(break_candle['volume'])
+                "origin_candle": {
+                    "timestamp": str(origin_candle.name) if hasattr(origin_candle.name, 'isoformat') else str(origin_candle.name),
+                    "open": float(origin_candle['open']),
+                    "high": float(origin_candle['high']),
+                    "low": float(origin_candle['low']),
+                    "close": float(origin_candle['close']),
+                    "volume": float(origin_candle['volume'])
                 }
             }
 
@@ -401,11 +401,11 @@ class LiquidationService:
 
             self.logger.debug(f"[{symbol}] Analyzing {direction} direction for liquidation zones")
 
-            # Fetch candle data - use only latest 180 candles for liquidation analysis
+            # Fetch candle data - use only latest 70 candles for liquidation analysis
             df = await self.api.get_klines(
                 pair=symbol,
                 interval=self.timeframe,
-                limit=180  # Use only latest 180 candles for liquidation zone analysis
+                limit=70  # Use only latest 70 candles for liquidation zone analysis
             )
 
             if df is None or len(df) < 5:
