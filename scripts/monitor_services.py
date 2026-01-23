@@ -10,7 +10,6 @@ This script provides real-time monitoring of:
 
 import asyncio
 import json
-import os
 import subprocess
 import sys
 from datetime import datetime
@@ -33,10 +32,7 @@ class ServiceMonitor:
         """Initialize the monitor."""
         # Redis setup
         self.redis_client = redis.Redis(
-            host="localhost",
-            port=6379,
-            db=0,
-            decode_responses=True
+            host="localhost", port=6379, db=0, decode_responses=True
         )
         self.key_prefix = "smc"
 
@@ -52,6 +48,18 @@ class ServiceMonitor:
         except Exception as e:
             print(f"❌ Redis connection failed: {e}")
             return False
+
+    async def get_liquidation_data(self, symbol: str) -> dict | None:
+        """Get liquidation data for a symbol."""
+        try:
+            key = f"{self.key_prefix}:liquidation:{symbol}"
+            data = await self.redis_client.get(key)
+            if data:
+                return json.loads(data)
+            return None
+        except Exception as e:
+            print(f"Error getting liquidation data for {symbol}: {e}")
+            return None
 
     async def get_direction_data(self, symbol: str) -> dict | None:
         """Get direction data for a symbol."""
@@ -71,13 +79,11 @@ class ServiceMonitor:
         try:
             # Check for running Python processes
             result = subprocess.run(
-                ["pgrep", "-f", "python.*service"],
-                capture_output=True,
-                text=True
+                ["pgrep", "-f", "python.*service"], capture_output=True, text=True
             )
 
             if result.returncode == 0:
-                pids = result.stdout.strip().split('\n')
+                pids = result.stdout.strip().split("\n")
                 for pid in pids:
                     if pid:
                         # Get process details
@@ -85,15 +91,15 @@ class ServiceMonitor:
                             cmd_result = subprocess.run(
                                 ["ps", "-p", pid, "-o", "pid,cmd"],
                                 capture_output=True,
-                                text=True
+                                text=True,
                             )
                             if cmd_result.returncode == 0:
-                                line = cmd_result.stdout.strip().split('\n')[1]
-                                if 'direction' in line.lower():
+                                line = cmd_result.stdout.strip().split("\n")[1]
+                                if "direction" in line.lower():
                                     services.append(("Direction Service (A)", pid))
-                                elif 'liquidation' in line.lower():
+                                elif "liquidation" in line.lower():
                                     services.append(("Liquidation Service (B)", pid))
-                                elif 'execution' in line.lower():
+                                elif "execution" in line.lower():
                                     services.append(("Execution Service (C)", pid))
                         except:
                             pass
@@ -115,13 +121,19 @@ class ServiceMonitor:
 
         # Count keys
         try:
-            direction_keys = await self.redis_client.keys(f"{self.key_prefix}:direction:*")
-            liquidation_keys = await self.redis_client.keys(f"{self.key_prefix}:liquidation:*")
-            execution_keys = await self.redis_client.keys(f"{self.key_prefix}:execution:*")
+            direction_keys = await self.redis_client.keys(
+                f"{self.key_prefix}:direction:*"
+            )
+            liquidation_keys = await self.redis_client.keys(
+                f"{self.key_prefix}:liquidation:*"
+            )
+            execution_keys = await self.redis_client.keys(
+                f"{self.key_prefix}:execution:*"
+            )
 
             print(f"📊 Direction keys: {len(direction_keys)}")
             print(f"📊 Liquidation keys: {len(liquidation_keys)}")
-            print(f"📊 Execution keys: {len(execution_keys)}")
+            print(f"📊 Execution keys: {len(execution_keys)} (coming soon)")
 
             if direction_keys:
                 print("\n📋 Sample Direction Data:")
@@ -166,13 +178,19 @@ class ServiceMonitor:
         symbols_to_check = ["BTCUSDT", "ETHUSDT", "ADAUSDT"]
 
         for symbol in symbols_to_check:
-            data = await self.get_direction_data(symbol)
-            if data:
-                direction = data['direction'].upper()
-                timestamp = data['timestamp']
-                print(f"   {symbol}: {direction} (updated: {timestamp})")
+            direction_data = await self.get_direction_data(symbol)
+            liquidation_data = await self.get_liquidation_data(symbol)
+
+            if direction_data and liquidation_data:
+                direction = direction_data["direction"].upper()
+                zone = liquidation_data.get("liquidation_zone", {})
+                zone_type = zone.get("type", "unknown")
+                print(f"   {symbol}: {direction} → {zone_type} zone")
+            elif direction_data:
+                direction = direction_data["direction"].upper()
+                print(f"   {symbol}: {direction} (no liquidation zone yet)")
             else:
-                print(f"   {symbol}: No data available")
+                print(f"   {symbol}: No direction data")
 
     async def run_monitoring_loop(self):
         """Run continuous monitoring."""
@@ -187,7 +205,7 @@ class ServiceMonitor:
                 await self.show_redis_status()
                 await self.show_recent_activity()
 
-                print(f"\n⏰ Next update in 30 seconds... (Ctrl+C to exit)")
+                print("\n⏰ Next update in 30 seconds... (Ctrl+C to exit)")
                 print("-" * 60)
                 await asyncio.sleep(30)
 
@@ -213,13 +231,21 @@ class ServiceMonitor:
         # Check Redis
         redis_ok = await self.check_redis_connection()
         if redis_ok:
-            direction_keys = await self.redis_client.keys(f"{self.key_prefix}:direction:*")
-            print(f"✅ Redis connected ({len(direction_keys)} direction keys)")
+            direction_keys = await self.redis_client.keys(
+                f"{self.key_prefix}:direction:*"
+            )
+            liquidation_keys = await self.redis_client.keys(
+                f"{self.key_prefix}:liquidation:*"
+            )
+            print(
+                f"✅ Redis connected ({len(direction_keys)} direction, {len(liquidation_keys)} liquidation keys)"
+            )
         else:
             print("❌ Redis not accessible")
 
         print("\n🚀 Quick Actions:")
         print("  python run_direction_service.py     # Start Direction Service")
+        print("  python run_liquidation_service.py   # Start Liquidation Service")
         print("  python scripts/monitor_services.py  # Continuous monitoring")
 
 
@@ -228,10 +254,13 @@ async def main():
     import argparse
 
     parser = argparse.ArgumentParser(description="Monitor Smart Money Concept Services")
-    parser.add_argument("--continuous", "-c", action="store_true",
-                       help="Run continuous monitoring (default: quick status)")
-    parser.add_argument("--symbol", "-s",
-                       help="Check specific symbol direction data")
+    parser.add_argument(
+        "--continuous",
+        "-c",
+        action="store_true",
+        help="Run continuous monitoring (default: quick status)",
+    )
+    parser.add_argument("--symbol", "-s", help="Check specific symbol direction data")
 
     args = parser.parse_args()
 

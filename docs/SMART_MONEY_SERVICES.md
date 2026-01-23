@@ -7,7 +7,7 @@ This document explains how to run the Smart Money Concept trading system service
 The Smart Money Concept implementation uses 3 microservices that communicate via Redis:
 
 1. **Service A (Direction)**: Analyzes market structure to determine bullish/bearish/ranged trends
-2. **Service B (Where)**: Identifies liquidation zones and areas of interest
+2. **Service B (Liquidation)**: Identifies liquidation zones and areas of interest based on direction
 3. **Service C (Execution)**: Monitors for reversal patterns and executes trades
 
 ## Prerequisites
@@ -29,7 +29,7 @@ The Smart Money Concept implementation uses 3 microservices that communicate via
 
 ### Service A: Direction Service
 
-Continuously monitors 30-minute candles for market structure analysis.
+Continuously monitors 150 1-hour candles for market structure analysis.
 
 ```bash
 # Run Direction Service
@@ -40,8 +40,11 @@ python -m bot.services.smart_money.service_a_direction
 ```
 
 **What it does:**
-- Fetches 30-minute candle data for all configured symbols
-- Analyzes market structure (higher highs/lows vs lower highs/lows)
+- Fetches 150 1-hour candles for comprehensive swing analysis
+- Identifies swing highs and swing lows across timeframe
+- **Bullish**: Price breaks above recent swing high
+- **Bearish**: Price breaks below swing low OR shows lower highs + lower lows
+- **Ranged**: No clear structure break or trend
 - Publishes direction data to Redis: `smc:direction:{symbol}`
 - Runs every 10 minutes by default (configurable in config.yaml)
 
@@ -51,9 +54,45 @@ redis:
   analysis_interval_seconds: 600  # 10 minutes (change this value)
 ```
 
-### Service B: Liquidation Zone Service (Coming Soon)
+### Service B: Liquidation Zone Service
 
-Will identify areas where smart money might be placing orders.
+Identifies liquidation zones based on direction data from Service A.
+
+```bash
+# Run Liquidation Zone Service
+python run_liquidation_service.py
+
+# Or directly:
+python -m bot.services.smart_money.service_b_liquidation
+```
+
+**What it does:**
+- Reads direction data from Service A: `smc:direction:{symbol}`
+- Analyzes latest 180 candles to find impulse origin candle
+- **Bullish:** Finds last bearish candle immediately before bullish impulse leg that creates Higher High
+- **Bearish:** Finds last bullish candle immediately before bearish impulse leg that creates Lower Low
+- Uses that candle's high/low range as the liquidation zone (with 0.02% tolerance)
+- Publishes liquidation zone data to Redis: `smc:liquidation:{symbol}`
+
+**Example Output:**
+```json
+{
+  "symbol": "BTCUSDT",
+  "direction": "bullish",
+  "liquidation_zone": {
+    "low": 88447.9,
+    "high": 89432.9,
+    "type": "support",
+    "confidence": 0.8
+  },
+  "break_candle": {
+    "open": 88626.1,
+    "high": 89415.0,
+    "low": 88465.6,
+    "close": 88953.6
+  }
+}
+```
 
 ### Service C: Execution Service (Coming Soon)
 
@@ -71,7 +110,7 @@ Open separate terminals and run each service:
 # Terminal 1: Direction Service
 python run_direction_service.py
 
-# Terminal 2: Liquidation Zone Service (when ready)
+# Terminal 2: Liquidation Zone Service
 python run_liquidation_service.py
 
 # Terminal 3: Execution Service (when ready)
@@ -240,7 +279,7 @@ self.logger.setLevel(logging.DEBUG)
 ┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
 │  Service A      │ => │     Redis        │ => │  Service B      │
 │  Direction      │    │                  │    │  Where          │
-│  (30m candles)  │    │                  │    │  (Liquidation   │
+│  (1h candles)  │    │                  │    │  (Liquidation   │
 └─────────────────┘    └──────────────────┘    │   Zones)        │
                                                └─────────────────┘
                                                         ||

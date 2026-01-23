@@ -116,10 +116,14 @@ class TradingBot:
         volume_profile_config = self.config.get("strategy", {}).get(
             "volume_profile_strategy", {}
         )
-        smart_money_config = self.config.get("strategy", {}).get("smart_money_strategy", {})
+        smart_money_config = self.config.get("strategy", {}).get(
+            "smart_money_strategy", {}
+        )
 
         if smart_money_config.get("enabled", False):
-            self.strategy = SmartMoneyStrategy(self.config, logger=self.logger, api=self.api)
+            self.strategy = SmartMoneyStrategy(
+                self.config, logger=self.logger, api=self.api
+            )
             self.strategy_type = "smart_money"
             self.logger.info("   Strategy: High Frequency Anchored VWAP (1m candles)")
         elif vwap_config.get("enabled", False):

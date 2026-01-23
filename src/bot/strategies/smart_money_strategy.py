@@ -18,8 +18,7 @@ Strategy Logic:
 """
 
 import pandas as pd
-import numpy as np
-from typing import Dict, Optional, List, Tuple
+from typing import Dict, Optional, List
 from datetime import datetime
 import logging
 
@@ -53,27 +52,43 @@ class SmartMoneyStrategy:
         self.timeframe = "1m"  # High frequency 1-minute candles
         self.analysis_timeframe = self.timeframe  # Used by main.py
         self.execution_timeframe = self.timeframe  # Used by main.py
-        self.profile_timeframe = self.timeframe   # Used by main.py
+        self.profile_timeframe = self.timeframe  # Used by main.py
 
         # Data requirements
-        self.vwap_window = strategy_config.get("vwap_window", 200)  # Last 200 candles for swing detection
-        self.candles_required = strategy_config.get("candles_required", 200)  # Minimum candles needed
+        self.vwap_window = strategy_config.get(
+            "vwap_window", 200
+        )  # Last 200 candles for swing detection
+        self.candles_required = strategy_config.get(
+            "candles_required", 200
+        )  # Minimum candles needed
 
         # VWAP trading parameters
-        self.vwap_threshold_percent = strategy_config.get("vwap_threshold_percent", 0.6)  # 60% threshold
-        self.min_volume_threshold = strategy_config.get("min_volume_threshold", 100)  # Minimum volume
+        self.vwap_threshold_percent = strategy_config.get(
+            "vwap_threshold_percent", 0.6
+        )  # 60% threshold
+        self.min_volume_threshold = strategy_config.get(
+            "min_volume_threshold", 100
+        )  # Minimum volume
 
         # Swing point detection for anchored VWAP
-        self.swing_lookback = strategy_config.get("swing_lookback", 5)  # Candles to check for swing
-        self.swing_min_move_percent = strategy_config.get("swing_min_move_percent", 0.002)  # 0.2% min swing move
+        self.swing_lookback = strategy_config.get(
+            "swing_lookback", 5
+        )  # Candles to check for swing
+        self.swing_min_move_percent = strategy_config.get(
+            "swing_min_move_percent", 0.002
+        )  # 0.2% min swing move
 
         # Risk management - fixed percentages for high frequency
-        self.stop_loss_percent = strategy_config.get("stop_loss_percent", 0.003)  # -0.3% SL
-        self.take_profit_percent = strategy_config.get("take_profit_percent", 0.005)  # +0.5% TP
+        self.stop_loss_percent = strategy_config.get(
+            "stop_loss_percent", 0.003
+        )  # -0.3% SL
+        self.take_profit_percent = strategy_config.get(
+            "take_profit_percent", 0.005
+        )  # +0.5% TP
 
         self.logger.info(
             f"🚀 High Frequency Anchored VWAP Strategy initialized "
-            f"({self.timeframe} timeframe, swing-anchored VWAP, {self.vwap_threshold_percent*100:.1f}% threshold)"
+            f"({self.timeframe} timeframe, swing-anchored VWAP, {self.vwap_threshold_percent * 100:.1f}% threshold)"
         )
 
     async def initialize_pivot_points(self, symbols: List[str]) -> None:
@@ -93,10 +108,10 @@ class SmartMoneyStrategy:
             VWAP price
         """
         # Use typical price (high + low + close) / 3
-        typical_price = (df['high'] + df['low'] + df['close']) / 3
+        typical_price = (df["high"] + df["low"] + df["close"]) / 3
 
         # Calculate VWAP
-        vwap = (typical_price * df['volume']).sum() / df['volume'].sum()
+        vwap = (typical_price * df["volume"]).sum() / df["volume"].sum()
 
         return float(vwap)
 
@@ -116,8 +131,8 @@ class SmartMoneyStrategy:
         if len(df) < 10:  # Need minimum data
             return None
 
-        highs = df['high'].values
-        lows = df['low'].values
+        highs = df["high"].values
+        lows = df["low"].values
 
         # Look for swing points in the last portion of data
         # Check last 50 candles for potential swing points
@@ -125,29 +140,45 @@ class SmartMoneyStrategy:
 
         for i in range(len(df) - check_range, len(df) - 2):
             # Check for swing high (potential resistance)
-            if (highs[i] > highs[i-1] and highs[i] > highs[i+1] and
-                highs[i] > highs[i-2] and highs[i] > highs[i+2]):
+            if (
+                highs[i] > highs[i - 1]
+                and highs[i] > highs[i + 1]
+                and highs[i] > highs[i - 2]
+                and highs[i] > highs[i + 2]
+            ):
                 # Verify it's a significant move
-                move_up = (highs[i] - lows[i-3]) / lows[i-3] if i >= 3 else 0
+                move_up = (highs[i] - lows[i - 3]) / lows[i - 3] if i >= 3 else 0
                 if move_up >= self.swing_min_move_percent:
-                    self.logger.debug(f"[{symbol}] 🎯 Found swing high at index {i}, move: {move_up*100:.2f}%")
+                    self.logger.debug(
+                        f"[{symbol}] 🎯 Found swing high at index {i}, move: {move_up * 100:.2f}%"
+                    )
                     return i
 
             # Check for swing low (potential support)
-            if (lows[i] < lows[i-1] and lows[i] < lows[i+1] and
-                lows[i] < lows[i-2] and lows[i] < lows[i+2]):
+            if (
+                lows[i] < lows[i - 1]
+                and lows[i] < lows[i + 1]
+                and lows[i] < lows[i - 2]
+                and lows[i] < lows[i + 2]
+            ):
                 # Verify it's a significant move
-                move_down = (highs[i+3] - lows[i]) / lows[i] if i + 3 < len(df) else 0
+                move_down = (highs[i + 3] - lows[i]) / lows[i] if i + 3 < len(df) else 0
                 if move_down >= self.swing_min_move_percent:
-                    self.logger.debug(f"[{symbol}] 🎯 Found swing low at index {i}, move: {move_down*100:.2f}%")
+                    self.logger.debug(
+                        f"[{symbol}] 🎯 Found swing low at index {i}, move: {move_down * 100:.2f}%"
+                    )
                     return i
 
         # If no swing point found, use a default anchor (middle of the data)
         default_anchor = len(df) // 2
-        self.logger.debug(f"[{symbol}] ⚠️ No swing point found, using default anchor at index {default_anchor}")
+        self.logger.debug(
+            f"[{symbol}] ⚠️ No swing point found, using default anchor at index {default_anchor}"
+        )
         return default_anchor
 
-    def _analyze_vwap_candle_behavior(self, df: pd.DataFrame, vwap: float, symbol: str) -> Optional[str]:
+    def _analyze_vwap_candle_behavior(
+        self, df: pd.DataFrame, vwap: float, symbol: str
+    ) -> Optional[str]:
         """
         Analyze the latest candle's behavior relative to VWAP.
 
@@ -168,9 +199,9 @@ class SmartMoneyStrategy:
 
         # Get the latest candle
         latest_candle = df.iloc[-1]
-        close_price = latest_candle['close']
-        open_price = latest_candle['open']
-        volume = latest_candle['volume']
+        close_price = latest_candle["close"]
+        open_price = latest_candle["open"]
+        volume = latest_candle["volume"]
 
         # Volume filter removed - no minimum volume requirement
 
@@ -183,7 +214,7 @@ class SmartMoneyStrategy:
             return None
 
         body_high = max(open_price, close_price)  # Top of body
-        body_low = min(open_price, close_price)   # Bottom of body
+        body_low = min(open_price, close_price)  # Bottom of body
         body_size = abs(close_price - open_price)  # Size of candle body
 
         if body_size == 0:
@@ -231,8 +262,9 @@ class SmartMoneyStrategy:
         )
         return None
 
-
-    def _calculate_risk_management(self, entry_price: float, signal: str, symbol: str, prev_candle: pd.Series) -> Dict:
+    def _calculate_risk_management(
+        self, entry_price: float, signal: str, symbol: str, prev_candle: pd.Series
+    ) -> Dict:
         """
         Calculate stop loss and take profit levels based on candle structure.
 
@@ -250,12 +282,12 @@ class SmartMoneyStrategy:
         """
         if signal == "long":
             # Long: SL at previous candle low, TP at 1:1 RR above entry
-            stop_loss = prev_candle['low']
+            stop_loss = prev_candle["low"]
             sl_distance = entry_price - stop_loss
             take_profit = entry_price + sl_distance  # 1:1 RR
         else:  # short
             # Short: SL at previous candle high, TP at 1:1 RR below entry
-            stop_loss = prev_candle['high']
+            stop_loss = prev_candle["high"]
             sl_distance = stop_loss - entry_price
             take_profit = entry_price - sl_distance  # 1:1 RR
 
@@ -281,7 +313,7 @@ class SmartMoneyStrategy:
         return {
             "stop_loss": stop_loss,
             "take_profit": take_profit,
-            "rr_ratio": rr_ratio
+            "rr_ratio": rr_ratio,
         }
 
     async def generate_signal(
@@ -311,7 +343,9 @@ class SmartMoneyStrategy:
         """
         try:
             self.logger.info(f"[{symbol}] {'=' * 80}")
-            self.logger.info(f"[{symbol}] 🚀 Starting High Frequency VWAP signal generation")
+            self.logger.info(
+                f"[{symbol}] 🚀 Starting High Frequency VWAP signal generation"
+            )
             self.logger.info(f"[{symbol}] {'=' * 80}")
 
             # Use df_analysis as our 1-minute data (since timeframe is now 1m for all)
@@ -329,7 +363,9 @@ class SmartMoneyStrategy:
             self.logger.info(f"[{symbol}] 💰 Current price: {current_price:.6f}")
 
             # STEP 1: Find swing point and calculate anchored VWAP
-            self.logger.info(f"[{symbol}] 📊 STEP 1: Finding swing point and calculating anchored VWAP")
+            self.logger.info(
+                f"[{symbol}] 📊 STEP 1: Finding swing point and calculating anchored VWAP"
+            )
 
             # Detect swing point for anchoring VWAP
             swing_idx = self._detect_swing_point(df_1m, symbol)
@@ -340,7 +376,9 @@ class SmartMoneyStrategy:
             # Calculate anchored VWAP from swing point to current
             vwap_data = df_1m.iloc[swing_idx:]  # From swing point to current
             if len(vwap_data) < 5:
-                self.logger.debug(f"[{symbol}] ❌ Insufficient data from swing point: {len(vwap_data)} < 5")
+                self.logger.debug(
+                    f"[{symbol}] ❌ Insufficient data from swing point: {len(vwap_data)} < 5"
+                )
                 return None
 
             vwap = self._calculate_vwap(vwap_data)
@@ -360,9 +398,13 @@ class SmartMoneyStrategy:
             self.logger.info(f"[{symbol}] ✅ VWAP signal confirmed: {signal.upper()}")
 
             # STEP 3: Calculate risk management levels (SL behind candle, 1:1 RR TP)
-            self.logger.info(f"[{symbol}] 💰 STEP 3: Calculating risk management levels")
+            self.logger.info(
+                f"[{symbol}] 💰 STEP 3: Calculating risk management levels"
+            )
             prev_candle = df_1m.iloc[-2]  # Previous candle for SL placement
-            risk_levels = self._calculate_risk_management(current_price, signal, symbol, prev_candle)
+            risk_levels = self._calculate_risk_management(
+                current_price, signal, symbol, prev_candle
+            )
 
             # Create signal
             signal_dict = {
@@ -378,8 +420,8 @@ class SmartMoneyStrategy:
                     "vwap": vwap,
                     "vwap_threshold": self.vwap_threshold_percent,
                     "timeframe": self.timeframe,
-                    "vwap_window": self.vwap_window
-                }
+                    "vwap_window": self.vwap_window,
+                },
             }
 
             self.logger.info(f"[{symbol}] {'=' * 80}")
@@ -388,14 +430,19 @@ class SmartMoneyStrategy:
             self.logger.info(f"[{symbol}]    Entry Price: {current_price:.6f}")
             self.logger.info(f"[{symbol}]    VWAP: {vwap:.6f}")
             self.logger.info(f"[{symbol}]    Stop Loss: {risk_levels['stop_loss']:.6f}")
-            self.logger.info(f"[{symbol}]    Take Profit: {risk_levels['take_profit']:.6f}")
+            self.logger.info(
+                f"[{symbol}]    Take Profit: {risk_levels['take_profit']:.6f}"
+            )
             self.logger.info(f"[{symbol}]    RR Ratio: {risk_levels['rr_ratio']:.2f}:1")
             self.logger.info(f"[{symbol}] {'=' * 80}")
 
             return signal_dict
 
         except Exception as e:
-            self.logger.error(f"Error generating High Frequency VWAP signal for {symbol}: {e}")
+            self.logger.error(
+                f"Error generating High Frequency VWAP signal for {symbol}: {e}"
+            )
             import traceback
+
             self.logger.debug(traceback.format_exc())
             return None

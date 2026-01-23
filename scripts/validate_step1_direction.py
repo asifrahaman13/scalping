@@ -3,14 +3,14 @@
 Validation Script for Step 1: Direction Determination
 
 This script validates Service A (Direction Service) functionality by:
-1. Fetching real 30-minute candle data from CoinDCX API
+1. Fetching real 1-hour candle data from CoinDCX API
 2. Running market structure analysis on live market data
 3. Displaying results for manual verification
 4. Testing Redis storage/retrieval (optional)
 
 Usage:
     python scripts/validate_step1_direction.py --symbol BTCUSDT --test-redis
-    python scripts/validate_step1_direction.py --symbol ETHUSDT --timeframe 30m
+    python scripts/validate_step1_direction.py --symbol ETHUSDT --timeframe 1h
     python scripts/validate_step1_direction.py -s BTCUSDT -s ETHUSDT -t 15m
 
 Requirements:
@@ -25,7 +25,6 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime
 from pathlib import Path
 import pandas as pd
 import redis.asyncio as redis
@@ -65,7 +64,7 @@ class DirectionValidator:
     def _load_config(self) -> dict:
         """Load configuration from YAML file."""
         try:
-            with open(self.config_path, 'r') as file:
+            with open(self.config_path, "r") as file:
                 return yaml.safe_load(file)
         except Exception as e:
             raise ValueError(f"Failed to load config from {self.config_path}: {e}")
@@ -78,7 +77,9 @@ class DirectionValidator:
         if not api_key or not api_secret:
             raise ValueError("COINDCX_API_KEY and COINDCX_API_SECRET must be set")
 
-        base_url = self.config.get("exchange", {}).get("base_url", "https://api.coindcx.com")
+        base_url = self.config.get("exchange", {}).get(
+            "base_url", "https://api.coindcx.com"
+        )
         self.api = CoinDCXAPI(
             api_key=api_key,
             api_secret=api_secret,
@@ -96,7 +97,7 @@ class DirectionValidator:
             port=redis_config.get("port", 6379),
             db=redis_config.get("db", 0),
             password=redis_config.get("password"),
-            decode_responses=True
+            decode_responses=True,
         )
 
     def _analyze_market_structure_manual(self, df: pd.DataFrame, symbol: str) -> str:
@@ -107,29 +108,39 @@ class DirectionValidator:
         print(f"\n🔍 Manual Market Structure Analysis for {symbol}")
         print("=" * 60)
 
-        if len(df) < 20:
-            print(f"❌ Insufficient data: {len(df)} candles (need 20)")
+        if len(df) < 150:
+            print(f"❌ Insufficient data: {len(df)} candles (need 150)")
             return "insufficient_data"
 
         # Display recent candles
-        print("📊 Recent 30-minute candles (last 5):")
+        print("📊 Recent 1-hour candles (last 5):")
         recent_df = df.tail(5)
         for idx, row in recent_df.iterrows():
-            print(".4f"
-                  f"Close: {row['close']:.4f}, Volume: {row['volume']:.2f}")
+            print(f".4fClose: {row['close']:.4f}, Volume: {row['volume']:.2f}")
 
-        # Analyze structure
-        highs = df['high'].values[-5:]  # Last 5 candles
-        lows = df['low'].values[-5:]
+        # Find swing points for proper market structure analysis
+        swing_highs, swing_lows = self._find_swing_points(df)
 
         print("\n📈 Structure Analysis:")
-        print(f"   Highs progression: {highs}")
-        print(f"   Lows progression: {lows}")
+        print(f"   Swing Highs found: {len(swing_highs)}")
+        print(f"   Swing Lows found: {len(swing_lows)}")
 
-        higher_highs = highs[-1] > highs[0]
-        higher_lows = lows[-1] > lows[0]
-        lower_highs = highs[-1] < highs[0]
-        lower_lows = lows[-1] < lows[0]
+        if len(swing_highs) >= 2:
+            recent_highs = [price for _, price in swing_highs[-3:]]
+            print(f"   Recent Swing Highs: {recent_highs}")
+
+        if len(swing_lows) >= 2:
+            recent_lows = [price for _, price in swing_lows[-3:]]
+            print(f"   Recent Swing Lows: {recent_lows}")
+
+        # Analyze market structure
+        current_price = df.iloc[-1]["close"]
+        print(f"   Current Price: {current_price:.4f}")
+
+        higher_highs = len(swing_highs) >= 2 and swing_highs[-1][1] > swing_highs[-2][1]
+        higher_lows = len(swing_lows) >= 2 and swing_lows[-1][1] > swing_lows[-2][1]
+        lower_highs = len(swing_highs) >= 2 and swing_highs[-1][1] < swing_highs[-2][1]
+        lower_lows = len(swing_lows) >= 2 and swing_lows[-1][1] < swing_lows[-2][1]
 
         print("\n🔎 Pattern Detection:")
         print(f"   Higher Highs: {higher_highs}")
@@ -137,8 +148,28 @@ class DirectionValidator:
         print(f"   Lower Highs: {lower_highs}")
         print(f"   Lower Lows: {lower_lows}")
 
-        # Determine direction
-        if higher_highs and higher_lows:
+        # Check for structure breaks
+        most_recent_swing_high = swing_highs[-1][1] if swing_highs else float("inf")
+        most_recent_swing_low = swing_lows[-1][1] if swing_lows else float("-inf")
+
+        bullish_break = current_price > most_recent_swing_high
+        bearish_break = current_price < most_recent_swing_low
+
+        print(f"   Bullish Break (above swing high): {bullish_break}")
+        print(f"   Bearish Break (below swing low): {bearish_break}")
+
+        # Determine direction with more flexible logic
+        if bullish_break:
+            direction = "bullish"
+            print(
+                f"\n✅ RESULT: BULLISH structure (price broke above swing high {most_recent_swing_high:.4f})"
+            )
+        elif bearish_break:
+            direction = "bearish"
+            print(
+                f"\n❌ RESULT: BEARISH structure (price broke below swing low {most_recent_swing_low:.4f})"
+            )
+        elif higher_highs and higher_lows:
             direction = "bullish"
             print("\n✅ RESULT: BULLISH structure (higher highs + higher lows)")
         elif lower_highs and lower_lows:
@@ -146,10 +177,42 @@ class DirectionValidator:
             print("\n❌ RESULT: BEARISH structure (lower highs + lower lows)")
         else:
             direction = "ranged"
-            print("\n⚪ RESULT: RANGED structure (mixed or unclear pattern)")
+            print("\n⚪ RESULT: RANGED structure (no clear trend or break)")
         return direction
 
-    async def validate_symbol(self, symbol: str, timeframe: str = "30m", test_redis: bool = False):
+    def _find_swing_points(self, df: pd.DataFrame, lookback: int = 3) -> tuple:
+        """Find swing highs and swing lows in the dataframe for market structure analysis."""
+        swing_highs = []
+        swing_lows = []
+
+        # Need at least lookback*2 + 1 candles for swing detection
+        if len(df) < lookback * 2 + 1:
+            return swing_highs, swing_lows
+
+        for i in range(lookback, len(df) - lookback):
+            # Check for swing high (higher than candles on both sides)
+            is_swing_high = True
+            for j in range(-lookback, lookback + 1):
+                if j != 0 and df.iloc[i]["high"] < df.iloc[i + j]["high"]:
+                    is_swing_high = False
+                    break
+            if is_swing_high:
+                swing_highs.append((i, df.iloc[i]["high"]))
+
+            # Check for swing low (lower than candles on both sides)
+            is_swing_low = True
+            for j in range(-lookback, lookback + 1):
+                if j != 0 and df.iloc[i]["low"] > df.iloc[i + j]["low"]:
+                    is_swing_low = False
+                    break
+            if is_swing_low:
+                swing_lows.append((i, df.iloc[i]["low"]))
+
+        return swing_highs, swing_lows
+
+    async def validate_symbol(
+        self, symbol: str, timeframe: str = "1h", test_redis: bool = False
+    ):
         """
         Validate direction analysis for a specific symbol.
 
@@ -166,7 +229,7 @@ class DirectionValidator:
             df = await self.api.get_klines(
                 pair=symbol,
                 interval=timeframe,
-                limit=50  # Get plenty of data
+                limit=150,  # Get plenty of data
             )
 
             if df is None or len(df) == 0:
@@ -180,7 +243,9 @@ class DirectionValidator:
 
             # Service analysis
             print("\n🔧 Testing DirectionService logic...")
-            service_direction = self.direction_service._analyze_market_structure(df, symbol)
+            service_direction = self.direction_service._analyze_market_structure(
+                df, symbol
+            )
 
             # Compare results
             print("\n📊 Comparison:")
@@ -195,28 +260,35 @@ class DirectionValidator:
             # Test Redis if requested
             if test_redis:
                 print("\n💾 Testing Redis storage...")
-                await self.direction_service._publish_direction_data(symbol, service_direction, df)
+                await self.direction_service._publish_direction_data(
+                    symbol, service_direction, df
+                )
 
                 # Retrieve and verify
                 redis_key = self.direction_service._get_redis_key(symbol)
                 stored_data = await self.redis_client.get(redis_key)
 
                 if stored_data:
-                    data = json.loads(stored_data.decode('utf-8'))
-                    print(f"✅ Redis data stored successfully")
+                    data = json.loads(stored_data.decode("utf-8"))
+                    print("✅ Redis data stored successfully")
                     print(f"   Key: {redis_key}")
                     print(f"   Direction: {data['direction']}")
                     print(f"   Timestamp: {data['timestamp']}")
-                    print(f"   TTL: {await self.redis_client.ttl(redis_key)} seconds remaining")
+                    print(
+                        f"   TTL: {await self.redis_client.ttl(redis_key)} seconds remaining"
+                    )
                 else:
                     print("❌ Failed to retrieve data from Redis")
 
         except Exception as e:
             print(f"❌ Validation failed for {symbol}: {e}")
             import traceback
+
             traceback.print_exc()
 
-    async def run_validation(self, symbols: list, timeframe: str = "30m", test_redis: bool = False):
+    async def run_validation(
+        self, symbols: list, timeframe: str = "1h", test_redis: bool = False
+    ):
         """Run validation for multiple symbols."""
         print("🎯 Smart Money Concept - Step 1 Direction Validation")
         print("=" * 80)
@@ -237,16 +309,27 @@ async def main():
     # Load environment variables from .env file
     load_dotenv()
 
-    parser = argparse.ArgumentParser(description="Validate Step 1: Direction Determination")
-    parser.add_argument("--symbol", "-s", action="append", required=True,
-                       help="Symbol to validate (can specify multiple)")
-    parser.add_argument("--timeframe", "-t", default="30m",
-                       choices=["1m", "5m", "15m", "30m", "1h", "4h", "1d"],
-                       help="Timeframe for candle data (default: 30m)")
-    parser.add_argument("--test-redis", action="store_true",
-                       help="Test Redis storage and retrieval")
-    parser.add_argument("--config", default="config.yaml",
-                       help="Path to config file")
+    parser = argparse.ArgumentParser(
+        description="Validate Step 1: Direction Determination"
+    )
+    parser.add_argument(
+        "--symbol",
+        "-s",
+        action="append",
+        required=True,
+        help="Symbol to validate (can specify multiple)",
+    )
+    parser.add_argument(
+        "--timeframe",
+        "-t",
+        default="1h",
+        choices=["1m", "5m", "15m", "30m", "1h", "4h", "1d"],
+        help="Timeframe for candle data (default: 1h)",
+    )
+    parser.add_argument(
+        "--test-redis", action="store_true", help="Test Redis storage and retrieval"
+    )
+    parser.add_argument("--config", default="config.yaml", help="Path to config file")
 
     args = parser.parse_args()
 

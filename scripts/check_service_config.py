@@ -16,15 +16,17 @@ load_dotenv()
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+
 def load_config():
     """Load configuration from YAML file."""
     config_path = Path(__file__).parent.parent / "config.yaml"
     try:
-        with open(config_path, 'r') as file:
+        with open(config_path, "r") as file:
             return yaml.safe_load(file)
     except Exception as e:
         print(f"❌ Error loading config: {e}")
         return None
+
 
 def main():
     """Display current service configuration."""
@@ -42,9 +44,15 @@ def main():
     print(f"   Port: {redis_config.get('port', 6379)}")
     print(f"   Database: {redis_config.get('db', 0)}")
     print(f"   Key Prefix: {redis_config.get('key_prefix', 'smc')}")
-    print(f"   Direction TTL: {redis_config.get('direction_ttl', 300)}s ({redis_config.get('direction_ttl', 300)//60}min)")
-    print(f"   Liquidation TTL: {redis_config.get('liquidation_ttl', 600)}s ({redis_config.get('liquidation_ttl', 600)//60}min)")
-    print(f"   Analysis Interval: {redis_config.get('analysis_interval_seconds', 600)}s ({redis_config.get('analysis_interval_seconds', 600)//60}min)")
+    print(
+        f"   Direction TTL: {redis_config.get('direction_ttl', 300)}s ({redis_config.get('direction_ttl', 300) // 60}min)"
+    )
+    print(
+        f"   Liquidation TTL: {redis_config.get('liquidation_ttl', 600)}s ({redis_config.get('liquidation_ttl', 600) // 60}min)"
+    )
+    print(
+        f"   Analysis Interval: {redis_config.get('analysis_interval_seconds', 600)}s ({redis_config.get('analysis_interval_seconds', 600) // 60}min)"
+    )
 
     # Market configuration
     market_config = config.get("market", {})
@@ -58,12 +66,13 @@ def main():
     trading_config = config.get("trading", {})
     print("\n💰 Trading Configuration:")
     print(f"   Mode: {trading_config.get('mode', 'live')}")
-    print(f"   Risk per Trade: {trading_config.get('risk_per_trade', 0.01)*100}%")
+    print(f"   Risk per Trade: {trading_config.get('risk_per_trade', 0.01) * 100}%")
     print(f"   Max Open Positions: {trading_config.get('max_open_positions', 5)}")
     print(f"   Cycle Interval: {trading_config.get('cycle_interval', 10)}s")
 
     print("\n✅ Configuration loaded successfully!")
     print(f"\nTo modify settings, edit: {Path(__file__).parent.parent / 'config.yaml'}")
+
 
 if __name__ == "__main__":
     main()

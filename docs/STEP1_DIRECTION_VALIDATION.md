@@ -4,7 +4,7 @@ This document explains how to use the direction validation script to analyze rea
 
 ## Overview
 
-The direction validation script fetches real 30-minute candle data from CoinDCX API and analyzes market structure to determine if the market is in a bullish, bearish, or ranged trend.
+The direction validation script fetches real 1-hour candle data (150 candles) from CoinDCX API and analyzes market structure using swing point analysis to determine direction based on structure breaks.
 
 ## Prerequisites
 
@@ -29,7 +29,7 @@ The direction validation script fetches real 30-minute candle data from CoinDCX 
 
 ### Basic Usage
 
-Analyze BTCUSDT direction on 30-minute timeframe:
+Analyze BTCUSDT direction on 1-hour timeframe:
 ```bash
 python scripts/validate_step1_direction.py --symbol BTCUSDT
 ```
@@ -45,7 +45,7 @@ python scripts/validate_step1_direction.py -s BTCUSDT -s ETHUSDT
 
 ### Different Timeframes
 
-Use different timeframes (default is 30m):
+Use different timeframes (default is 1h):
 ```bash
 # 15-minute candles
 python scripts/validate_step1_direction.py -s BTCUSDT -t 15m
@@ -75,12 +75,12 @@ The script provides detailed analysis including:
 ```
 🚀 Validating Direction Analysis for BTCUSDT
 ================================================================================
-📡 Fetching 30-minute candle data for BTCUSDT...
+📡 Fetching 1-hour candle data for BTCUSDT...
 ✅ Received 50 candles
 
 🔍 Manual Market Structure Analysis for BTCUSDT
 ============================================================
-📊 Recent 30-minute candles (last 5):
+📊 Recent 1-hour candles (last 5):
 Timestamp: 2024-01-23 14:30:00, O: 45123.45, H: 45234.56, L: 45012.34, C: 45189.23, V: 123.45
 [... more candles ...]
 
