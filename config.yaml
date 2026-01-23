@@ -19,6 +19,7 @@ redis:
   key_prefix: "smc"  # Prefix for all SMC-related keys
   direction_ttl: 300  # 5 minutes TTL for direction data
   liquidation_ttl: 600  # 10 minutes TTL for liquidation zone data
+  analysis_interval_seconds: 600  # How often Service A analyzes market structure (10 minutes)
 
   # Liquidity filtering mode - balance quality vs quantity
   liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)

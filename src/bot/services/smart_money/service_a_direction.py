@@ -64,6 +64,7 @@ class DirectionService:
         # Service configuration
         self.key_prefix = redis_config.get("key_prefix", "smc")
         self.direction_ttl = redis_config.get("direction_ttl", 300)  # 5 minutes
+        self.analysis_interval_seconds = redis_config.get("analysis_interval_seconds", 600)  # 10 minutes
 
         # Market configuration
         market_config = self.config.get("market", {})
@@ -95,6 +96,7 @@ class DirectionService:
         self.logger.info(f"   Timeframe: {self.timeframe}")
         self.logger.info(f"   Symbols: {len(self.symbols)}")
         self.logger.info(f"   Redis TTL: {self.direction_ttl}s")
+        self.logger.info(f"   Analysis interval: {self.analysis_interval_seconds}s ({self.analysis_interval_seconds//60}min)")
 
     def _load_config(self) -> dict:
         """Load configuration from YAML file."""
@@ -176,7 +178,7 @@ class DirectionService:
                 "timeframe": self.timeframe,
                 "candles_analyzed": len(df),
                 "last_candle": {
-                    "timestamp": df.iloc[-1]['timestamp'],
+                    "timestamp": str(df.index[-1]),
                     "open": float(df.iloc[-1]['open']),
                     "high": float(df.iloc[-1]['high']),
                     "low": float(df.iloc[-1]['low']),
@@ -240,15 +242,26 @@ class DirectionService:
 
         cycle_time = time.time() - start_time
         self.logger.info(f"✅ Direction analysis cycle completed in {cycle_time:.2f} seconds")
-    async def run_service(self, interval_seconds: int = 60) -> None:
+    async def run_service(self, interval_seconds: Optional[int] = None) -> None:
         """
         Run the direction service continuously.
 
         Args:
-            interval_seconds: Seconds between analysis cycles
+            interval_seconds: Seconds between analysis cycles (uses config if None)
         """
+        # Use configured interval if none provided
+        if interval_seconds is None:
+            interval_seconds = self.analysis_interval_seconds
+
+        # Ensure interval_seconds is a valid integer
+        try:
+            interval_seconds = int(interval_seconds) if interval_seconds is not None else 600
+        except (ValueError, TypeError):
+            interval_seconds = 600
+            self.logger.warning("⚠️  Invalid interval value, using fallback: 600 seconds (10 minutes)")
+
         self.logger.info("🎯 Starting Direction Service (Service A) - Market Structure Analysis")
-        self.logger.info(f"   Analysis interval: {interval_seconds} seconds")
+        self.logger.info(f"   Analysis interval: {interval_seconds} seconds ({interval_seconds//60} minutes)")
         self.logger.info("=" * 80)
 
         while True:
@@ -268,7 +281,7 @@ async def main():
     """Main entry point for Service A."""
     try:
         service = DirectionService()
-        await service.run_service(interval_seconds=60)  # Analyze every minute
+        await service.run_service()  # Use configured interval
     except Exception as e:
         print(f"Failed to start Direction Service: {e}")
         sys.exit(1)
