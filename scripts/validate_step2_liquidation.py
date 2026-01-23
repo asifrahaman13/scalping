@@ -4,7 +4,7 @@ Validation Script for Step 2: Liquidation Zone Identification
 
 This script validates Service B (Liquidation Service) functionality by:
 1. Reading direction data from Service A (Redis)
-2. Finding the impulse origin candle (last candle opposite to trend before impulse leg) in latest 70 candles
+2. Finding the POI candle (previous to latest BOS) using Break of Structure analysis
 3. Using origin candle's high/low range as Point of Interest (POI) with ±0.2% tolerance
 4. Displaying results for manual verification
 
@@ -72,126 +72,280 @@ def get_symbol_precision(symbol: str) -> int:
         return 4  # reasonable default
 
 
+def _calculate_atr(df: pd.DataFrame, period: int = 14) -> float:
+    """Calculate Average True Range for swing filtering."""
+    if len(df) < period + 1:
+        # Fallback: use average of high-low ranges
+        ranges = []
+        for i in range(min(len(df), period)):
+            high_low_range = df.iloc[i]['high'] - df.iloc[i]['low']
+            ranges.append(high_low_range)
+        return sum(ranges) / len(ranges) if ranges else 0.01
+
+    # Calculate True Range
+    tr_values = []
+    for i in range(1, len(df)):
+        current_high = df.iloc[i]['high']
+        current_low = df.iloc[i]['low']
+        prev_close = df.iloc[i-1]['close']
+
+        tr1 = current_high - current_low
+        tr2 = abs(current_high - prev_close)
+        tr3 = abs(current_low - prev_close)
+
+        tr = max(tr1, tr2, tr3)
+        tr_values.append(tr)
+
+    # Calculate ATR as simple moving average of TR
+    if len(tr_values) >= period:
+        return sum(tr_values[-period:]) / period
+    elif tr_values:
+        return sum(tr_values) / len(tr_values)
+    else:
+        return 0.01
+
+
+def _find_swing_points(df: pd.DataFrame, direction: str = "bullish", lookback: int = 3) -> tuple:
+    """Find swing highs and swing lows in the dataframe for market structure analysis.
+    Filters out noise swings using ATR-based minimum swing size."""
+    swing_highs = []
+    swing_lows = []
+
+    # Need at least lookback*2 + 1 candles for swing detection
+    if len(df) < lookback * 2 + 1:
+        return swing_highs, swing_lows
+
+    # Calculate ATR for noise filtering
+    atr_value = _calculate_atr(df, period=14)
+    min_swing_size = atr_value * 1  # Minimum swing size = 5 * ATR
+
+    print(f"📊 ATR: {atr_value:.6f}, Min Swing Size: {min_swing_size:.6f}")
+
+    for i in range(lookback, len(df) - lookback):
+        # Check for swing high (higher than candles on both sides)
+        is_swing_high = True
+        for j in range(-lookback, lookback + 1):
+            if j != 0 and df.iloc[i]["high"] <= df.iloc[i + j]["high"]:
+                is_swing_high = False
+                break
+        if is_swing_high:
+            swing_highs.append((i, df.iloc[i]["high"]))
+
+        # Check for swing low (lower than candles on both sides)
+        is_swing_low = True
+        for j in range(-lookback, lookback + 1):
+            if j != 0 and df.iloc[i]["low"] >= df.iloc[i + j]["low"]:
+                is_swing_low = False
+                break
+        if is_swing_low:
+            swing_lows.append((i, df.iloc[i]["low"]))
+
+
+    # Print raw swings before filtering (only once per symbol)
+    if not hasattr(_find_swing_points, '_printed_raw'):
+        print(f"\n🎯 RAW SWING ANALYSIS ({len(swing_highs)} highs, {len(swing_lows)} lows)")
+        print("=" * 60)
+
+        if swing_highs:
+            print("📈 SWING HIGHS:")
+            for i, (idx, price) in enumerate(swing_highs):
+                age_hours = (len(df) - idx) * 0.5  # 30min candles = 0.5 hours each
+                print(f"  #{i+1:2d}: {price:8.4f}  (candle {idx:3d}, {age_hours:4.1f}h ago)")
+        else:
+            print("📈 SWING HIGHS: None found")
+
+        if swing_lows:
+            print("\n📉 SWING LOWS:")
+            for i, (idx, price) in enumerate(swing_lows):
+                age_hours = (len(df) - idx) * 0.5  # 30min candles = 0.5 hours each
+                print(f"  #{i+1:2d}: {price:8.4f}  (candle {idx:3d}, {age_hours:4.1f}h ago)")
+        else:
+            print("📉 SWING LOWS: None found")
+
+        # Show filtering info
+        print(f"\n📊 SWING VALIDITY FILTERING ({direction.upper()}): Mixed logic")
+        print("📊 BULLISH: Higher highs + Unbroken lows")
+        print("📊 BEARISH: Unbroken highs + Higher lows")
+        print("=" * 60)
+
+        _find_swing_points._printed_raw = True
+
+    # Filter swings based on "unbroken" logic (SMC principle)
+    filtered_highs = []
+    filtered_lows = []
+
+    if direction == "bullish":
+        # For bullish: Find unbroken lows + highest highs in range
+
+        # Filter swing lows: lows that were never broken (no candle closed below them after formation)
+        for idx, low_price in swing_lows:
+            # Check if any subsequent candle closed below this low
+            unbroken = True
+            for check_idx in range(idx + 1, len(df)):
+                if df.iloc[check_idx]["close"] < low_price:
+                    unbroken = False
+                    break
+            if unbroken:
+                filtered_lows.append((idx, low_price))
+
+        # Filter swing highs: higher highs (bullish structure)
+        for i, (idx, high_price) in enumerate(swing_highs):
+            if i == 0 or high_price > swing_highs[i-1][1]:
+                filtered_highs.append((idx, high_price))
+
+    elif direction == "bearish":
+        # For bearish: Unbroken highs + Higher lows
+
+        # Filter swing highs: unbroken highs (no subsequent swing high higher)
+        for i, (idx, high_price) in enumerate(swing_highs):
+            # Check if any subsequent swing high is higher than this one
+            is_unbroken = True
+            for j in range(i + 1, len(swing_highs)):
+                if swing_highs[j][1] > high_price:
+                    is_unbroken = False
+                    break
+            if is_unbroken:
+                filtered_highs.append((idx, high_price))
+
+        # Filter swing lows: higher lows (bearish structure)
+        for i, (idx, low_price) in enumerate(swing_lows):
+            if i == 0 or low_price > swing_lows[i-1][1]:
+                filtered_lows.append((idx, low_price))
+
+        # Print filtered swings in human-readable format
+    if not hasattr(_find_swing_points, '_printed_filtered'):
+        print(f"\n🎯 FILTERED SWING ANALYSIS ({len(filtered_highs)} highs, {len(filtered_lows)} lows)")
+        print("=" * 60)
+
+        if filtered_highs:
+            print("✅ VALID SWING HIGHS (unbroken structure):")
+            for i, (idx, price) in enumerate(filtered_highs):
+                age_hours = (len(df) - idx) * 0.5  # 30min candles = 0.5 hours each
+                print(f"  #{i+1:2d}: {price:8.4f}  (candle {idx:3d}, {age_hours:4.1f}h ago)")
+        else:
+            print("❌ NO VALID SWING HIGHS (structure broken)")
+
+        if filtered_lows:
+            print("\n✅ VALID SWING LOWS (unbroken structure):")
+            for i, (idx, price) in enumerate(filtered_lows):
+                age_hours = (len(df) - idx) * 0.5  # 30min candles = 0.5 hours each
+                print(f"  #{i+1:2d}: {price:8.4f}  (candle {idx:3d}, {age_hours:4.1f}h ago)")
+        else:
+            print("❌ NO VALID SWING LOWS (structure broken)")
+
+        print("=" * 60)
+
+        _find_swing_points._printed_filtered = True
+
+    print(f"📊 Raw swings: {len(swing_highs)} highs, {len(swing_lows)} lows")
+    print(f"📊 Filtered swings: {len(filtered_highs)} highs, {len(filtered_lows)} lows")
+
+    return filtered_highs, filtered_lows
+
+
 def _find_impulse_origin_candle(df: pd.DataFrame, direction: str) -> pd.Series | None:
-    """Find the liquidation zone candle using wick rejection pattern.
+    """Find the POI candle as the one before the latest Break of Structure.
 
-    Bearish Direction Algorithm:
-    1. Find recent candle with significant upper wick (>30% of range) - swing high attempt
-    2. Check if next candle respects 50% of that wick (doesn't break above it)
-    3. Check if next candle closes below the entire wick
-    4. That next candle becomes the bearish POI (liquidation zone)
-
-    Bullish Direction Algorithm:
-    1. Find recent candle with significant lower wick (>30% of range) - swing low attempt
-    2. Check if next candle respects 50% of that wick (doesn't break below it)
-    3. Check if next candle closes above the entire wick
-    4. That next candle becomes the bullish POI (liquidation zone)
+    Algorithm:
+    1. Find swing highs and swing lows across available candles
+    2. Find the most recent Break of Structure (BOS) in the given direction:
+       - Bullish BOS: Candle that closes above a swing high
+       - Bearish BOS: Candle that closes below a swing low
+    3. The candle immediately before the BOS candle becomes the POI
+    4. Return that POI candle for liquidation zone calculation
     """
-    if len(df) < 5:
+    if len(df) < 10:  # Need enough candles for swing detection and BOS
+        print(f"❌ Insufficient data: {len(df)} candles (need 10)")
         return None
 
     try:
-        # Look at the most recent 15 candles
-        recent_candles = df.tail(15)
+        # Find swing points across available data
+        swing_highs, swing_lows = _find_swing_points(df, direction, lookback=3)
 
-        if direction == "bearish":
-            # For bearish: Find swing high with wick rejection pattern
-            for i in range(len(recent_candles) - 1):  # Need next candle to check
-                current_candle = recent_candles.iloc[i]
-                next_candle = recent_candles.iloc[i + 1]
+        if not swing_highs or not swing_lows:
+            print("❌ No swing points found")
+            return None
 
-                # Check if current candle has significant upper wick (swing high attempt)
-                body_high = max(current_candle["open"], current_candle["close"])
-                upper_wick = current_candle["high"] - body_high
+        print(f"📊 Found {len(swing_highs)} swing highs, {len(swing_lows)} swing lows")
 
-                # Upper wick should be significant (>30% of total range)
-                total_range = current_candle["high"] - current_candle["low"]
-                if total_range == 0:
-                    continue
+        # Print all raw swing levels before filtering
+        print("\n📈 ALL RAW SWING HIGHS (before ATR filtering):")
+        for i, (idx, price) in enumerate(swing_highs):
+            print(f"  High #{i+1}: {price:.6f} at candle index {idx}")
 
-                wick_ratio = upper_wick / total_range
-                if wick_ratio < 0.3:  # Not enough upper wick
-                    continue
+        print("\n📉 ALL RAW SWING LOWS (before ATR filtering):")
+        for i, (idx, price) in enumerate(swing_lows):
+            print(f"  Low #{i+1}: {price:.6f} at candle index {idx}")
 
-                # Debug: Show wick analysis
-                wick_50_level = current_candle["high"] - (upper_wick * 0.5)
-                print(
-                    f"    Swing High Attempt: H={current_candle['high']:.6f}, Wick={upper_wick:.6f}, 50%_level={wick_50_level:.6f}"
-                )
-                print(
-                    f"    Next Candle: H={next_candle['high']:.6f}, C={next_candle['close']:.6f}"
-                )
+        print()
 
-                # Check if next candle respects the wick (bearish rejection)
-                # Next candle should not break above 50% of wick
-                if next_candle["high"] > wick_50_level:
-                    print("      ❌ Next candle broke above 50% wick level")
-                    continue
+        # Find the most recent Break of Structure
+        bos_candle = None
+        bos_info = ""
 
-                # Next candle should close below the entire wick
-                if next_candle["close"] >= current_candle["high"]:
-                    print("      ❌ Next candle closed above wick")
-                    continue
+        if direction == "bullish":
+            # Find most recent bullish BOS: candle that closed above the most recent swing high
+            if swing_highs:
+                swing_idx, most_recent_swing_high = swing_highs[-1]  # Index and price of most recent swing high
+                print(f"🔍 Looking for bullish BOS (candle closing above swing high #{len(swing_highs)} at {most_recent_swing_high:.6f})...")
+                for i in range(len(df) - 1, -1, -1):  # Scan backwards from most recent
+                    candle = df.iloc[i]
+                    candle_close = candle['close']
 
-                # The POI candle itself should be bearish (close < open)
-                if next_candle["close"] >= next_candle["open"]:
-                    print("      ❌ POI candle is not bearish (close >= open)")
-                    continue
+                    # Check if this candle broke above the most recent swing high
+                    # AND is a bullish candle (close > open)
+                    if candle_close > most_recent_swing_high and candle['close'] > candle['open']:
+                        bos_candle = candle
+                        bos_info = f"BOS at close {candle_close:.6f} broke ABOVE swing high level {most_recent_swing_high:.6f} (swing #{len(swing_highs)}, idx:{swing_idx})"
+                        print(f"    ✅ Found bullish BOS: {bos_info}")
+                        print(f"    🔴 BROKEN LEVEL: {most_recent_swing_high:.6f} (swing high #{len(swing_highs)})")
+                        print(f"    📈 BOS CANDLE: Bullish (O:{candle['open']:.4f} C:{candle_close:.4f})")
+                        break
 
-                # This next candle is our bearish POI (significant bearish candle)
-                print("      ✅ Found bearish wick rejection POI!")
-                return next_candle
+        elif direction == "bearish":
+            # Find most recent bearish BOS: candle that closed below the most recent swing low
+            if swing_lows:
+                swing_idx, most_recent_swing_low = swing_lows[-1]  # Index and price of most recent swing low
+                print(f"🔍 Looking for bearish BOS (candle closing below swing low #{len(swing_lows)} at {most_recent_swing_low:.6f})...")
+                for i in range(len(df) - 1, -1, -1):  # Scan backwards from most recent
+                    candle = df.iloc[i]
+                    candle_close = candle['close']
 
-        elif direction == "bullish":
-            # For bullish: Find swing low with wick rejection pattern
-            for i in range(len(recent_candles) - 1):  # Need next candle to check
-                current_candle = recent_candles.iloc[i]
-                next_candle = recent_candles.iloc[i + 1]
+                    # Check if this candle broke below the most recent swing low
+                    # AND is a bearish candle (close < open)
+                    if candle_close < most_recent_swing_low and candle['close'] < candle['open']:
+                        bos_candle = candle
+                        bos_info = f"BOS at close {candle_close:.6f} broke BELOW swing low level {most_recent_swing_low:.6f} (swing #{len(swing_lows)}, idx:{swing_idx})"
+                        print(f"    ✅ Found bearish BOS: {bos_info}")
+                        print(f"    🔴 BROKEN LEVEL: {most_recent_swing_low:.6f} (swing low #{len(swing_lows)})")
+                        print(f"    📉 BOS CANDLE: Bearish (O:{candle['open']:.4f} C:{candle_close:.4f})")
+                        break
 
-                # Check if current candle has significant lower wick (swing low attempt)
-                body_low = min(current_candle["open"], current_candle["close"])
-                lower_wick = body_low - current_candle["low"]
+        if bos_candle is None:
+            print("❌ No Break of Structure found")
+            return None  # No BOS found
 
-                # Lower wick should be significant (>30% of total range)
-                total_range = current_candle["high"] - current_candle["low"]
-                if total_range == 0:
-                    continue
+        # Find the candle immediately before the BOS candle
+        bos_index = df[df['close'] == bos_candle['close']].index
+        if len(bos_index) == 0:
+            print("❌ Could not locate BOS candle in DataFrame")
+            return None
 
-                wick_ratio = lower_wick / total_range
-                if wick_ratio < 0.3:  # Not enough lower wick
-                    continue
+        bos_idx = bos_index[0]
+        if bos_idx == df.index[0]:  # BOS is the first candle, no previous candle
+            print("❌ BOS is the first candle, no previous candle available")
+            return None
 
-                # Debug: Show wick analysis
-                wick_50_level = current_candle["low"] + (lower_wick * 0.5)
-                print(
-                    f"    Swing Low Attempt: L={current_candle['low']:.6f}, Wick={lower_wick:.6f}, 50%_level={wick_50_level:.6f}"
-                )
-                print(
-                    f"    Next Candle: L={next_candle['low']:.6f}, C={next_candle['close']:.6f}"
-                )
+        # Get the previous candle (POI)
+        prev_idx = df.index.get_loc(bos_idx) - 1
+        poi_candle = df.iloc[prev_idx]
 
-                # Check if next candle respects the wick (bullish rejection)
-                # Next candle should not break below 50% of wick
-                if next_candle["low"] < wick_50_level:
-                    print("      ❌ Next candle broke below 50% wick level")
-                    continue
-
-                # Next candle should close above the entire wick
-                if next_candle["close"] <= current_candle["low"]:
-                    print("      ❌ Next candle closed below wick")
-                    continue
-
-                # This next candle is our bullish POI (significant bullish candle)
-                print("      ✅ Found bullish wick rejection POI!")
-                return next_candle
-
-        print(f"    No wick rejection pattern found for {direction} direction")
+        print(f"🎯 POI Candle (previous to BOS): O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}")
+        return poi_candle
 
     except Exception as e:
-        print(f"Error finding wick rejection POI: {e}")
+        print(f"❌ Error finding BOS-based POI: {e}")
         return None
-
-    return None  # No wick rejection pattern found
 
 
 def _find_liquidation_zone_static(
@@ -385,7 +539,7 @@ class LiquidationValidator:
         format_str = f".{precision}f"
 
         # Find the impulse origin candle (last candle opposite to trend before impulse leg)
-        print(f"📊 Analyzing {len(df)} candles for wick rejection pattern...")
+        print(f"📊 Analyzing {len(df)} candles for BOS-based POI detection...")
         origin_candle = _find_impulse_origin_candle(df, direction)
 
         if origin_candle is None:
@@ -476,10 +630,10 @@ class LiquidationValidator:
                 return
 
             # Fetch candle data - use only latest 70 candles for liquidation analysis
-            print(f"\n📡 Fetching latest 1-hour candle data for {symbol}...")
+            print(f"\n📡 Fetching latest 30-minute candle data for {symbol}...")
             df = await self.api.get_klines(
                 pair=symbol,
-                interval="1h",
+                interval="30m",
                 limit=70,  # Use only latest 70 candles for liquidation zone analysis
             )
 

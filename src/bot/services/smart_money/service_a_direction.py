@@ -182,79 +182,108 @@ class DirectionService:
                 )
                 return "ranged"
 
-            # Get the most recent swing points
-            recent_swing_highs = (
-                swing_highs[-3:] if len(swing_highs) >= 3 else swing_highs
+            # Step 1: Find swing points (same as liquidation service)
+            swing_highs, swing_lows = self._find_swing_points(df)
+
+            # Step 2: Check both bullish and bearish structure patterns
+            # Bullish pattern: Higher highs + Unbroken lows
+            bullish_highs = []
+            bullish_lows = []
+
+            # Bearish pattern: Unbroken highs + Lower lows
+            bearish_highs = []
+            bearish_lows = []
+
+            # Check bullish pattern
+            for idx, low_price in swing_lows:
+                # Unbroken lows for bullish
+                unbroken = True
+                for check_idx in range(idx + 1, len(df)):
+                    if df.iloc[check_idx]["close"] < low_price:
+                        unbroken = False
+                        break
+                if unbroken:
+                    bullish_lows.append((idx, low_price))
+
+            for i, (idx, high_price) in enumerate(swing_highs):
+                # Higher highs for bullish
+                if not bullish_highs or high_price > bullish_highs[-1][1]:
+                    bullish_highs.append((idx, high_price))
+
+            # Check bearish pattern
+            for idx, high_price in swing_highs:
+                # Unbroken highs for bearish
+                unbroken = True
+                for check_idx in range(idx + 1, len(df)):
+                    if df.iloc[check_idx]["close"] > high_price:
+                        unbroken = False
+                        break
+                if unbroken:
+                    bearish_highs.append((idx, high_price))
+
+            for i, (idx, low_price) in enumerate(swing_lows):
+                # Lower lows for bearish
+                if not bearish_lows or low_price < bearish_lows[-1][1]:
+                    bearish_lows.append((idx, low_price))
+
+            # Count valid levels for each pattern
+            bullish_score = len(bullish_highs) + len(bullish_lows)
+            bearish_score = len(bearish_highs) + len(bearish_lows)
+
+            self.logger.debug(
+                f"[{symbol}] Pattern scores: bullish={bullish_score}, bearish={bearish_score}"
             )
-            recent_swing_lows = swing_lows[-3:] if len(swing_lows) >= 3 else swing_lows
 
-            # Check for bullish market structure (breaking above previous swing high)
-            # Bullish: Higher highs and higher lows
-            current_price = df.iloc[-1]["close"]
-            most_recent_swing_high = recent_swing_highs[-1][1]
-            most_recent_swing_low = recent_swing_lows[-1][1]
-
-            # Check for consistent trend in recent swing sequence (need at least 3 for proper structure)
-            higher_highs = False
-            higher_lows = False
-            lower_highs = False
-            lower_lows = False
-
-            if len(recent_swing_highs) >= 3:
-                recent_highs = [price for _, price in recent_swing_highs[-3:]]
-                # Higher highs: each recent swing high higher than previous in sequence
-                higher_highs = recent_highs[2] > recent_highs[1] > recent_highs[0]
-
-            if len(recent_swing_lows) >= 3:
-                recent_lows = [price for _, price in recent_swing_lows[-3:]]
-                # Higher lows: each recent swing low higher than previous in sequence
-                higher_lows = recent_lows[2] > recent_lows[1] > recent_lows[0]
-
-            if len(recent_swing_highs) >= 3:
-                recent_highs = [price for _, price in recent_swing_highs[-3:]]
-                # Lower highs: each recent swing high lower than previous in sequence
-                lower_highs = recent_highs[2] < recent_highs[1] < recent_highs[0]
-
-            if len(recent_swing_lows) >= 3:
-                recent_lows = [price for _, price in recent_swing_lows[-3:]]
-                # Lower lows: each recent swing low lower than previous in sequence
-                lower_lows = recent_lows[2] < recent_lows[1] < recent_lows[0]
-
-            # Additional check: current price relative to recent swing levels
-            bullish_break = current_price > most_recent_swing_high
-            bearish_break = current_price < most_recent_swing_low
-
-            # Determine direction based on MARKET STRUCTURE (SMC principle)
-            # Structure takes precedence over individual breaks
-            if higher_highs and higher_lows:
-                # Clear bullish structure (higher highs + higher lows)
+            # Determine direction based on which pattern has more valid levels
+            if bullish_score > bearish_score and bullish_score >= 3:
+                valid_highs = bullish_highs
+                valid_lows = bullish_lows
+                direction = "bullish"
                 self.logger.debug(
-                    f"[{symbol}] Bullish structure detected (higher highs + higher lows)"
+                    f"[{symbol}] Bullish structure detected (score: {bullish_score} vs {bearish_score})"
+                )
+            elif bearish_score > bullish_score and bearish_score >= 3:
+                valid_highs = bearish_highs
+                valid_lows = bearish_lows
+                direction = "bearish"
+                self.logger.debug(
+                    f"[{symbol}] Bearish structure detected (score: {bearish_score} vs {bullish_score})"
+                )
+            else:
+                valid_highs = []
+                valid_lows = []
+                direction = "ranged"
+                self.logger.debug(
+                    f"[{symbol}] Ranged structure detected (scores: {bullish_score} vs {bearish_score})"
+                )
+
+            # Count valid points
+            num_valid_highs = len(valid_highs)
+            num_valid_lows = len(valid_lows)
+
+            self.logger.debug(
+                f"[{symbol}] Structure analysis: {num_valid_highs} valid highs, {num_valid_lows} valid lows"
+            )
+
+            # Determine market structure based on valid swing point counts
+            if num_valid_lows > num_valid_highs and num_valid_lows >= 2:
+                # More valid lows than highs = bullish structure
+                self.logger.debug(
+                    f"[{symbol}] Bullish structure detected (more unbroken lows: {num_valid_lows} vs {num_valid_highs})"
                 )
                 return "bullish"
-            elif lower_highs and lower_lows:
-                # Clear bearish structure (lower highs + lower lows)
+            elif num_valid_highs > num_valid_lows and num_valid_highs >= 2:
+                # More valid highs than lows = bearish structure
                 self.logger.debug(
-                    f"[{symbol}] Bearish structure detected (lower highs + lower lows)"
+                    f"[{symbol}] Bearish structure detected (more unbroken highs: {num_valid_highs} vs {num_valid_lows})"
                 )
                 return "bearish"
             else:
-                # No clear structure - check for potential break-based direction
-                if bullish_break:
-                    self.logger.debug(
-                        f"[{symbol}] Potential bullish (price broke above swing high {most_recent_swing_high:.4f})"
-                    )
-                    return "bullish"
-                elif bearish_break:
-                    self.logger.debug(
-                        f"[{symbol}] Potential bearish (price broke below swing low {most_recent_swing_low:.4f})"
-                    )
-                    return "bearish"
-                else:
-                    self.logger.debug(
-                        f"[{symbol}] Ranged structure detected (no clear trend or break)"
-                    )
-                    return "ranged"
+                # Equal counts or insufficient data = ranged
+                self.logger.debug(
+                    f"[{symbol}] Ranged structure detected (balanced or insufficient valid swings)"
+                )
+                return "ranged"
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error analyzing market structure: {e}")

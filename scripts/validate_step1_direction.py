@@ -100,7 +100,7 @@ class DirectionValidator:
             decode_responses=True,
         )
 
-    def _analyze_market_structure_manual(self, df: pd.DataFrame, symbol: str, limit: int = 250) -> str:
+    def _analyze_market_structure_manual(self, df: pd.DataFrame, symbol: str, timeframe: str, limit: int = 250) -> str:
         """
         Manual implementation of market structure analysis for validation.
         This mirrors the logic in DirectionService but with detailed logging.
@@ -133,75 +133,96 @@ class DirectionValidator:
             recent_lows = [price for _, price in swing_lows[-3:]]
             print(f"   Recent Swing Lows: {recent_lows}")
 
-        # Analyze market structure
-        current_price = df.iloc[-1]["close"]
-        print(f"   Current Price: {current_price:.4f}")
+        # Apply the same swing validity logic as Service B to determine market structure
+        print(f"\n🔍 Applying Structure Analysis Logic ({timeframe}):")
 
-        # Check for consistent trend in recent swing sequence (need at least 3 for proper structure)
-        higher_highs = False
-        higher_lows = False
-        lower_highs = False
-        lower_lows = False
+        # Step 1: Find swing points (same as liquidation service)
+        swing_highs, swing_lows = self._find_swing_points(df)
 
-        if len(swing_highs) >= 3:
-            recent_highs = [price for _, price in swing_highs[-3:]]
-            # Higher highs: each recent swing high higher than previous in sequence
-            higher_highs = recent_highs[2] > recent_highs[1] > recent_highs[0]
+        print(f"   📊 Found {len(swing_highs)} swing highs, {len(swing_lows)} swing lows")
 
-        if len(swing_lows) >= 3:
-            recent_lows = [price for _, price in swing_lows[-3:]]
-            # Higher lows: each recent swing low higher than previous in sequence
-            higher_lows = recent_lows[2] > recent_lows[1] > recent_lows[0]
+        # Step 2: Check both bullish and bearish structure patterns
+        # Bullish pattern: Higher highs + Unbroken lows
+        bullish_highs = []
+        bullish_lows = []
 
-        if len(swing_highs) >= 3:
-            recent_highs = [price for _, price in swing_highs[-3:]]
-            # Lower highs: each recent swing high lower than previous in sequence
-            lower_highs = recent_highs[2] < recent_highs[1] < recent_highs[0]
+        # Bearish pattern: Unbroken highs + Lower lows
+        bearish_highs = []
+        bearish_lows = []
 
-        if len(swing_lows) >= 3:
-            recent_lows = [price for _, price in swing_lows[-3:]]
-            # Lower lows: each recent swing low lower than previous in sequence
-            lower_lows = recent_lows[2] < recent_lows[1] < recent_lows[0]
+        # Check bullish pattern
+        for idx, low_price in swing_lows:
+            # Unbroken lows for bullish
+            unbroken = True
+            for check_idx in range(idx + 1, len(df)):
+                if df.iloc[check_idx]["close"] < low_price:
+                    unbroken = False
+                    break
+            if unbroken:
+                bullish_lows.append((idx, low_price))
 
-        print("\n🔎 Pattern Detection:")
-        print(f"   Higher Highs: {higher_highs}")
-        print(f"   Higher Lows: {higher_lows}")
-        print(f"   Lower Highs: {lower_highs}")
-        print(f"   Lower Lows: {lower_lows}")
+        for i, (idx, high_price) in enumerate(swing_highs):
+            # Higher highs for bullish
+            if not bullish_highs or high_price > bullish_highs[-1][1]:
+                bullish_highs.append((idx, high_price))
 
-        # Check for structure breaks
-        most_recent_swing_high = swing_highs[-1][1] if swing_highs else float("inf")
-        most_recent_swing_low = swing_lows[-1][1] if swing_lows else float("-inf")
+        # Check bearish pattern
+        for idx, high_price in swing_highs:
+            # Unbroken highs for bearish
+            unbroken = True
+            for check_idx in range(idx + 1, len(df)):
+                if df.iloc[check_idx]["close"] > high_price:
+                    unbroken = False
+                    break
+            if unbroken:
+                bearish_highs.append((idx, high_price))
 
-        bullish_break = current_price > most_recent_swing_high
-        bearish_break = current_price < most_recent_swing_low
+        for i, (idx, low_price) in enumerate(swing_lows):
+            # Lower lows for bearish
+            if not bearish_lows or low_price < bearish_lows[-1][1]:
+                bearish_lows.append((idx, low_price))
 
-        print(f"   Bullish Break (above swing high): {bullish_break}")
-        print(f"   Bearish Break (below swing low): {bearish_break}")
+        # Count valid levels for each pattern
+        bullish_score = len(bullish_highs) + len(bullish_lows)
+        bearish_score = len(bearish_highs) + len(bearish_lows)
 
-        # Determine direction based on MARKET STRUCTURE (SMC principle)
-        # Structure takes precedence over individual breaks
-        if higher_highs and higher_lows:
+        print(f"   📊 Bullish Pattern: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total")
+        print(f"   📊 Bearish Pattern: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total")
+
+        # Determine direction based on which pattern has more valid levels
+        if bullish_score > bearish_score and bullish_score >= 3:
             direction = "bullish"
-            print("\n✅ RESULT: BULLISH structure (higher highs + higher lows)")
-        elif lower_highs and lower_lows:
+            valid_highs = bullish_highs
+            valid_lows = bullish_lows
+            print(f"\n✅ RESULT: BULLISH structure (stronger pattern: {bullish_score} vs {bearish_score})")
+        elif bearish_score > bullish_score and bearish_score >= 3:
             direction = "bearish"
-            print("\n❌ RESULT: BEARISH structure (lower highs + lower lows)")
+            valid_highs = bearish_highs
+            valid_lows = bearish_lows
+            print(f"\n❌ RESULT: BEARISH structure (stronger pattern: {bearish_score} vs {bullish_score})")
         else:
-            # No clear structure - check for potential break-based direction
-            if bullish_break:
-                direction = "bullish"
-                print(
-                    f"\n✅ RESULT: POTENTIAL BULLISH (price broke above swing high {most_recent_swing_high:.4f})"
-                )
-            elif bearish_break:
-                direction = "bearish"
-                print(
-                    f"\n❌ RESULT: POTENTIAL BEARISH (price broke below swing low {most_recent_swing_low:.4f})"
-                )
-            else:
-                direction = "ranged"
-                print("\n⚪ RESULT: RANGED structure (no clear trend or break)")
+            direction = "ranged"
+            valid_highs = []
+            valid_lows = []
+            print(f"\n🟡 RESULT: RANGED structure (no clear pattern dominance: {bullish_score} vs {bearish_score})")
+
+        # Count valid points
+        num_valid_highs = len(valid_highs)
+        num_valid_lows = len(valid_lows)
+
+        print(f"   📊 Valid Highs (significant swing highs): {num_valid_highs}")
+        print(f"   📊 Valid Lows (significant swing lows): {num_valid_lows}")
+
+        # Determine market structure based on valid swing point counts
+        if num_valid_lows > num_valid_highs and num_valid_lows >= 2:
+            direction = "bullish"
+            print(f"\n✅ RESULT: BULLISH structure (more unbroken lows: {num_valid_lows} vs {num_valid_highs})")
+        elif num_valid_highs > num_valid_lows and num_valid_highs >= 2:
+            direction = "bearish"
+            print(f"\n❌ RESULT: BEARISH structure (more unbroken highs: {num_valid_highs} vs {num_valid_lows})")
+        else:
+            direction = "ranged"
+            print(f"\n🟡 RESULT: RANGED structure (balanced counts: {num_valid_highs} highs, {num_valid_lows} lows)")
         return direction
 
     def _find_swing_points(self, df: pd.DataFrame, lookback: int = 3) -> tuple:
@@ -263,7 +284,7 @@ class DirectionValidator:
             print(f"✅ Received {len(df)} candles")
 
             # Manual analysis for validation
-            manual_direction = self._analyze_market_structure_manual(df, symbol, limit)
+            manual_direction = self._analyze_market_structure_manual(df, symbol, timeframe, limit)
 
             # Service analysis
             print("\n🔧 Testing DirectionService logic...")
