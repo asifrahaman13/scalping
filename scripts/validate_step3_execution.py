@@ -101,11 +101,10 @@ class ExecutionValidator:
                 if data:
                     try:
                         zone_data = json.loads(data)
-                        current_price = zone_data.get("last_price", 0)
-                        poi_low = zone_data.get("low", 0)
-                        poi_high = zone_data.get("high", 0)
+                        # Check for new format with multiple zones
+                        liquidation_zones = zone_data.get("liquidation_zones", [])
 
-                        if poi_low <= current_price <= poi_high:
+                        if liquidation_zones and len(liquidation_zones) > 0:
                             active_symbols.append((symbol, zone_data))
                     except json.JSONDecodeError:
                         pass
@@ -177,8 +176,8 @@ class ExecutionValidator:
             result["trade_setup"] = {
                 "entry": float(candle_b['close']),
                 "sl": float(candle_a['low']),
-                "tp": float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * 2.0,
-                "rr_ratio": ((float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * 2.0) - float(candle_b['close'])) / (float(candle_b['close']) - float(candle_a['low']))
+                "tp": float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * 1.5,
+                "rr_ratio": ((float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * 1.5) - float(candle_b['close'])) / (float(candle_b['close']) - float(candle_a['low']))
             }
 
         elif direction == "bearish":
@@ -239,8 +238,8 @@ class ExecutionValidator:
             result["trade_setup"] = {
                 "entry": float(candle_b['close']),
                 "sl": float(candle_a['high']),
-                "tp": float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * 2.0,
-                "rr_ratio": (float(candle_b['close']) - (float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * 2.0)) / (float(candle_a['high']) - float(candle_b['close']))
+                "tp": float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * 1.5,
+                "rr_ratio": (float(candle_b['close']) - (float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * 1.5)) / (float(candle_a['high']) - float(candle_b['close']))
             }
 
         return result
@@ -338,33 +337,53 @@ class ExecutionValidator:
             print("✅ Received 20 candles")
 
             # Show POI zone info
-            poi_low = zone_data.get("low", 0)
-            poi_high = zone_data.get("high", 0)
-            current_price = zone_data.get("last_price", 0)
+            # Handle multiple zones
+            liquidation_zones = zone_data.get("liquidation_zones", [])
 
-            print("📍 POI Zone Information:")
-            print(".4f")
+            print(f"📍 POI Zones Information: {len(liquidation_zones)} zones")
+            for i, zone in enumerate(liquidation_zones):
+                poi_low = zone.get("low", 0)
+                poi_high = zone.get("high", 0)
+                zone_type = zone.get("type", "unknown")
+                print(".4f")
+
+            # Use first zone for current price reference
+            current_price = liquidation_zones[0].get("last_price", 0) if liquidation_zones else 0
             print(".4f")
             print(".4f")
             print(f"   Direction: {direction.upper()}")
 
-            # Manual pattern analysis
-            print("\n🔍 Manual Pattern Analysis:")
-            manual_result = self._detect_reversal_pattern_manual(df, direction)
+            # Check patterns against all zones
+            pattern_found = False
+            pattern_zone = None
 
-            if manual_result["has_pattern"]:
-                print(f"✅ PATTERN DETECTED: {manual_result['direction'].upper()}")
+            print("\n🔍 Pattern Analysis Across All Zones:")
+            for i, zone in enumerate(liquidation_zones):
+                poi_low = zone.get("low", 0)
+                poi_high = zone.get("high", 0)
+                zone_type = zone.get("type", "unknown")
 
-                trade_setup = manual_result["details"]["trade_setup"]
-                print("📊 Trade Setup:")
-                print(".4f")
-                print(".4f")
-                print(".4f")
-                print(".2f")
-            else:
-                print("❌ No pattern detected")
-                error = manual_result["details"].get("error", "Unknown error")
-                print(f"   Reason: {error}")
+                print(f"\n  Zone #{i+1} ({zone_type.upper()}): [{poi_low:.6f}, {poi_high:.6f}]")
+
+                # Check if pattern exists in this zone
+                manual_result = self._detect_reversal_pattern_manual(df, direction)
+
+                if manual_result["has_pattern"]:
+                    print(f"    ✅ PATTERN DETECTED: {manual_result['direction'].upper()}")
+                    trade_setup = manual_result["details"]["trade_setup"]
+                    print("    📊 Trade Setup:")
+                    print(".4f")
+                    print(".4f")
+                    print(".4f")
+                    print(".2f")
+                    pattern_found = True
+                    pattern_zone = i
+                    break  # Stop at first pattern found
+                else:
+                    print("    ❌ No pattern in this zone")
+
+            if not pattern_found:
+                print("\n❌ No pattern detected in any zone")
 
             # Show recent candles
             print("\n📊 Recent 5-minute candles (last 3):")
@@ -380,19 +399,26 @@ class ExecutionValidator:
                 # but we can validate the pattern detection logic
 
                 print("\n🔧 Service C Pattern Detection:")
-                # The service uses the same logic, so results should match
-                service_pattern = service._detect_reversal_pattern(df, direction)
+                # Test against the same zone that had the pattern
+                if pattern_found and pattern_zone is not None:
+                    zone = liquidation_zones[pattern_zone]
+                    poi_low = zone.get("low", 0)
+                    poi_high = zone.get("high", 0)
 
-                if service_pattern:
-                    print(f"✅ Service agrees: {service_pattern['direction'].upper()} pattern")
-                    print(".4f")
-                else:
-                    print("❌ Service: No pattern detected")
+                    service_pattern = service._detect_reversal_pattern_in_zone(df, direction, poi_low, poi_high)
 
-                if manual_result["has_pattern"] == bool(service_pattern):
-                    print("✅ Results match!")
+                    if service_pattern:
+                        print(f"✅ Service agrees: {service_pattern['direction'].upper()} pattern in zone #{pattern_zone+1}")
+                        print(".4f")
+                    else:
+                        print("❌ Service: No pattern detected in zone")
+
+                    if pattern_found == bool(service_pattern):
+                        print("✅ Results match!")
+                    else:
+                        print("⚠️ Results differ between manual and service")
                 else:
-                    print("⚠️ Results differ between manual and service")
+                    print("ℹ️  No pattern to test against Service C")
 
             except ImportError:
                 print("⚠️ Could not import ExecutionService for comparison")

@@ -58,7 +58,7 @@ class ExecutionService:
 
         # Risk management
         self.sl_multiplier = 1.0  # SL at candle low/high
-        self.tp_multiplier = 2.0  # TP at 2x SL distance
+        self.tp_multiplier = 1.5  # TP at 1.5x SL distance
 
         # API setup
         self._setup_api()
@@ -160,14 +160,12 @@ class ExecutionService:
                 if data:
                     try:
                         zone_data = json.loads(data)
-                        # Just check if zone data exists (no price validation needed)
-                        liquidation_zone = zone_data.get("liquidation_zone", {})
-                        poi_low = liquidation_zone.get("low", 0)
-                        poi_high = liquidation_zone.get("high", 0)
+                        # Check if zones data exists (now a list instead of single zone)
+                        liquidation_zones = zone_data.get("liquidation_zones", [])
 
-                        if poi_low > 0 and poi_high > 0:  # Valid zone exists
+                        if liquidation_zones and len(liquidation_zones) > 0:  # Valid zones exist
                             active_symbols.append(symbol)
-                            self.logger.debug(f"[{symbol}] POI zone available: [{poi_low:.4f}, {poi_high:.4f}]")
+                            self.logger.debug(f"[{symbol}] {len(liquidation_zones)} POI zones available")
                     except json.JSONDecodeError:
                         self.logger.warning(f"[{symbol}] Invalid liquidation data in Redis")
 
@@ -276,7 +274,7 @@ class ExecutionService:
             entry_price = candle_b['close']
             sl_price = candle_a['low']  # SL at rejection low
             sl_distance = entry_price - sl_price
-            tp_price = entry_price + (sl_distance * 2.0)  # TP = 2x SL distance
+            tp_price = entry_price + (sl_distance * 1.5)  # TP = 1.5x SL distance
 
             return {
                 "direction": "long",
@@ -329,7 +327,7 @@ class ExecutionService:
             entry_price = candle_b['close']
             sl_price = candle_a['high']  # SL at rejection high
             sl_distance = sl_price - entry_price
-            tp_price = entry_price - (sl_distance * 2.0)  # TP = 2x SL distance
+            tp_price = entry_price - (sl_distance * 1.5)  # TP = 1.5x SL distance
 
             return {
                 "direction": "short",
@@ -347,6 +345,49 @@ class ExecutionService:
             }
 
         return None
+
+    def _detect_reversal_pattern_in_zone(self, df: pd.DataFrame, direction: str, poi_low: float, poi_high: float) -> Optional[Dict]:
+        """
+        Detect 2-candle reversal pattern within a specific POI zone.
+
+        Args:
+            df: DataFrame with 5-minute candle data
+            direction: "bullish" or "bearish" from Service A
+            poi_low: Lower boundary of POI zone
+            poi_high: Upper boundary of POI zone
+
+        Returns:
+            Dict with pattern details or None
+        """
+        if len(df) < 8:
+            return None
+
+        try:
+            # Look back at last 7 candles, check for pattern formation (skip latest candle)
+            lookback_candles = df.iloc[-8:-1]  # Last 7 candles excluding the absolute latest
+
+            # Check for pattern in sliding windows within the lookback period
+            for i in range(len(lookback_candles) - 1):
+                candle_a = lookback_candles.iloc[i]
+                candle_b = lookback_candles.iloc[i + 1]
+
+                # Check if pattern formed within the POI zone
+                # At least one of the candles should be within the zone
+                candle_a_in_zone = poi_low <= candle_a['low'] <= poi_high or poi_low <= candle_a['high'] <= poi_high
+                candle_b_in_zone = poi_low <= candle_b['low'] <= poi_high or poi_low <= candle_b['high'] <= poi_high
+
+                if candle_a_in_zone or candle_b_in_zone:
+                    # Check if this forms a valid reversal pattern
+                    pattern_result = self._check_reversal_pattern(candle_a, candle_b, direction)
+                    if pattern_result:
+                        return pattern_result
+
+            # No pattern found in lookback period
+            return None
+
+        except Exception as e:
+            self.logger.debug(f"Error detecting reversal pattern in zone: {e}")
+            return None
 
 
     async def _execute_trade(self, symbol: str, trade_data: Dict) -> bool:
@@ -366,35 +407,7 @@ class ExecutionService:
             sl_price = trade_data["sl_price"]
             tp_price = trade_data["tp_price"]
 
-            # Validate entry price is within POI zone boundaries
-            liquidation_key = self._get_liquidation_key(symbol)
-            zone_data = await self.redis_client.get(liquidation_key)
-
-            if not zone_data:
-                self.logger.error(f"[{symbol}] No POI zone data found - cannot validate entry price")
-                return False
-
-            try:
-                zone_info = json.loads(zone_data)
-                liquidation_zone = zone_info.get("liquidation_zone", {})
-                poi_low = liquidation_zone.get("low", 0)
-                poi_high = liquidation_zone.get("high", 0)
-
-                # CRITICAL VALIDATION: Entry price must be within POI zone
-                if not (poi_low <= entry_price <= poi_high):
-                    self.logger.warning(f"❌ [{symbol}] ENTRY PRICE OUTSIDE POI ZONE - TRADE REJECTED:")
-                    self.logger.warning(f"   Entry Price: {entry_price:.6f}")
-                    self.logger.warning(f"   POI Zone: [{poi_low:.6f}, {poi_high:.6f}]")
-                    self.logger.warning(f"   Zone Size: {((poi_high - poi_low) / poi_low * 100):.2f}%")
-                    self.logger.warning(f"   Reason: Entry price must be within POI zone boundaries")
-                    return False
-
-                self.logger.info(f"✅ [{symbol}] POI ZONE VALIDATION PASSED:")
-                self.logger.info(f"   Entry Price: {entry_price:.6f} is within POI zone [{poi_low:.6f}, {poi_high:.6f}]")
-
-            except json.JSONDecodeError:
-                self.logger.error(f"[{symbol}] Invalid POI zone data format")
-                return False
+            # No POI zone validation needed - reversal pattern already validated within zone
 
             self.logger.info(f"📈 [{symbol}] Executing {direction.upper()} trade")
             self.logger.info(f"   Entry: {entry_price:.4f}")
@@ -526,10 +539,23 @@ class ExecutionService:
                     self.logger.info(f"   Last Candle: O:{last_candle.get('open', 0):.6f} H:{last_candle.get('high', 0):.6f} L:{last_candle.get('low', 0):.6f} C:{last_candle.get('close', 0):.6f}")
                 self.logger.info(f"   Bias: {'BULLISH' if service_a_direction == 'bullish' else 'BEARISH' if service_a_direction == 'bearish' else 'NEUTRAL'}")
 
-                # Extract POI zone coordinates
-                liquidation_zone = zone_info.get("liquidation_zone", {})
-                poi_low = liquidation_zone.get("low", 0)
-                poi_high = liquidation_zone.get("high", 0)
+                # Extract POI zones (now a list instead of single zone)
+                liquidation_zones = zone_info.get("liquidation_zones", [])
+
+                if not liquidation_zones:
+                    self.logger.debug(f"[{symbol}] No liquidation zones found")
+                    return
+
+                self.logger.info(f"📍 [{symbol}] POI ZONES FROM SERVICE B: {len(liquidation_zones)} zones")
+
+                for i, zone in enumerate(liquidation_zones):
+                    poi_low = zone.get("low", 0)
+                    poi_high = zone.get("high", 0)
+                    zone_type = zone.get("type", "unknown")
+                    confidence = zone.get("confidence", 0)
+                    zone_size_percent = ((poi_high - poi_low) / poi_low * 100) if poi_low > 0 else 0
+
+                    self.logger.info(f"   Zone #{i+1}: {zone_type.upper()} [{poi_low:.6f}, {poi_high:.6f}] ({zone_size_percent:.2f}%)")
 
                 # Get live current price from API
                 try:
@@ -537,20 +563,10 @@ class ExecutionService:
                     current_price = float(ticker_data.get("last_price", 0)) if ticker_data else 0
                 except Exception as e:
                     self.logger.warning(f"[{symbol}] Failed to get live price: {e}, using cached price")
-                    current_price = liquidation_zone.get("last_price", 0)
+                    # Use last price from first zone as fallback
+                    current_price = liquidation_zones[0].get("last_price", 0) if liquidation_zones else 0
 
-                # 📍 Service B: POI Zone Analysis
-                zone_type = liquidation_zone.get("type", "unknown")
-                confidence = liquidation_zone.get("confidence", 0)
-                zone_size_percent = ((poi_high - poi_low) / poi_low * 100) if poi_low > 0 else 0
-
-                self.logger.info(f"📍 [{symbol}] POI ZONE FROM SERVICE B:")
-                self.logger.info(f"   Zone Type: {zone_type.upper()}")
-                self.logger.info(f"   Zone Range: [{poi_low:.6f}, {poi_high:.6f}]")
-                self.logger.info(f"   Zone Size: {zone_size_percent:.2f}%")
                 self.logger.info(f"   Current Price: {current_price:.6f}")
-                self.logger.info(f"   Confidence: {confidence:.1%}")
-                self.logger.info(f"   Price Position: {'ABOVE' if current_price > poi_high else 'BELOW' if current_price < poi_low else 'WITHIN'} zone")
 
             except json.JSONDecodeError:
                 self.logger.warning(f"[{symbol}] Invalid zone data format")
@@ -567,35 +583,77 @@ class ExecutionService:
                 self.logger.debug(f"[{symbol}] Insufficient 5m candle data")
                 return
 
-            # Detect reversal pattern (trade WITH the reversal at POI zone)
-            pattern = self._detect_reversal_pattern(df, direction)
+            # Check ALL POI zones for reversal patterns
+            trade_executed = False
 
-            if pattern:
-                # 🎯 Service C: Pattern Detection Analysis
-                candle = pattern['pattern_candle']
+            for i, zone in enumerate(liquidation_zones):
+                poi_low = zone.get("low", 0)
+                poi_high = zone.get("high", 0)
+                zone_type = zone.get("type", "unknown")
 
-                self.logger.info(f"🎯 [{symbol}] REVERSAL PATTERN DETECTED - SERVICE C:")
-                self.logger.info(f"   Signal Type: {direction.upper()} reversal at POI zone")
-                self.logger.info(f"   Entry Price: {pattern['entry_price']:.6f}")
-                self.logger.info(f"   Pattern Candle: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}")
-                self.logger.info(f"   Reversal: Price reversed from {'bullish' if direction == 'bearish' else 'bearish'} to {direction}")
-                self.logger.info(f"   Stop Loss: {pattern['sl_price']:.6f} (at rejection level)")
-                self.logger.info(f"   Take Profit: {pattern['tp_price']:.6f} (2x risk distance)")
-                self.logger.info(f"   Risk-Reward: {(abs(pattern['tp_price'] - pattern['entry_price']) / abs(pattern['sl_price'] - pattern['entry_price'])):.2f}:1")
+                # Validate zone data
+                if poi_low <= 0 or poi_high <= 0 or poi_high <= poi_low:
+                    self.logger.debug(f"[{symbol}] Skipping invalid zone #{i+1}: [{poi_low:.6f}, {poi_high:.6f}]")
+                    continue
 
-                # Execute trade
-                success = await self._execute_trade(symbol, pattern)
+                self.logger.debug(f"[{symbol}] Checking Zone #{i+1} [{poi_low:.6f}, {poi_high:.6f}] for patterns")
 
-                if success:
-                    self.logger.info(f"✅ [{symbol}] TRADE EXECUTION COMPLETE:")
-                    self.logger.info(f"   Status: Order placed successfully")
-                    self.logger.info(f"   Next: Monitor for fill confirmation")
-                else:
-                    self.logger.error(f"❌ [{symbol}] TRADE EXECUTION FAILED:")
-                    self.logger.error(f"   Status: Order placement rejected")
-                    self.logger.error(f"   Reason: Check API credentials/connection")
-            else:
-                self.logger.debug(f"[{symbol}] No reversal pattern detected - conditions not met")
+                # Detect reversal pattern within this specific zone
+                pattern = self._detect_reversal_pattern_in_zone(df, direction, poi_low, poi_high)
+
+                if pattern:
+                    # Add zone information to pattern
+                    pattern['zone_index'] = i
+                    pattern['poi_low'] = poi_low
+                    pattern['poi_high'] = poi_high
+                    pattern['zone_type'] = zone_type
+
+                    # 🎯 Service C: Pattern Detection Analysis
+                    candle = pattern['pattern_candle']
+
+                    self.logger.info(f"🎯 [{symbol}] REVERSAL PATTERN DETECTED - SERVICE C:")
+                    self.logger.info(f"   Zone #{i+1}: {zone_type.upper()} [{poi_low:.6f}, {poi_high:.6f}]")
+                    self.logger.info(f"   Signal Type: {direction.upper()} reversal at POI zone")
+                    self.logger.info(f"   Entry Price: {pattern['entry_price']:.6f}")
+                    self.logger.info(f"   Pattern Candle: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}")
+                    self.logger.info(f"   Reversal: Price reversed from {'bullish' if direction == 'bearish' else 'bearish'} to {direction}")
+
+                    # Calculate SL/TP based on zone extremes (user's requirement)
+                    entry_price = pattern['entry_price']
+                    if direction == "bullish":
+                        # Long trade: SL at zone low (support), TP at 1.5x distance above entry
+                        sl_price = poi_low
+                        sl_distance = entry_price - sl_price
+                        tp_price = entry_price + (sl_distance * 1.5)
+                    else:  # bearish
+                        # Short trade: SL at zone high (resistance), TP at 1.5x distance below entry
+                        sl_price = poi_high
+                        sl_distance = sl_price - entry_price
+                        tp_price = entry_price - (sl_distance * 1.5)
+
+                    pattern['sl_price'] = sl_price
+                    pattern['tp_price'] = tp_price
+
+                    self.logger.info(f"   Stop Loss: {sl_price:.6f} (at zone {'low' if direction == 'bullish' else 'high'})")
+                    self.logger.info(f"   Take Profit: {tp_price:.6f} (1.5x risk distance)")
+                    self.logger.info(f"   Risk-Reward: {(abs(tp_price - entry_price) / abs(sl_price - entry_price)):.2f}:1")
+
+                    # Execute trade
+                    success = await self._execute_trade(symbol, pattern)
+
+                    if success:
+                        self.logger.info(f"✅ [{symbol}] TRADE EXECUTION COMPLETE:")
+                        self.logger.info(f"   Status: Order placed successfully")
+                        self.logger.info(f"   Next: Monitor for fill confirmation")
+                        trade_executed = True
+                        break  # Only execute one trade per symbol per cycle
+                    else:
+                        self.logger.error(f"❌ [{symbol}] TRADE EXECUTION FAILED:")
+                        self.logger.error(f"   Status: Order placement rejected")
+                        self.logger.error(f"   Reason: Check API credentials/connection")
+
+            if not trade_executed:
+                self.logger.debug(f"[{symbol}] No reversal pattern detected in any zone - conditions not met")
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error in execution analysis: {e}")

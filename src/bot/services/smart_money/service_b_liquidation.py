@@ -362,7 +362,7 @@ class LiquidationService:
             return None
 
     def _find_liquidation_zone(self, df: pd.DataFrame, direction: str, symbol: str,
-                              min_zone_percent: float = 0.001, max_zone_percent: float = 0.05) -> Optional[Dict]:
+                              min_zone_percent: float = 0.001, max_zone_percent: float = 0.05) -> Optional[List]:
         """
         Find liquidation zone based on direction and recent price action.
 
@@ -389,55 +389,68 @@ class LiquidationService:
                 self.logger.debug(f"[{symbol}] No impulse origin candles found for {direction} direction")
                 return None
 
-            # Use the most recent POI zone (like test script does)
-            most_recent_zone = all_poi_zones[-1]  # Last in list is most recent
-            origin_candle = most_recent_zone['poi_candle']
+            # Create liquidation zones for ALL POI zones (not just most recent)
+            liquidation_zones = []
 
-            self.logger.debug(f"[{symbol}] Found {len(all_poi_zones)} POI zones, using most recent: {most_recent_zone['zone_type']} zone")
+            self.logger.debug(f"[{symbol}] Found {len(all_poi_zones)} POI zones, creating zones for all")
 
-            # POI (Point of Interest) is the origin candle's high/low range
-            zone_low = origin_candle['low']
-            zone_high = origin_candle['high']
+            for i, poi_zone in enumerate(all_poi_zones):
+                origin_candle = poi_zone['poi_candle']
 
-            # Zone type based on market direction as specified
-            if direction == "bullish":
-                zone_type = "support"  # Bullish markets create support zones
-            elif direction == "bearish":
-                zone_type = "resistance"  # Bearish markets create resistance zones
-            else:
-                self.logger.debug(f"[{symbol}] Invalid direction: {direction}")
-                return None
+                # POI (Point of Interest) is the origin candle's high/low range
+                zone_low = origin_candle['low']
+                zone_high = origin_candle['high']
 
-            # Add 0.2% tolerance as specified in SMC
-            tolerance = 0.002  # 0.2%
-            zone_low = zone_low * (1 - tolerance)
-            zone_high = zone_high * (1 + tolerance)
+                # Zone type based on market direction as specified
+                if direction == "bullish":
+                    zone_type = "support"  # Bullish markets create support zones
+                elif direction == "bearish":
+                    zone_type = "resistance"  # Bearish markets create resistance zones
+                else:
+                    self.logger.debug(f"[{symbol}] Invalid direction: {direction}")
+                    continue
 
-            # Validate zone makes sense
-            if zone_high <= zone_low:
-                self.logger.debug(f"[{symbol}] Invalid zone: high={zone_high} <= low={zone_low}")
-                return None
+                # Add 0.2% tolerance as specified in SMC
+                tolerance = 0.002  # 0.2%
+                zone_low_tolerated = zone_low * (1 - tolerance)
+                zone_high_tolerated = zone_high * (1 + tolerance)
 
-            zone_size_percent = ((zone_high - zone_low) / ((zone_high + zone_low) / 2)) * 100
+                # Validate zone makes sense
+                if zone_high_tolerated <= zone_low_tolerated:
+                    self.logger.debug(f"[{symbol}] Invalid zone #{i+1}: high={zone_high_tolerated} <= low={zone_low_tolerated}")
+                    continue
 
-            liquidation_zone = {
-                "low": float(zone_low),
-                "high": float(zone_high),
-                "type": zone_type,
-                "size_percent": round(zone_size_percent, 4),
-                "direction": direction,
-                "confidence": 0.8,  # Higher confidence for break of structure
-                "candles_analyzed": len(df),
-                "last_price": float(df.iloc[-1]['close']),
-                "origin_candle": {
-                    "timestamp": str(origin_candle.name) if hasattr(origin_candle.name, 'isoformat') else str(origin_candle.name),
-                    "open": float(origin_candle['open']),
-                    "high": float(origin_candle['high']),
-                    "low": float(origin_candle['low']),
-                    "close": float(origin_candle['close']),
-                    "volume": float(origin_candle['volume'])
+                zone_size_percent = ((zone_high_tolerated - zone_low_tolerated) / ((zone_high_tolerated + zone_low_tolerated) / 2)) * 100
+
+                liquidation_zone = {
+                    "low": float(zone_low_tolerated),
+                    "high": float(zone_high_tolerated),
+                    "raw_low": float(zone_low),  # Store raw values for SL/TP calculation
+                    "raw_high": float(zone_high),
+                    "type": zone_type,
+                    "size_percent": round(zone_size_percent, 4),
+                    "direction": direction,
+                    "confidence": 0.8,  # Higher confidence for break of structure
+                    "candles_analyzed": len(df),
+                    "last_price": float(df.iloc[-1]['close']),
+                    "origin_candle": {
+                        "timestamp": str(origin_candle.name) if hasattr(origin_candle.name, 'isoformat') else str(origin_candle.name),
+                        "open": float(origin_candle['open']),
+                        "high": float(origin_candle['high']),
+                        "low": float(origin_candle['low']),
+                        "close": float(origin_candle['close']),
+                        "volume": float(origin_candle['volume'])
+                    }
                 }
-            }
+
+                liquidation_zones.append(liquidation_zone)
+
+            if not liquidation_zones:
+                self.logger.debug(f"[{symbol}] No valid liquidation zones created")
+                return None
+
+            # Return all zones instead of just one
+            return liquidation_zones
 
             self.logger.debug(
                 f"[{symbol}] Found {zone_type} zone from latest liquidity grab candle: "
@@ -479,21 +492,21 @@ class LiquidationService:
 
         return False
 
-    async def _publish_liquidation_data(self, symbol: str, direction_data: dict, liquidation_zone: dict) -> None:
+    async def _publish_liquidation_data(self, symbol: str, direction_data: dict, liquidation_zones: list) -> None:
         """
         Publish liquidation zone data to Redis for Service C to consume.
 
         Args:
             symbol: Trading symbol
             direction_data: Direction data from Service A
-            liquidation_zone: Liquidation zone data
+            liquidation_zones: List of liquidation zone data
         """
         try:
-            # Prepare liquidation data
+            # Prepare liquidation data with ALL zones
             liquidation_data = {
                 "symbol": symbol,
                 "direction": direction_data,
-                "liquidation_zone": liquidation_zone,
+                "liquidation_zones": liquidation_zones,  # Now a list instead of single zone
                 "timestamp": datetime.now().isoformat(),
                 "timeframe": self.timeframe,
                 "service_version": "B_v1.0"
@@ -507,47 +520,38 @@ class LiquidationService:
                 json.dumps(liquidation_data)
             )
 
-            zone_type = liquidation_zone['type']
-            zone_low = liquidation_zone['low']
-            zone_high = liquidation_zone['high']
-            zone_size_percent = liquidation_zone['size_percent']
-
-            # Log the complete liquidation zone data being published to Redis
+            # Log summary of all zones
             self.logger.info(
-                f"📤 [{symbol}] Published LIQUIDATION_ZONE to Redis:"
+                f"📤 [{symbol}] Published {len(liquidation_zones)} LIQUIDATION_ZONES to Redis:"
             )
             self.logger.info(
                 f"   Key: {redis_key}"
             )
             self.logger.info(
-                f"   Zone Type: {zone_type}"
+                f"   Direction: {direction_data.get('direction', 'unknown')}"
             )
-            self.logger.info(
-                f"   Zone Range: [{zone_low:.6f}, {zone_high:.6f}]"
-            )
-            self.logger.info(
-                f"   Zone Size: {zone_size_percent:.2f}%"
-            )
-            self.logger.info(
-                f"   Direction: {direction_data['direction']}"
-            )
-            self.logger.info(
-                f"   Last Price: {liquidation_zone['last_price']:.6f}"
-            )
-            self.logger.info(
-                f"   Confidence: {liquidation_zone['confidence']:.1f}%"
-            )
+
+            for i, zone in enumerate(liquidation_zones):
+                zone_type = zone['type']
+                zone_low = zone['low']
+                zone_high = zone['high']
+                zone_size_percent = zone['size_percent']
+
+                self.logger.info(
+                    f"   Zone #{i+1}: {zone_type.upper()} [{zone_low:.6f}, {zone_high:.6f}] ({zone_size_percent:.2f}%)"
+                )
+
             self.logger.info(
                 f"   TTL: {self.liquidation_ttl}s"
             )
             self.logger.info(
-                f"   Full Data: {json.dumps(liquidation_data, indent=2)}"
+                f"   Full Data: {json.dumps(liquidation_data, indent=2, default=str)}"
             )
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error publishing liquidation data: {e}")
 
-    async def _analyze_symbol(self, symbol: str) -> None:
+    async def _analyze_symbol(self, symbol: str) -> bool:
         """
         Analyze liquidation zones for a single symbol.
 
@@ -559,12 +563,12 @@ class LiquidationService:
             direction_data = await self._get_direction_data(symbol)
             if not direction_data:
                 self.logger.debug(f"[{symbol}] No direction data available, skipping")
-                return
+                return False
 
             direction = direction_data.get('direction', 'ranged')
             if direction == 'ranged':
                 self.logger.debug(f"[{symbol}] Ranged direction, skipping liquidation analysis")
-                return
+                return False
 
             self.logger.debug(f"[{symbol}] Analyzing {direction} direction for liquidation zones")
 
@@ -577,28 +581,17 @@ class LiquidationService:
 
             if df is None or len(df) < 5:
                 self.logger.warning(f"[{symbol}] Insufficient candle data for liquidation analysis")
-                return
+                return False
 
-            # Find liquidation zone
-            liquidation_zone = self._find_liquidation_zone(df, direction, symbol,
+            # Find liquidation zones
+            liquidation_zones = self._find_liquidation_zone(df, direction, symbol,
                                                           self.min_zone_size_percent, self.max_zone_size_percent)
-            if not liquidation_zone:
-                self.logger.debug(f"[{symbol}] No liquidation zone found")
-                return
-
-            # Check if we should update existing zone
-            existing_key = self._get_liquidation_key(symbol)
-            existing_data = await self.redis_client.get(existing_key)
-            existing_zone = None
-            if existing_data:
-                try:
-                    existing_data = json.loads(existing_data)
-                    existing_zone = existing_data.get('liquidation_zone')
-                except:
-                    pass
+            if not liquidation_zones:
+                self.logger.debug(f"[{symbol}] No liquidation zones found")
+                return False
 
             # Always publish current zones (like test script behavior)
-            await self._publish_liquidation_data(symbol, direction_data, liquidation_zone)
+            await self._publish_liquidation_data(symbol, direction_data, liquidation_zones)
             return True  # Zone was published
 
         except Exception as e:
