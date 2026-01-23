@@ -57,8 +57,9 @@ class ExecutionService:
         self.pattern_tolerance = 0.002  # 0.2% tolerance for pattern formation
 
         # Risk management
+        risk_config = self.config.get("risk_management", {})
+        self.tp_multiplier = risk_config.get("tp_multiplier", 1.5)  # TP at Xx SL distance (configurable)
         self.sl_multiplier = 1.0  # SL at candle low/high
-        self.tp_multiplier = 1.5  # TP at 1.5x SL distance
 
         # API setup
         self._setup_api()
@@ -271,16 +272,14 @@ class ExecutionService:
                 return None  # Didn't close high enough above Candle A's high
 
             # Pattern detected - LONG entry (bullish reversal confirmed)
-            entry_price = candle_b['close']
-            sl_price = candle_a['low']  # SL at rejection low
-            sl_distance = entry_price - sl_price
-            tp_price = entry_price + (sl_distance * 1.5)  # TP = 1.5x SL distance
+            # Calculate risk distance from pattern, will apply to live price later
+            pattern_entry = candle_b['close']
+            pattern_sl = candle_a['low']  # SL at rejection low
+            sl_distance = pattern_entry - pattern_sl
 
             return {
                 "direction": "long",
-                "entry_price": entry_price,
-                "sl_price": sl_price,
-                "tp_price": tp_price,
+                "sl_distance": sl_distance,
                 "pattern_candle": {
                     "timestamp": str(candle_b.name),
                     "open": float(candle_b['open']),
@@ -324,16 +323,14 @@ class ExecutionService:
                 return None  # Didn't close low enough below Candle A's low
 
             # Pattern detected - SHORT entry (bearish reversal confirmed)
-            entry_price = candle_b['close']
-            sl_price = candle_a['high']  # SL at rejection high
-            sl_distance = sl_price - entry_price
-            tp_price = entry_price - (sl_distance * 1.5)  # TP = 1.5x SL distance
+            # Calculate risk distance from pattern, will apply to live price later
+            pattern_entry = candle_b['close']
+            pattern_sl = candle_a['high']  # SL at rejection high
+            sl_distance = pattern_sl - pattern_entry
 
             return {
                 "direction": "short",
-                "entry_price": entry_price,
-                "sl_price": sl_price,
-                "tp_price": tp_price,
+                "sl_distance": sl_distance,
                 "pattern_candle": {
                     "timestamp": str(candle_b.name),
                     "open": float(candle_b['open']),
@@ -403,16 +400,79 @@ class ExecutionService:
         """
         try:
             direction = trade_data["direction"]
-            entry_price = trade_data["entry_price"]
-            sl_price = trade_data["sl_price"]
-            tp_price = trade_data["tp_price"]
+            sl_distance = trade_data["sl_distance"]
+
+            # Get live current price for entry
+            try:
+                ticker_data = await self.api.get_ticker(symbol)
+                entry_price = float(ticker_data.get("last_price", 0)) if ticker_data else 0
+                if entry_price <= 0:
+                    self.logger.error(f"❌ [{symbol}] Invalid live price: {entry_price}")
+                    return False
+            except Exception as e:
+                self.logger.error(f"❌ [{symbol}] Failed to get live price: {e}")
+                return False
+
+            # Calculate SL and TP based on live entry price and pattern risk distance
+            if direction == "long":
+                sl_price = entry_price - sl_distance  # SL below entry by pattern distance
+                tp_price = entry_price + (sl_distance * self.tp_multiplier)  # TP above entry
+            else:  # short
+                sl_price = entry_price + sl_distance  # SL above entry by pattern distance
+                tp_price = entry_price - (sl_distance * self.tp_multiplier)  # TP below entry
+
+            # Check if symbol already has an open position
+            try:
+                open_positions = await self.api.get_open_positions()
+
+                self.logger.info(f"🔍 Open positions: {open_positions}")
+                for pos in open_positions:
+                    self.logger.info(f"🔍 Position: {pos}")
+
+                # Preprocess open positions to standard symbol format for comparison
+                processed_positions = []
+                for pos in open_positions:
+                    if isinstance(pos, str):
+                        pair = pos
+                    else:
+                        # Handle dict format if needed
+                        pair = pos.get("pair") or pos.get("symbol", "")
+
+                    if not pair:
+                        continue
+
+                    # Convert pair to symbol format for comparison
+                    api_symbol = pair
+                    if pair.startswith(("B-", "KC-", "I-")):
+                        parts = pair.split("_")
+                        if len(parts) == 2:
+                            base_part = (
+                                parts[0].split("-")[-1] if "-" in parts[0] else parts[0]
+                            )
+                            quote = parts[1]
+                            api_symbol = f"{base_part}{quote}"
+
+                    processed_positions.append(api_symbol)
+
+                if symbol in processed_positions:
+                    self.logger.warning(f"⚠️ [{symbol}] ACTIVE POSITION DETECTED - SKIPPING ORDER")
+                    self.logger.warning(f"   Reason: Symbol already has open position on CoinDCX")
+                    self.logger.warning(f"   Raw positions: {open_positions}")
+                    self.logger.warning(f"   Processed positions: {processed_positions}")
+                    return False
+            except Exception as e:
+                self.logger.warning(f"⚠️ [{symbol}] Could not check for active positions: {e}")
+                self.logger.warning("   Proceeding with order placement (position check failed)")
 
             # No POI zone validation needed - reversal pattern already validated within zone
 
             self.logger.info(f"📈 [{symbol}] Executing {direction.upper()} trade")
-            self.logger.info(f"   Entry: {entry_price:.4f}")
-            self.logger.info(f"   SL: {sl_price:.4f}")
-            self.logger.info(f"   TP: {tp_price:.4f}")
+            self.logger.info(f"   Live Entry Price: ${entry_price:.6f} (from API)")
+            self.logger.info(f"   Pattern Risk Distance: {sl_distance:.6f}")
+            self.logger.info(f"   SL: ${sl_price:.6f} ({sl_distance:.6f} from entry)")
+            self.logger.info(f"   TP: ${tp_price:.6f} ({sl_distance * self.tp_multiplier:.6f} from entry)")
+            risk_reward = abs(tp_price - entry_price) / sl_distance
+            self.logger.info(f"   Risk-Reward: {risk_reward:.2f}:1")
 
             # 💰 Service C: Position Sizing & Execution
             trade_value_usdt = 10.0  # Fixed $10 trade size as per config
@@ -609,34 +669,16 @@ class ExecutionService:
                     pattern['zone_type'] = zone_type
 
                     # 🎯 Service C: Pattern Detection Analysis
+                    direction = pattern["direction"]
+                    sl_distance = pattern["sl_distance"]
                     candle = pattern['pattern_candle']
 
                     self.logger.info(f"🎯 [{symbol}] REVERSAL PATTERN DETECTED - SERVICE C:")
                     self.logger.info(f"   Zone #{i+1}: {zone_type.upper()} [{poi_low:.6f}, {poi_high:.6f}]")
                     self.logger.info(f"   Signal Type: {direction.upper()} reversal at POI zone")
-                    self.logger.info(f"   Entry Price: {pattern['entry_price']:.6f}")
                     self.logger.info(f"   Pattern Candle: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}")
                     self.logger.info(f"   Reversal: Price reversed from {'bullish' if direction == 'bearish' else 'bearish'} to {direction}")
-
-                    # Calculate SL/TP based on zone extremes (user's requirement)
-                    entry_price = pattern['entry_price']
-                    if direction == "bullish":
-                        # Long trade: SL at zone low (support), TP at 1.5x distance above entry
-                        sl_price = poi_low
-                        sl_distance = entry_price - sl_price
-                        tp_price = entry_price + (sl_distance * 1.5)
-                    else:  # bearish
-                        # Short trade: SL at zone high (resistance), TP at 1.5x distance below entry
-                        sl_price = poi_high
-                        sl_distance = sl_price - entry_price
-                        tp_price = entry_price - (sl_distance * 1.5)
-
-                    pattern['sl_price'] = sl_price
-                    pattern['tp_price'] = tp_price
-
-                    self.logger.info(f"   Stop Loss: {sl_price:.6f} (at zone {'low' if direction == 'bullish' else 'high'})")
-                    self.logger.info(f"   Take Profit: {tp_price:.6f} (1.5x risk distance)")
-                    self.logger.info(f"   Risk-Reward: {(abs(tp_price - entry_price) / abs(sl_price - entry_price)):.2f}:1")
+                    self.logger.info(f"   Risk Distance: {sl_distance:.6f} (will apply to live price)")
 
                     # Execute trade
                     success = await self._execute_trade(symbol, pattern)

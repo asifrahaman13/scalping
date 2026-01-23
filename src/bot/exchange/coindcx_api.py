@@ -1486,18 +1486,9 @@ class CoinDCXAPI:
                 params=body,
                 authenticated=True,
             )
-            # Handle different response formats
-            if isinstance(response, list):
-                return response
-            elif isinstance(response, dict):
-                # Some APIs return positions in a 'data' or 'positions' field
-                return (
-                    response.get("data", [])
-                    or response.get("positions", [])
-                    or response.get("result", [])
-                    or []
-                )
-            return []
+
+            return response  # pyright: ignore[reportReturnType]
+        
         except Exception as e:
             self.logger.error(f"Error fetching open positions: {e}")
             return []

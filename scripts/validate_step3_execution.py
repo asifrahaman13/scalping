@@ -55,6 +55,10 @@ class ExecutionValidator:
         )
         self.key_prefix = redis_config.get("key_prefix", "smc")
 
+        # Risk management configuration
+        risk_config = self.config.get("risk_management", {})
+        self.tp_multiplier = risk_config.get("tp_multiplier", 1.5)  # TP at Xx SL distance
+
         # Setup API
         load_dotenv()
         api_key = os.getenv("COINDCX_API_KEY")
@@ -176,8 +180,8 @@ class ExecutionValidator:
             result["trade_setup"] = {
                 "entry": float(candle_b['close']),
                 "sl": float(candle_a['low']),
-                "tp": float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * 1.5,
-                "rr_ratio": ((float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * 1.5) - float(candle_b['close'])) / (float(candle_b['close']) - float(candle_a['low']))
+                "tp": float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * self.tp_multiplier,
+                "rr_ratio": ((float(candle_b['close']) + (float(candle_b['close']) - float(candle_a['low'])) * self.tp_multiplier) - float(candle_b['close'])) / (float(candle_b['close']) - float(candle_a['low']))
             }
 
         elif direction == "bearish":
@@ -238,8 +242,8 @@ class ExecutionValidator:
             result["trade_setup"] = {
                 "entry": float(candle_b['close']),
                 "sl": float(candle_a['high']),
-                "tp": float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * 1.5,
-                "rr_ratio": (float(candle_b['close']) - (float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * 1.5)) / (float(candle_a['high']) - float(candle_b['close']))
+                "tp": float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * self.tp_multiplier,
+                "rr_ratio": (float(candle_b['close']) - (float(candle_b['close']) - (float(candle_a['high']) - float(candle_b['close'])) * self.tp_multiplier)) / (float(candle_a['high']) - float(candle_b['close']))
             }
 
         return result

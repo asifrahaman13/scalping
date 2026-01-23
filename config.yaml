@@ -53,6 +53,11 @@ risk_management:
   risk_reward_ratio: 0.7       # Minimum 1:1.4 RR ratio (RR over win rate)
 
   # =========================
+  # SMART MONEY CONCEPT TP MULTIPLIER
+  # =========================
+  tp_multiplier: 1.5            # TP at 1.5x SL distance for SMC trades
+
+  # =========================
   # STRATEGY (RR-FOCUSED SCALPING)
   # =========================
   sl_min_percent: 0.002        # 0.2% minimum stop (balance width vs RR)
