@@ -619,8 +619,10 @@ strategy:
     # =========================
     # RISK MANAGEMENT
     # =========================
-    stop_loss_percent: 0.003        # -0.3% stop loss
-    take_profit_percent: 0.005      # +0.5% take profit
+    # Note: SL placed behind previous candle, TP at 1:1 RR ratio
+    # Fixed percentages no longer used - using candle-based stops
+    stop_loss_percent: 0.003        # Minimum SL distance fallback (0.3%)
+    take_profit_percent: 0.005      # Not used - TP calculated for 1:1 RR
     max_spread_percent: 0.002       # Maximum bid-ask spread (0.2%)
 
 

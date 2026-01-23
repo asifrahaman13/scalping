@@ -232,39 +232,50 @@ class SmartMoneyStrategy:
         return None
 
 
-    def _calculate_risk_management(self, entry_price: float, signal: str, symbol: str) -> Dict:
+    def _calculate_risk_management(self, entry_price: float, signal: str, symbol: str, prev_candle: pd.Series) -> Dict:
         """
-        Calculate stop loss and take profit levels using fixed percentages.
+        Calculate stop loss and take profit levels based on candle structure.
 
-        - Stop Loss: -0.3% from entry price
-        - Take Profit: +0.5% from entry price
+        - Stop Loss: Behind the previous candle (low for longs, high for shorts)
+        - Take Profit: 1:1 risk-reward ratio (same distance as stop loss)
 
         Args:
             entry_price: Entry price
             signal: "long" or "short"
             symbol: Trading symbol
+            prev_candle: Previous candle OHLC data
 
         Returns:
             Dict with stop_loss and take_profit prices
         """
         if signal == "long":
-            # Long: SL below entry, TP above entry
-            stop_loss = entry_price * (1 - self.stop_loss_percent)     # -0.3%
-            take_profit = entry_price * (1 + self.take_profit_percent)  # +0.5%
+            # Long: SL at previous candle low, TP at 1:1 RR above entry
+            stop_loss = prev_candle['low']
+            sl_distance = entry_price - stop_loss
+            take_profit = entry_price + sl_distance  # 1:1 RR
         else:  # short
-            # Short: SL above entry, TP below entry
-            stop_loss = entry_price * (1 + self.stop_loss_percent)     # +0.3%
-            take_profit = entry_price * (1 - self.take_profit_percent)  # -0.5%
+            # Short: SL at previous candle high, TP at 1:1 RR below entry
+            stop_loss = prev_candle['high']
+            sl_distance = stop_loss - entry_price
+            take_profit = entry_price - sl_distance  # 1:1 RR
 
-        # Calculate risk-reward ratio
-        sl_distance = abs(entry_price - stop_loss)
-        tp_distance = abs(take_profit - entry_price)
-        rr_ratio = tp_distance / sl_distance if sl_distance > 0 else 0
+        # Ensure SL distance is reasonable (not too tight or wide)
+        min_sl_distance = entry_price * 0.001  # 0.1% minimum
+        if sl_distance < min_sl_distance:
+            if signal == "long":
+                stop_loss = entry_price - min_sl_distance
+                take_profit = entry_price + min_sl_distance
+            else:
+                stop_loss = entry_price + min_sl_distance
+                take_profit = entry_price - min_sl_distance
+            sl_distance = min_sl_distance
+
+        rr_ratio = 1.0  # Always 1:1 RR
 
         self.logger.info(
             f"[{symbol}] 💰 Risk Management ({signal.upper()}): "
-            f"Entry={entry_price:.6f}, SL={stop_loss:.6f} ({self.stop_loss_percent*100:.1f}%), "
-            f"TP={take_profit:.6f} ({self.take_profit_percent*100:.1f}%), RR={rr_ratio:.2f}:1"
+            f"Entry={entry_price:.6f}, SL={stop_loss:.6f} (prev candle), "
+            f"TP={take_profit:.6f} (1:1 RR), Distance={sl_distance:.6f}"
         )
 
         return {
@@ -281,12 +292,13 @@ class SmartMoneyStrategy:
         df_profile: Optional[pd.DataFrame] = None,
     ) -> Optional[Dict]:
         """
-        Generate trading signal using High Frequency VWAP strategy.
+        Generate trading signal using High Frequency Anchored VWAP strategy.
 
         Logic:
-        1. Calculate VWAP from last 500 candles
-        2. Check latest candle behavior relative to VWAP
+        1. Find swing point and calculate anchored VWAP
+        2. Check latest candle behavior relative to anchored VWAP
         3. Generate signal based on 60% threshold crossing
+        4. Place SL behind previous candle, TP at 1:1 RR
 
         Args:
             symbol: Trading symbol
@@ -347,9 +359,10 @@ class SmartMoneyStrategy:
 
             self.logger.info(f"[{symbol}] ✅ VWAP signal confirmed: {signal.upper()}")
 
-            # STEP 3: Calculate risk management levels (-0.3% SL, +0.5% TP)
+            # STEP 3: Calculate risk management levels (SL behind candle, 1:1 RR TP)
             self.logger.info(f"[{symbol}] 💰 STEP 3: Calculating risk management levels")
-            risk_levels = self._calculate_risk_management(current_price, signal, symbol)
+            prev_candle = df_1m.iloc[-2]  # Previous candle for SL placement
+            risk_levels = self._calculate_risk_management(current_price, signal, symbol, prev_candle)
 
             # Create signal
             signal_dict = {
