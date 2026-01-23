@@ -48,7 +48,7 @@ class ExecutionService:
         market_config = self.config.get("market", {})
         self.symbols = market_config.get("symbols", [])
         self.timeframe = "5m"  # 5-minute candles for execution
-        self.candles_required = 20  # Last 20 candles for pattern analysis
+        self.candles_required = 10  # Last 10 candles for pattern analysis
 
         # Pattern detection parameters
         self.wick_ratio_threshold = 0.3  # Wick must be >30% of candle range
@@ -72,7 +72,7 @@ class ExecutionService:
     def _setup_logger(self) -> logging.Logger:
         """Setup logging for the execution service."""
         logger = logging.getLogger("service_c_execution")
-        logger.setLevel(logging.INFO)
+        logger.setLevel(logging.DEBUG)
 
         # Create formatter
         formatter = logging.Formatter(
@@ -107,6 +107,10 @@ class ExecutionService:
 
         if not api_key or not api_secret:
             raise ValueError("COINDCX_API_KEY and COINDCX_API_SECRET must be set")
+
+        # Debug: Log API key status (without revealing the actual keys)
+        self.logger.debug(f"API Key loaded: {'Yes' if api_key else 'No'} ({len(api_key) if api_key else 0} chars)")
+        self.logger.debug(f"API Secret loaded: {'Yes' if api_secret else 'No'} ({len(api_secret) if api_secret else 0} chars)")
 
         base_url = self.config.get("exchange", {}).get("base_url", "https://api.coindcx.com")
         self.api = CoinDCXAPI(
@@ -197,6 +201,10 @@ class ExecutionService:
             prev_candle = df.iloc[-2]
             curr_candle = df.iloc[-1]
 
+            # Debug: Log candle data
+            self.logger.debug(f"Pattern check - Prev: O:{prev_candle['open']:.6f} H:{prev_candle['high']:.6f} L:{prev_candle['low']:.6f} C:{prev_candle['close']:.6f}")
+            self.logger.debug(f"Pattern check - Curr: O:{curr_candle['open']:.6f} H:{curr_candle['high']:.6f} L:{curr_candle['low']:.6f} C:{curr_candle['close']:.6f}")
+
             if direction == "bullish":
                 # LONG PATTERN: Look for bullish reversal in bearish direction
                 # Previous candle should have high wick (bearish rejection)
@@ -221,11 +229,16 @@ class ExecutionService:
                     return None  # Didn't close high enough
 
                 # Pattern detected - LONG entry
+                entry_price = curr_candle['close']
+                sl_price = curr_candle['low']  # SL at current candle low (lower wick)
+                sl_distance = entry_price - sl_price
+                tp_price = entry_price + (sl_distance * 1.5)  # TP = 1.5x SL distance
+
                 return {
                     "direction": "long",
-                    "entry_price": curr_candle['close'],
-                    "sl_price": prev_candle['low'],  # SL at previous candle low
-                    "tp_price": curr_candle['close'] + (curr_candle['close'] - prev_candle['low']) * self.tp_multiplier,
+                    "entry_price": entry_price,
+                    "sl_price": sl_price,
+                    "tp_price": tp_price,
                     "pattern_candle": {
                         "timestamp": str(curr_candle.name),
                         "open": float(curr_candle['open']),
@@ -260,11 +273,16 @@ class ExecutionService:
                     return None  # Didn't close low enough
 
                 # Pattern detected - SHORT entry
+                entry_price = curr_candle['close']
+                sl_price = curr_candle['high']  # SL at current candle high (upper wick)
+                sl_distance = sl_price - entry_price
+                tp_price = entry_price - (sl_distance * 1.5)  # TP = 1.5x SL distance
+
                 return {
                     "direction": "short",
-                    "entry_price": curr_candle['close'],
-                    "sl_price": prev_candle['high'],  # SL at previous candle high
-                    "tp_price": curr_candle['close'] - (prev_candle['high'] - curr_candle['close']) * self.tp_multiplier,
+                    "entry_price": entry_price,
+                    "sl_price": sl_price,
+                    "tp_price": tp_price,
                     "pattern_candle": {
                         "timestamp": str(curr_candle.name),
                         "open": float(curr_candle['open']),
@@ -302,16 +320,43 @@ class ExecutionService:
             self.logger.info(f"   SL: {sl_price:.4f}")
             self.logger.info(f"   TP: {tp_price:.4f}")
 
-            # Calculate position size (simplified - you may want to implement proper risk management)
-            # For now, use a fixed small amount
-            quantity = 0.001  # Very small position for testing
+            # Calculate position size - fixed $10 per trade
+            trade_value_usdt = 10.0  # Fixed $10 trade size as per config
+            quantity = trade_value_usdt / entry_price  # Quantity needed for $10 value
+
+            # Log the calculated quantity before rounding
+            self.logger.debug(f"[{symbol}] Calculated quantity: {quantity:.6f} for ${trade_value_usdt:.2f} trade at {entry_price:.6f}")
+
+            # Ensure minimum quantity to avoid rounding to zero
+            if quantity < 0.001:
+                quantity = 0.001  # Minimum quantity to avoid zero after rounding
+
+            # Log the trade details before execution
+            self.logger.info(f"🔄 Executing {direction.upper()} order for {symbol}: Qty={quantity:.6f}, Entry={entry_price:.6f}, SL={sl_price:.6f}, TP={tp_price:.6f}")
+            
+
+            # Get the latest price from the API for SL/TP precision calculations
+            current_market_price = None
+            try:
+                ticker_data = await self.api.get_ticker(symbol)
+                if ticker_data and "last_price" in ticker_data:
+                    current_market_price = ticker_data["last_price"]
+                    self.logger.debug(f"Using current market price {current_market_price:.6f} for {symbol} SL/TP precision")
+                else:
+                    self.logger.warning(f"Could not get current price for {symbol}")
+            except Exception as e:
+                self.logger.warning(f"Error getting current price for {symbol}: {e}")
+
 
             # Place market order
-            order_result = await self.api.place_market_order(
-                symbol=symbol,
+            order_result = await self.api.place_order(
+                pair=symbol,
+                price=current_market_price,  # Use current market price for SL/TP precision
                 side="buy" if direction == "long" else "sell",
+                order_type="MARKET",
                 quantity=quantity,
-                price=entry_price
+                stop_loss=sl_price,
+                take_profit=tp_price
             )
 
             if order_result:
@@ -359,15 +404,34 @@ class ExecutionService:
             zone_data = await self.redis_client.get(liquidation_key)
 
             if not zone_data:
-                self.logger.debug(f"[{symbol}] No liquidation zone data found")
+                self.logger.debug(f"[{symbol}] No liquidation zone data found for key: {liquidation_key}")
                 return
+
+            self.logger.debug(f"[{symbol}] Retrieved zone data: {zone_data[:200]}...")
 
             try:
                 zone_info = json.loads(zone_data)
-                direction = zone_info.get("direction")
+                # Direction is nested: zone_info['direction']['direction']
+                direction_data = zone_info.get("direction", {})
+                if isinstance(direction_data, dict):
+                    direction = direction_data.get("direction")
+                else:
+                    direction = direction_data
+
                 if not direction or direction == "ranged":
                     self.logger.debug(f"[{symbol}] No clear direction ({direction})")
                     return
+
+                # Extract POI zone coordinates
+                liquidation_zone = zone_info.get("liquidation_zone", {})
+                poi_low = liquidation_zone.get("low", 0)
+                poi_high = liquidation_zone.get("high", 0)
+                current_price = liquidation_zone.get("last_price", 0)
+
+                # Debug: Log raw zone data
+                self.logger.debug(f"[{symbol}] Raw liquidation_zone: {liquidation_zone}")
+                self.logger.debug(f"[{symbol}] Active POI zone: [{poi_low:.4f}, {poi_high:.4f}], Current: {current_price:.4f}")
+
             except json.JSONDecodeError:
                 self.logger.warning(f"[{symbol}] Invalid zone data format")
                 return

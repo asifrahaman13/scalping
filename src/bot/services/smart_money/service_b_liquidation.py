@@ -65,7 +65,7 @@ class LiquidationService:
 
         # Service configuration
         self.key_prefix = redis_config.get("key_prefix", "smc")
-        self.liquidation_ttl = redis_config.get("liquidation_ttl", 600)  # 10 minutes
+        self.liquidation_ttl = redis_config.get("liquidation_ttl", 300)  # 5 minutes
         self.analysis_interval_seconds = redis_config.get("analysis_interval_seconds", 600)  # Same as Service A
 
         # Market configuration
@@ -244,7 +244,7 @@ class LiquidationService:
 
         return filtered_highs, filtered_lows
 
-    def _find_impulse_origin_candle(self, df: pd.DataFrame, direction: str) -> pd.Series | None:
+    def _find_impulse_origin_candle(self, df: pd.DataFrame, direction: str, symbol: str) -> pd.Series | None:
         """Find the POI candle as the one before the latest Break of Structure.
 
         Algorithm:
@@ -258,6 +258,7 @@ class LiquidationService:
         Args:
             df: DataFrame with OHLCV data
             direction: "bullish" or "bearish"
+            symbol: Trading symbol for logging
 
         Returns:
             The POI candle (previous to BOS) or None if not found
@@ -349,7 +350,7 @@ class LiquidationService:
 
         try:
             # Find the impulse origin candle (last candle opposite to trend before impulse leg)
-            origin_candle = self._find_impulse_origin_candle(df, direction)
+            origin_candle = self._find_impulse_origin_candle(df, direction, symbol)
 
             if origin_candle is None:
                 self.logger.debug(f"[{symbol}] No impulse origin candle found for {direction} direction")

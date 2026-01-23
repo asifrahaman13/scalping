@@ -63,7 +63,7 @@ class DirectionService:
 
         # Service configuration
         self.key_prefix = redis_config.get("key_prefix", "smc")
-        self.direction_ttl = redis_config.get("direction_ttl", 300)  # 5 minutes
+        self.direction_ttl = redis_config.get("direction_ttl", 1200)  # 20 minutes
         self.analysis_interval_seconds = redis_config.get(
             "analysis_interval_seconds", 600
         )  # 10 minutes

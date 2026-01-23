@@ -973,6 +973,8 @@ class CoinDCXAPI:
         """
         body = None  # Initialize to avoid linter error
         instrument_pair = pair  # Initialize to avoid linter error
+
+
         try:
             # Convert symbol to pair format if needed
             if (
@@ -1036,8 +1038,15 @@ class CoinDCXAPI:
 
             # Log if rounding changed the quantity (helps debug precision issues)
             if abs(rounded_quantity - quantity) > 0.0001:
+                # Determine precision based on step size
+                if step_size >= 1:
+                    precision = 0
+                elif step_size == 0.01:
+                    precision = 2
+                else:
+                    precision = 1
                 self.logger.debug(
-                    f"Quantity rounded from {quantity:.10f} to {rounded_quantity:.{int(-1 if step_size >= 1 else (2 if step_size == 0.01 else 1))}f} for {instrument_pair} (step_size: {step_size})"
+                    f"Quantity rounded from {quantity:.10f} to {rounded_quantity:.{precision}f} for {instrument_pair} (step_size: {step_size})"
                 )
 
             # Build order object according to CoinDCX Futures API format
