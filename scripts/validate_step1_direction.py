@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""
+Validation Script for Step 1: Direction Determination
+
+This script validates Service A (Direction Service) functionality by:
+1. Fetching real 30-minute candle data from CoinDCX API
+2. Running market structure analysis on live market data
+3. Displaying results for manual verification
+4. Testing Redis storage/retrieval (optional)
+
+Usage:
+    python scripts/validate_step1_direction.py --symbol BTCUSDT --test-redis
+    python scripts/validate_step1_direction.py --symbol ETHUSDT --timeframe 30m
+    python scripts/validate_step1_direction.py -s BTCUSDT -s ETHUSDT -t 15m
+
+Requirements:
+    Create .env file with COINDCX_API_KEY and COINDCX_API_SECRET
+    Redis server running (for --test-redis option)
+
+The script automatically loads API keys from .env file in the project root.
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+import pandas as pd
+import redis.asyncio as redis
+import yaml
+from dotenv import load_dotenv
+
+# Add src to path
+sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+
+from bot.core.logger import setup_logger
+from bot.exchange.coindcx_api import CoinDCXAPI
+from bot.services.smart_money.service_a_direction import DirectionService
+
+
+class DirectionValidator:
+    """Validator for Step 1: Direction Determination"""
+
+    def __init__(self, config_path: str = "config.yaml"):
+        """Initialize the validator."""
+        self.config_path = config_path
+        self.config = self._load_config()
+
+        # Setup logger
+        self.logger = setup_logger(
+            name="direction_validator",
+            log_level="DEBUG",
+            log_file="logs/direction_validator.log",
+        )
+
+        # Initialize components
+        self._setup_api()
+        self._setup_redis()
+
+        # Create DirectionService instance for testing
+        self.direction_service = DirectionService(config_path)
+
+    def _load_config(self) -> dict:
+        """Load configuration from YAML file."""
+        try:
+            with open(self.config_path, 'r') as file:
+                return yaml.safe_load(file)
+        except Exception as e:
+            raise ValueError(f"Failed to load config from {self.config_path}: {e}")
+
+    def _setup_api(self):
+        """Setup CoinDCX API for data fetching."""
+        api_key = os.getenv("COINDCX_API_KEY")
+        api_secret = os.getenv("COINDCX_API_SECRET")
+
+        if not api_key or not api_secret:
+            raise ValueError("COINDCX_API_KEY and COINDCX_API_SECRET must be set")
+
+        base_url = self.config.get("exchange", {}).get("base_url", "https://api.coindcx.com")
+        self.api = CoinDCXAPI(
+            api_key=api_key,
+            api_secret=api_secret,
+            base_url=base_url,
+            logger=self.logger,
+            use_futures=True,
+            config=self.config,
+        )
+
+    def _setup_redis(self):
+        """Setup async Redis client."""
+        redis_config = self.config.get("redis", {})
+        self.redis_client = redis.Redis(
+            host=redis_config.get("host", "localhost"),
+            port=redis_config.get("port", 6379),
+            db=redis_config.get("db", 0),
+            password=redis_config.get("password"),
+            decode_responses=True
+        )
+
+    def _analyze_market_structure_manual(self, df: pd.DataFrame, symbol: str) -> str:
+        """
+        Manual implementation of market structure analysis for validation.
+        This mirrors the logic in DirectionService but with detailed logging.
+        """
+        print(f"\n🔍 Manual Market Structure Analysis for {symbol}")
+        print("=" * 60)
+
+        if len(df) < 20:
+            print(f"❌ Insufficient data: {len(df)} candles (need 20)")
+            return "insufficient_data"
+
+        # Display recent candles
+        print("📊 Recent 30-minute candles (last 5):")
+        recent_df = df.tail(5)
+        for idx, row in recent_df.iterrows():
+            print(".4f"
+                  f"Close: {row['close']:.4f}, Volume: {row['volume']:.2f}")
+
+        # Analyze structure
+        highs = df['high'].values[-5:]  # Last 5 candles
+        lows = df['low'].values[-5:]
+
+        print("\n📈 Structure Analysis:")
+        print(f"   Highs progression: {highs}")
+        print(f"   Lows progression: {lows}")
+
+        higher_highs = highs[-1] > highs[0]
+        higher_lows = lows[-1] > lows[0]
+        lower_highs = highs[-1] < highs[0]
+        lower_lows = lows[-1] < lows[0]
+
+        print("\n🔎 Pattern Detection:")
+        print(f"   Higher Highs: {higher_highs}")
+        print(f"   Higher Lows: {higher_lows}")
+        print(f"   Lower Highs: {lower_highs}")
+        print(f"   Lower Lows: {lower_lows}")
+
+        # Determine direction
+        if higher_highs and higher_lows:
+            direction = "bullish"
+            print("\n✅ RESULT: BULLISH structure (higher highs + higher lows)")
+        elif lower_highs and lower_lows:
+            direction = "bearish"
+            print("\n❌ RESULT: BEARISH structure (lower highs + lower lows)")
+        else:
+            direction = "ranged"
+            print("\n⚪ RESULT: RANGED structure (mixed or unclear pattern)")
+        return direction
+
+    async def validate_symbol(self, symbol: str, timeframe: str = "30m", test_redis: bool = False):
+        """
+        Validate direction analysis for a specific symbol.
+
+        Args:
+            symbol: Trading symbol to validate
+            test_redis: Whether to test Redis storage/retrieval
+        """
+        print(f"🚀 Validating Direction Analysis for {symbol}")
+        print("=" * 80)
+
+        try:
+            # Fetch candle data
+            print(f"📡 Fetching {timeframe} candle data for {symbol}...")
+            df = await self.api.get_klines(
+                pair=symbol,
+                interval=timeframe,
+                limit=50  # Get plenty of data
+            )
+
+            if df is None or len(df) == 0:
+                print(f"❌ No candle data received for {symbol}")
+                return
+
+            print(f"✅ Received {len(df)} candles")
+
+            # Manual analysis for validation
+            manual_direction = self._analyze_market_structure_manual(df, symbol)
+
+            # Service analysis
+            print("\n🔧 Testing DirectionService logic...")
+            service_direction = self.direction_service._analyze_market_structure(df, symbol)
+
+            # Compare results
+            print("\n📊 Comparison:")
+            print(f"   Manual Analysis: {manual_direction.upper()}")
+            print(f"   Service Analysis: {service_direction.upper()}")
+
+            if manual_direction == service_direction:
+                print("✅ Results match!")
+            else:
+                print("⚠️  Results differ - check logic!")
+
+            # Test Redis if requested
+            if test_redis:
+                print("\n💾 Testing Redis storage...")
+                await self.direction_service._publish_direction_data(symbol, service_direction, df)
+
+                # Retrieve and verify
+                redis_key = self.direction_service._get_redis_key(symbol)
+                stored_data = await self.redis_client.get(redis_key)
+
+                if stored_data:
+                    data = json.loads(stored_data.decode('utf-8'))
+                    print(f"✅ Redis data stored successfully")
+                    print(f"   Key: {redis_key}")
+                    print(f"   Direction: {data['direction']}")
+                    print(f"   Timestamp: {data['timestamp']}")
+                    print(f"   TTL: {await self.redis_client.ttl(redis_key)} seconds remaining")
+                else:
+                    print("❌ Failed to retrieve data from Redis")
+
+        except Exception as e:
+            print(f"❌ Validation failed for {symbol}: {e}")
+            import traceback
+            traceback.print_exc()
+
+    async def run_validation(self, symbols: list, timeframe: str = "30m", test_redis: bool = False):
+        """Run validation for multiple symbols."""
+        print("🎯 Smart Money Concept - Step 1 Direction Validation")
+        print("=" * 80)
+        print(f"Testing symbols: {symbols}")
+        print(f"Timeframe: {timeframe}")
+        print(f"Redis testing: {test_redis}")
+        print()
+
+        for symbol in symbols:
+            await self.validate_symbol(symbol, timeframe, test_redis)
+            print("\n" + "=" * 80)
+
+        print("✅ Validation complete!")
+
+
+async def main():
+    """Main entry point."""
+    # Load environment variables from .env file
+    load_dotenv()
+
+    parser = argparse.ArgumentParser(description="Validate Step 1: Direction Determination")
+    parser.add_argument("--symbol", "-s", action="append", required=True,
+                       help="Symbol to validate (can specify multiple)")
+    parser.add_argument("--timeframe", "-t", default="30m",
+                       choices=["1m", "5m", "15m", "30m", "1h", "4h", "1d"],
+                       help="Timeframe for candle data (default: 30m)")
+    parser.add_argument("--test-redis", action="store_true",
+                       help="Test Redis storage and retrieval")
+    parser.add_argument("--config", default="config.yaml",
+                       help="Path to config file")
+
+    args = parser.parse_args()
+
+    try:
+        validator = DirectionValidator(args.config)
+        await validator.run_validation(args.symbol, args.timeframe, args.test_redis)
+    except Exception as e:
+        print(f"❌ Validation failed: {e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

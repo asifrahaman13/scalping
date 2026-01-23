@@ -10,6 +10,16 @@ trading:
   max_balance_per_trade: 0.17  # Maximum percentage of account balance to use per trade (1.0 = 100%)
   fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
 
+# Redis configuration for Smart Money Concept services
+redis:
+  host: "localhost"
+  port: 6379
+  db: 0
+  password: null  # Set if Redis requires authentication
+  key_prefix: "smc"  # Prefix for all SMC-related keys
+  direction_ttl: 300  # 5 minutes TTL for direction data
+  liquidation_ttl: 600  # 10 minutes TTL for liquidation zone data
+
   # Liquidity filtering mode - balance quality vs quantity
   liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)
 
