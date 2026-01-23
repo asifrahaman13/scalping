@@ -202,7 +202,18 @@ class LiquidationService:
 
         # Filter swings based on "unbroken" logic (SMC principle)
         if direction == "bullish":
-            # For bullish: Higher highs + Unbroken lows
+            # For bullish structure: Valid highs have no previous highs higher, valid lows have no subsequent lows lower
+
+            # Filter swing highs: each high should have no previous highs higher than it
+            for i, (idx, high_price) in enumerate(swing_highs):
+                is_valid = True
+                # Check all previous swing highs
+                for j in range(i):
+                    if swing_highs[j][1] > high_price:
+                        is_valid = False
+                        break
+                if is_valid:
+                    filtered_highs.append((idx, high_price))
 
             # Filter swing lows: lows that were never broken (no candle closed below them after formation)
             for idx, low_price in swing_lows:
@@ -215,13 +226,8 @@ class LiquidationService:
                 if unbroken:
                     filtered_lows.append((idx, low_price))
 
-            # Filter swing highs: higher highs (bullish structure)
-            for i, (idx, high_price) in enumerate(swing_highs):
-                if i == 0 or high_price > swing_highs[i-1][1]:
-                    filtered_highs.append((idx, high_price))
-
         elif direction == "bearish":
-            # For bearish: Unbroken highs + Higher lows
+            # For bearish structure: Valid highs have no subsequent highs higher, valid lows have no previous lows lower
 
             # Filter swing highs: unbroken highs (no subsequent swing high higher)
             for i, (idx, high_price) in enumerate(swing_highs):
@@ -234,9 +240,15 @@ class LiquidationService:
                 if is_unbroken:
                     filtered_highs.append((idx, high_price))
 
-            # Filter swing lows: higher lows (bearish structure)
+            # Filter swing lows: each low should have no previous lows lower than it
             for i, (idx, low_price) in enumerate(swing_lows):
-                if i == 0 or low_price > swing_lows[i-1][1]:
+                is_valid = True
+                # Check all previous swing lows
+                for j in range(i):
+                    if swing_lows[j][1] < low_price:
+                        is_valid = False
+                        break
+                if is_valid:
                     filtered_lows.append((idx, low_price))
 
         self.logger.debug(f"[{df.attrs.get('symbol', 'unknown')}] Raw swings: {len(swing_highs)} highs, {len(swing_lows)} lows")

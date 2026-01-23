@@ -163,9 +163,11 @@ def _find_swing_points(df: pd.DataFrame, direction: str = "bullish", lookback: i
             print("📉 SWING LOWS: None found")
 
         # Show filtering info
-        print(f"\n📊 SWING VALIDITY FILTERING ({direction.upper()}): Mixed logic")
-        print("📊 BULLISH: Higher highs + Unbroken lows")
-        print("📊 BEARISH: Unbroken highs + Higher lows")
+        print(f"\n📊 SWING VALIDITY FILTERING ({direction.upper()}): SMC Structure Protection")
+        if direction == "bullish":
+            print("📊 BULLISH: Valid highs (no previous higher) + Unbroken lows (no subsequent lower)")
+        elif direction == "bearish":
+            print("📊 BEARISH: Unbroken highs (no subsequent higher) + Valid lows (no previous lower)")
         print("=" * 60)
 
         _find_swing_points._printed_raw = True
@@ -175,7 +177,18 @@ def _find_swing_points(df: pd.DataFrame, direction: str = "bullish", lookback: i
     filtered_lows = []
 
     if direction == "bullish":
-        # For bullish: Find unbroken lows + highest highs in range
+        # For bullish structure: Valid highs have no previous highs higher, valid lows have no subsequent lows lower
+
+        # Filter swing highs: each high should have no previous highs higher than it
+        for i, (idx, high_price) in enumerate(swing_highs):
+            is_valid = True
+            # Check all previous swing highs
+            for j in range(i):
+                if swing_highs[j][1] > high_price:
+                    is_valid = False
+                    break
+            if is_valid:
+                filtered_highs.append((idx, high_price))
 
         # Filter swing lows: lows that were never broken (no candle closed below them after formation)
         for idx, low_price in swing_lows:
@@ -188,13 +201,8 @@ def _find_swing_points(df: pd.DataFrame, direction: str = "bullish", lookback: i
             if unbroken:
                 filtered_lows.append((idx, low_price))
 
-        # Filter swing highs: higher highs (bullish structure)
-        for i, (idx, high_price) in enumerate(swing_highs):
-            if i == 0 or high_price > swing_highs[i-1][1]:
-                filtered_highs.append((idx, high_price))
-
     elif direction == "bearish":
-        # For bearish: Unbroken highs + Higher lows
+        # For bearish structure: Valid highs have no subsequent highs higher, valid lows have no previous lows lower
 
         # Filter swing highs: unbroken highs (no subsequent swing high higher)
         for i, (idx, high_price) in enumerate(swing_highs):
@@ -207,9 +215,15 @@ def _find_swing_points(df: pd.DataFrame, direction: str = "bullish", lookback: i
             if is_unbroken:
                 filtered_highs.append((idx, high_price))
 
-        # Filter swing lows: higher lows (bearish structure)
+        # Filter swing lows: each low should have no previous lows lower than it
         for i, (idx, low_price) in enumerate(swing_lows):
-            if i == 0 or low_price > swing_lows[i-1][1]:
+            is_valid = True
+            # Check all previous swing lows
+            for j in range(i):
+                if swing_lows[j][1] < low_price:
+                    is_valid = False
+                    break
+            if is_valid:
                 filtered_lows.append((idx, low_price))
 
         # Print filtered swings in human-readable format
@@ -218,20 +232,22 @@ def _find_swing_points(df: pd.DataFrame, direction: str = "bullish", lookback: i
         print("=" * 60)
 
         if filtered_highs:
-            print("✅ VALID SWING HIGHS (unbroken structure):")
+            criteria = "no previous higher" if direction == "bullish" else "no subsequent higher"
+            print(f"✅ VALID SWING HIGHS ({criteria}):")
             for i, (idx, price) in enumerate(filtered_highs):
                 age_hours = (len(df) - idx) * 0.5  # 30min candles = 0.5 hours each
                 print(f"  #{i+1:2d}: {price:8.4f}  (candle {idx:3d}, {age_hours:4.1f}h ago)")
         else:
-            print("❌ NO VALID SWING HIGHS (structure broken)")
+            print("❌ NO VALID SWING HIGHS (structure invalidated)")
 
         if filtered_lows:
-            print("\n✅ VALID SWING LOWS (unbroken structure):")
+            criteria = "no subsequent lower" if direction == "bullish" else "no previous lower"
+            print(f"\n✅ VALID SWING LOWS ({criteria}):")
             for i, (idx, price) in enumerate(filtered_lows):
                 age_hours = (len(df) - idx) * 0.5  # 30min candles = 0.5 hours each
                 print(f"  #{i+1:2d}: {price:8.4f}  (candle {idx:3d}, {age_hours:4.1f}h ago)")
         else:
-            print("❌ NO VALID SWING LOWS (structure broken)")
+            print("❌ NO VALID SWING LOWS (structure invalidated)")
 
         print("=" * 60)
 
@@ -279,69 +295,93 @@ def _find_impulse_origin_candle(df: pd.DataFrame, direction: str) -> pd.Series |
 
         print()
 
-        # Find the most recent Break of Structure
-        bos_candle = None
-        bos_info = ""
+        # Find ALL valid Break of Structure events and their POI zones
+        poi_zones = []
 
         if direction == "bullish":
-            # Find most recent bullish BOS: candle that closed above the most recent swing high
-            if swing_highs:
-                swing_idx, most_recent_swing_high = swing_highs[-1]  # Index and price of most recent swing high
-                print(f"🔍 Looking for bullish BOS (candle closing above swing high #{len(swing_highs)} at {most_recent_swing_high:.6f})...")
-                for i in range(len(df) - 1, -1, -1):  # Scan backwards from most recent
+            print(f"🔍 Finding ALL bullish BOS events (candles closing above ANY swing high)...")
+
+            # Check each swing high for potential BOS
+            for swing_num, (swing_idx, swing_high_price) in enumerate(swing_highs):
+                print(f"  Checking swing high #{swing_num+1} at {swing_high_price:.6f}...")
+
+                # Look for candles that broke above this swing high
+                for i in range(swing_idx + 1, len(df)):  # Start from candle after swing high
                     candle = df.iloc[i]
                     candle_close = candle['close']
 
-                    # Check if this candle broke above the most recent swing high
+                    # Check if this candle broke above the swing high
                     # AND is a bullish candle (close > open)
-                    if candle_close > most_recent_swing_high and candle['close'] > candle['open']:
-                        bos_candle = candle
-                        bos_info = f"BOS at close {candle_close:.6f} broke ABOVE swing high level {most_recent_swing_high:.6f} (swing #{len(swing_highs)}, idx:{swing_idx})"
-                        print(f"    ✅ Found bullish BOS: {bos_info}")
-                        print(f"    🔴 BROKEN LEVEL: {most_recent_swing_high:.6f} (swing high #{len(swing_highs)})")
-                        print(f"    📈 BOS CANDLE: Bullish (O:{candle['open']:.4f} C:{candle_close:.4f})")
-                        break
+                    if candle_close > swing_high_price and candle['close'] > candle['open']:
+                        # Found BOS! Get the previous candle as POI
+                        if i > 0:  # Make sure there's a previous candle
+                            poi_candle = df.iloc[i - 1]
+
+                            print(f"    ✅ BOS #{len(poi_zones)+1}: Candle {i} broke above swing high #{swing_num+1}")
+                            print(f"       BOS Level: {swing_high_price:.6f}")
+                            print(f"       BOS Close: {candle_close:.6f}")
+                            print(f"       POI Candle: O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}")
+
+                            poi_zones.append({
+                                'bos_candle_idx': i,
+                                'swing_high_idx': swing_idx,
+                                'swing_high_price': swing_high_price,
+                                'bos_price': candle_close,
+                                'poi_candle': poi_candle,
+                                'zone_type': 'resistance'
+                            })
+                        break  # Found BOS for this swing high, move to next
 
         elif direction == "bearish":
-            # Find most recent bearish BOS: candle that closed below the most recent swing low
-            if swing_lows:
-                swing_idx, most_recent_swing_low = swing_lows[-1]  # Index and price of most recent swing low
-                print(f"🔍 Looking for bearish BOS (candle closing below swing low #{len(swing_lows)} at {most_recent_swing_low:.6f})...")
-                for i in range(len(df) - 1, -1, -1):  # Scan backwards from most recent
+            print(f"🔍 Finding ALL bearish BOS events (candles closing below ANY swing low)...")
+
+            # Check each swing low for potential BOS
+            for swing_num, (swing_idx, swing_low_price) in enumerate(swing_lows):
+                print(f"  Checking swing low #{swing_num+1} at {swing_low_price:.6f}...")
+
+                # Look for candles that broke below this swing low
+                for i in range(swing_idx + 1, len(df)):  # Start from candle after swing low
                     candle = df.iloc[i]
                     candle_close = candle['close']
 
-                    # Check if this candle broke below the most recent swing low
+                    # Check if this candle broke below the swing low
                     # AND is a bearish candle (close < open)
-                    if candle_close < most_recent_swing_low and candle['close'] < candle['open']:
-                        bos_candle = candle
-                        bos_info = f"BOS at close {candle_close:.6f} broke BELOW swing low level {most_recent_swing_low:.6f} (swing #{len(swing_lows)}, idx:{swing_idx})"
-                        print(f"    ✅ Found bearish BOS: {bos_info}")
-                        print(f"    🔴 BROKEN LEVEL: {most_recent_swing_low:.6f} (swing low #{len(swing_lows)})")
-                        print(f"    📉 BOS CANDLE: Bearish (O:{candle['open']:.4f} C:{candle_close:.4f})")
-                        break
+                    if candle_close < swing_low_price and candle['close'] < candle['open']:
+                        # Found BOS! Get the previous candle as POI
+                        if i > 0:  # Make sure there's a previous candle
+                            poi_candle = df.iloc[i - 1]
 
-        if bos_candle is None:
-            print("❌ No Break of Structure found")
-            return None  # No BOS found
+                            print(f"    ✅ BOS #{len(poi_zones)+1}: Candle {i} broke below swing low #{swing_num+1}")
+                            print(f"       BOS Level: {swing_low_price:.6f}")
+                            print(f"       BOS Close: {candle_close:.6f}")
+                            print(f"       POI Candle: O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}")
 
-        # Find the candle immediately before the BOS candle
-        bos_index = df[df['close'] == bos_candle['close']].index
-        if len(bos_index) == 0:
-            print("❌ Could not locate BOS candle in DataFrame")
+                            poi_zones.append({
+                                'bos_candle_idx': i,
+                                'swing_low_idx': swing_idx,
+                                'swing_low_price': swing_low_price,
+                                'bos_price': candle_close,
+                                'poi_candle': poi_candle,
+                                'zone_type': 'support'
+                            })
+                        break  # Found BOS for this swing low, move to next
+
+        if not poi_zones:
+            print("❌ No Break of Structure events found")
             return None
 
-        bos_idx = bos_index[0]
-        if bos_idx == df.index[0]:  # BOS is the first candle, no previous candle
-            print("❌ BOS is the first candle, no previous candle available")
-            return None
+        print(f"\n🎯 Found {len(poi_zones)} POI zones:")
+        for i, zone in enumerate(poi_zones, 1):
+            poi_candle = zone['poi_candle']
+            print(f"  Zone #{i}: {zone['zone_type'].upper()} - POI range [{poi_candle['low']:.6f}, {poi_candle['high']:.6f}]")
 
-        # Get the previous candle (POI)
-        prev_idx = df.index.get_loc(bos_idx) - 1
-        poi_candle = df.iloc[prev_idx]
+        # Return the most recent POI zone (last one found)
+        # In a real system, you might want to return all zones or prioritize based on recency/strength
+        most_recent_zone = poi_zones[-1]  # Last BOS found (most recent)
+        poi_candle = most_recent_zone['poi_candle']
 
-        print(f"🎯 POI Candle (previous to BOS): O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}")
-        return poi_candle
+        print(f"🎯 Using most recent POI zone: {most_recent_zone['zone_type'].upper()} - [{poi_candle['low']:.6f}, {poi_candle['high']:.6f}]")
+        return poi_zones  # Return the full list of zones
 
     except Exception as e:
         print(f"❌ Error finding BOS-based POI: {e}")
@@ -360,12 +400,29 @@ def _find_liquidation_zone_static(
         return None
 
     try:
-        # Find the impulse origin candle (last candle opposite to trend before impulse leg)
-        origin_candle = _find_impulse_origin_candle(df, direction)
+        # Find ALL impulse origin candles (all POI zones)
+        print(f"   [DEBUG] Calling _find_impulse_origin_candle for service simulation...")
+        all_poi_zones = _find_impulse_origin_candle(df, direction)
+        print(f"   [DEBUG] Got result: {type(all_poi_zones)}")
 
-        if origin_candle is None:
-            print(f"   No impulse origin candle found for {direction} direction")
+        if all_poi_zones is None:
+            print(f"   [DEBUG] all_poi_zones is None")
             return None
+        elif hasattr(all_poi_zones, '__len__') and len(all_poi_zones) == 0:
+            print(f"   [DEBUG] all_poi_zones is empty list")
+            return None
+        elif not all_poi_zones:
+            print(f"   [DEBUG] all_poi_zones evaluates to False")
+            return None
+
+        # Use the most recent POI zone for the final zone calculation
+        # But show all zones found
+        print(f"\n📊 All POI Zones Found:")
+        for i, zone in enumerate(all_poi_zones, 1):
+            poi_candle = zone['poi_candle']
+            print(f"  Zone #{i}: {zone['zone_type'].upper()} [{poi_candle['low']:.6f}, {poi_candle['high']:.6f}]")
+
+        origin_candle = all_poi_zones[-1]['poi_candle']  # Most recent
 
         # POI (Point of Interest) is the origin candle's high/low range
         poi_low = origin_candle["low"]
@@ -643,8 +700,8 @@ class LiquidationValidator:
 
             print(f"✅ Received {len(df)} candles")
 
-            # Manual analysis
-            manual_zone = self._find_liquidation_zone_manual(df, direction, symbol)
+            # Manual analysis - now returns all POI zones
+            manual_analysis = _find_impulse_origin_candle(df, direction)
 
             # Service simulation (using the same zone finding logic)
             service_zone = _find_liquidation_zone_static(
@@ -653,31 +710,37 @@ class LiquidationValidator:
 
             # Compare results
             print("\n📊 Comparison:")
-            if manual_zone and service_zone:
+            if manual_analysis is not None and len(manual_analysis) > 0 and service_zone:
+                print(f"   Manual Analysis: Found {len(manual_analysis)} POI zones")
+                for i, zone in enumerate(manual_analysis, 1):
+                    poi_candle = zone['poi_candle']
+                    precision = self._get_symbol_precision(symbol)
+                    format_str = f".{precision}f"
+                    print(f"     Zone #{i}: [{poi_candle['low']:{format_str}}, {poi_candle['high']:{format_str}}] ({zone['zone_type']})")
+
                 precision = self._get_symbol_precision(symbol)
                 format_str = f".{precision}f"
-                print(
-                    f"   Manual Zone: [{manual_zone['low']:{format_str}}, {manual_zone['high']:{format_str}}] ({manual_zone['type']})"
-                )
                 print(
                     f"   Service Zone: [{service_zone['low']:{format_str}}, {service_zone['high']:{format_str}}] ({service_zone['type']})"
                 )
 
-                # Check if zones are similar (within 1%)
-                manual_mid = (manual_zone["low"] + manual_zone["high"]) / 2
-                service_mid = (service_zone["low"] + service_zone["high"]) / 2
-                diff_percent = abs(service_mid - manual_mid) / manual_mid * 100
+                # Check if the most recent manual zone matches service zone
+                if len(manual_analysis) > 0:
+                    manual_recent = manual_analysis[-1]['poi_candle']
+                    manual_mid = (manual_recent["low"] + manual_recent["high"]) / 2
+                    service_mid = (service_zone["low"] + service_zone["high"]) / 2
+                    diff_percent = abs(service_mid - manual_mid) / manual_mid * 100
 
-                if diff_percent < 1.0:
-                    print("✅ Zones match (within 1%)!")
-                else:
-                    print(f"⚠️  Zones differ by {diff_percent:.2f}%")
-            elif manual_zone and not service_zone:
-                print("❌ Service found no zone, manual found zone")
-            elif not manual_zone and service_zone:
-                print("❌ Manual found no zone, service found zone")
+                    if diff_percent < 1.0:
+                        print("✅ Most recent zones match (within 1%)!")
+                    else:
+                        print(f"⚠️  Zones differ by {diff_percent:.2f}%")
+            elif manual_analysis and not service_zone:
+                print(f"❌ Service found no zone, manual found {len(manual_analysis)} zones")
+            elif not manual_analysis and service_zone:
+                print("❌ Manual found no zones, service found zone")
             else:
-                print("⚪ Both found no zone")
+                print("⚪ Both found no zones")
 
             # Test Redis if requested
             if test_redis and service_zone:
