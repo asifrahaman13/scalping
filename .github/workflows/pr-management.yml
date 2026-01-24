@@ -1,0 +1,135 @@
+name: PR Management
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted]
+
+jobs:
+  # PR Validation
+  pr-validation:
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.draft == false
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Validate PR title
+      run: |
+        TITLE="${{ github.event.pull_request.title }}"
+        if [[ ! $TITLE =~ ^(feat|fix|docs|style|refactor|test|chore)(\(.+\))?: ]]; then
+          echo "❌ PR title should follow conventional commit format:"
+          echo "   feat: add new feature"
+          echo "   fix: fix a bug"
+          echo "   docs: documentation changes"
+          echo "   style: code style changes"
+          echo "   refactor: code refactoring"
+          echo "   test: test-related changes"
+          echo "   chore: maintenance tasks"
+          exit 1
+        fi
+        echo "✅ PR title format is valid"
+
+    - name: Check PR size
+      run: |
+        CHANGED_FILES=$(git diff --name-only HEAD~1 | wc -l)
+        CHANGED_LINES=$(git diff --stat HEAD~1 | tail -1 | awk '{print $4+$6}')
+
+        if [ $CHANGED_FILES -gt 50 ]; then
+          echo "⚠️  Large PR detected: $CHANGED_FILES files changed"
+          echo "Consider breaking this into smaller PRs"
+        fi
+
+        if [ $CHANGED_LINES -gt 1000 ]; then
+          echo "⚠️  Large PR detected: ~$CHANGED_LINES lines changed"
+          echo "Consider breaking this into smaller PRs"
+        fi
+
+        echo "📊 PR Size: $CHANGED_FILES files, ~$CHANGED_LINES lines"
+
+    - name: Check for sensitive data
+      run: |
+        # Check for API keys, passwords, etc.
+        if git diff HEAD~1 | grep -i "password\|secret\|key\|token" | grep -v "placeholder\|example\|template"; then
+          echo "⚠️  Potential sensitive data found in PR"
+          echo "Please ensure no real credentials are committed"
+        else
+          echo "✅ No obvious sensitive data detected"
+        fi
+
+  # Automated Code Review
+  code-review:
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.draft == false
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: AI Code Review
+      uses: anc95/ChatGPT-CodeReview@main
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        MODEL: gpt-4
+        PROMPT: |
+          You are a senior software engineer reviewing a pull request for a trading bot application.
+          Focus on:
+          1. Code quality and best practices
+          2. Security vulnerabilities
+          3. Performance issues
+          4. Trading logic correctness
+          5. Error handling
+          6. Documentation
+
+          Be constructive and provide actionable feedback.
+
+  # Label PR based on content
+  label-pr:
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.draft == false
+
+    steps:
+    - name: Label PR based on branch
+      uses: actions/labeler@v4
+      with:
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+        configuration-path: .github/labeler.yml
+
+  # Update PR status checks
+  pr-status:
+    runs-on: ubuntu-latest
+    needs: [pr-validation, code-review]
+    if: always()
+
+    steps:
+    - name: Update PR status
+      uses: actions/github-script@v6
+      with:
+        script: |
+          const pr = context.payload.pull_request;
+          const checks = ${{ toJSON(needs) }};
+
+          let status = 'success';
+          let description = 'All checks passed';
+
+          for (const [jobName, jobResult] of Object.entries(checks)) {
+            if (jobResult.result !== 'success') {
+              status = 'failure';
+              description = `Failed: ${jobName}`;
+              break;
+            }
+          }
+
+          github.rest.repos.createCommitStatus({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            sha: pr.head.sha,
+            state: status,
+            description: description,
+            context: 'PR Validation'
+          });
