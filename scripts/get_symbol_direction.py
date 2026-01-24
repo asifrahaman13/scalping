@@ -35,6 +35,7 @@ import os
 
 # Add src to path
 import pathlib
+
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "src"))
 
 from bot.exchange.coindcx_api import CoinDCXAPI
@@ -45,15 +46,15 @@ import logging
 
 # Configure logging
 logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
+    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
+
 
 class DirectionChecker:
     def __init__(self):
         load_dotenv()
-        self.api_key = os.getenv('COINDCX_API_KEY')
-        self.api_secret = os.getenv('COINDCX_API_SECRET')
+        self.api_key = os.getenv("COINDCX_API_KEY")
+        self.api_secret = os.getenv("COINDCX_API_SECRET")
 
         if not self.api_key or not self.api_secret:
             raise ValueError("API credentials not found in .env file")
@@ -62,22 +63,21 @@ class DirectionChecker:
             api_key=self.api_key,
             api_secret=self.api_secret,
             base_url="https://api.coindcx.com",
-            logger=logging.getLogger('direction_checker'),
+            logger=logging.getLogger("direction_checker"),
             use_futures=True,
-            config={}
+            config={},
         )
 
         # Redis setup
         self.redis_client = redis.Redis(
-            host="localhost",
-            port=6379,
-            db=0,
-            decode_responses=True
+            host="localhost", port=6379, db=0, decode_responses=True
         )
 
         self.candles_required = 70  # Use 70 candles for analysis
 
-    async def get_symbol_direction(self, symbol: str, timeframe: str = "30m", use_redis: bool = True) -> str:
+    async def get_symbol_direction(
+        self, symbol: str, timeframe: str = "30m", use_redis: bool = True
+    ) -> str:
         """
         Determine market direction and find POIs for a symbol.
 
@@ -106,13 +106,13 @@ class DirectionChecker:
             # Fetch candle data
             print(f"📡 Fetching {self.candles_required} candles...")
             df = await self.api.get_klines(
-                pair=symbol,
-                interval=timeframe,
-                limit=self.candles_required
+                pair=symbol, interval=timeframe, limit=self.candles_required
             )
 
             if df.empty or len(df) < self.candles_required:
-                print(f"❌ Insufficient data: {len(df) if not df.empty else 0} candles received")
+                print(
+                    f"❌ Insufficient data: {len(df) if not df.empty else 0} candles received"
+                )
                 return "insufficient_data"
 
             print(f"✅ Received {len(df)} candles")
@@ -120,7 +120,9 @@ class DirectionChecker:
             print(f"📊 Current price: {df.iloc[-1]['close']:.6f}")
 
             # Apply market structure analysis
-            direction = self._analyze_market_structure(df, symbol, timeframe, redis_direction)
+            direction = self._analyze_market_structure(
+                df, symbol, timeframe, redis_direction
+            )
 
             print("\n" + "=" * 60)
             print(f"🎯 FINAL RESULT: {symbol} is {direction.upper()}")
@@ -132,7 +134,9 @@ class DirectionChecker:
             print(f"❌ Error analyzing {symbol}: {e}")
             return "error"
 
-    def _analyze_market_structure(self, df: pd.DataFrame, symbol: str, timeframe: str, redis_direction: str = None) -> str:
+    def _analyze_market_structure(
+        self, df: pd.DataFrame, symbol: str, timeframe: str, redis_direction: str = None
+    ) -> str:
         """
         Analyze market structure using swing detection + validity logic (same as Service B).
         """
@@ -141,7 +145,9 @@ class DirectionChecker:
         # Step 1: Find swing points (same as liquidation service)
         swing_highs, swing_lows = self._find_swing_points(df)
 
-        print(f"   📊 Found {len(swing_highs)} swing highs, {len(swing_lows)} swing lows")
+        print(
+            f"   📊 Found {len(swing_highs)} swing highs, {len(swing_lows)} swing lows"
+        )
 
         # Step 2: Check both bullish and bearish structure patterns
         # Bullish pattern: Higher highs + Unbroken lows
@@ -188,30 +194,42 @@ class DirectionChecker:
         bullish_score = len(bullish_highs) + len(bullish_lows)
         bearish_score = len(bearish_highs) + len(bearish_lows)
 
-        print(f"   📊 Bullish Pattern: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total")
-        print(f"   📊 Bearish Pattern: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total")
+        print(
+            f"   📊 Bullish Pattern: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total"
+        )
+        print(
+            f"   📊 Bearish Pattern: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total"
+        )
 
         # Determine direction based on which pattern has more valid levels
         if bullish_score > bearish_score and bullish_score >= 3:
             direction = "bullish"
             valid_highs = bullish_highs
             valid_lows = bullish_lows
-            print(f"\n✅ RESULT: BULLISH structure (stronger pattern: {bullish_score} vs {bearish_score})")
+            print(
+                f"\n✅ RESULT: BULLISH structure (stronger pattern: {bullish_score} vs {bearish_score})"
+            )
         elif bearish_score > bullish_score and bearish_score >= 3:
             direction = "bearish"
             valid_highs = bearish_highs
             valid_lows = bearish_lows
-            print(f"\n❌ RESULT: BEARISH structure (stronger pattern: {bearish_score} vs {bullish_score})")
+            print(
+                f"\n❌ RESULT: BEARISH structure (stronger pattern: {bearish_score} vs {bullish_score})"
+            )
         else:
             direction = "ranged"
             valid_highs = []
             valid_lows = []
-            print(f"\n🟡 RESULT: RANGED structure (no clear pattern dominance: {bullish_score} vs {bearish_score})")
+            print(
+                f"\n🟡 RESULT: RANGED structure (no clear pattern dominance: {bullish_score} vs {bearish_score})"
+            )
 
         # Step 3: Find structure breaks and POIs if we have a clear direction
         pois = []
         if direction in ["bullish", "bearish"]:
-            pois = self._find_structure_breaks_and_pois(df, valid_highs, valid_lows, direction)
+            pois = self._find_structure_breaks_and_pois(
+                df, valid_highs, valid_lows, direction
+            )
 
         # Count valid points
         num_valid_highs = len(valid_highs)
@@ -227,10 +245,12 @@ class DirectionChecker:
 
         # Show all valid highs
         if valid_highs:
-            pattern_type = "higher highs" if direction == "bullish" else "unbroken highs"
+            pattern_type = (
+                "higher highs" if direction == "bullish" else "unbroken highs"
+            )
             print(f"   📈 Valid Swing Highs ({pattern_type}):")
             for i, (idx, price) in enumerate(valid_highs):
-                print(f"      #{i+1:2d}: Price {price:.6f} at candle {idx:3d}")
+                print(f"      #{i + 1:2d}: Price {price:.6f} at candle {idx:3d}")
         else:
             print("   📈 No valid swing highs found")
 
@@ -239,7 +259,7 @@ class DirectionChecker:
             pattern_type = "unbroken lows" if direction == "bullish" else "lower lows"
             print(f"   📉 Valid Swing Lows ({pattern_type}):")
             for i, (idx, price) in enumerate(valid_lows):
-                print(f"      #{i+1:2d}: Price {price:.6f} at candle {idx:3d}")
+                print(f"      #{i + 1:2d}: Price {price:.6f} at candle {idx:3d}")
         else:
             print("   📉 No valid swing lows found")
 
@@ -247,8 +267,12 @@ class DirectionChecker:
         if pois:
             print(f"\n🎯 POTENTIAL AREAS OF INTEREST ({len(pois)} zones):")
             for i, poi in enumerate(pois):
-                print(f"   #{i+1}: Candle {poi['poi_candle_idx']:3d} | Range: {poi['poi_price_range'][0]:.6f} - {poi['poi_price_range'][1]:.6f}")
-                print(f"       Break at candle {poi['break_candle_idx']:3d} above/below level {poi['break_level']:.6f} ({poi['direction']})")
+                print(
+                    f"   #{i + 1}: Candle {poi['poi_candle_idx']:3d} | Range: {poi['poi_price_range'][0]:.6f} - {poi['poi_price_range'][1]:.6f}"
+                )
+                print(
+                    f"       Break at candle {poi['break_candle_idx']:3d} above/below level {poi['break_level']:.6f} ({poi['direction']})"
+                )
         else:
             print("\n🎯 No potential areas of interest found")
 
@@ -284,7 +308,9 @@ class DirectionChecker:
 
         return swing_highs, swing_lows
 
-    def _find_structure_breaks_and_pois(self, df: pd.DataFrame, valid_highs: list, valid_lows: list, direction: str) -> list:
+    def _find_structure_breaks_and_pois(
+        self, df: pd.DataFrame, valid_highs: list, valid_lows: list, direction: str
+    ) -> list:
         """Find structure breaks and their preceding POIs."""
         pois = []
 
@@ -299,13 +325,18 @@ class DirectionChecker:
                         # The candle immediately before it is the POI
                         if i > 0:
                             poi_candle = df.iloc[i - 1]
-                            pois.append({
-                                'poi_candle_idx': i - 1,
-                                'poi_price_range': [poi_candle['low'], poi_candle['high']],
-                                'break_candle_idx': i,
-                                'break_level': swing_price,
-                                'direction': 'bullish'
-                            })
+                            pois.append(
+                                {
+                                    "poi_candle_idx": i - 1,
+                                    "poi_price_range": [
+                                        poi_candle["low"],
+                                        poi_candle["high"],
+                                    ],
+                                    "break_candle_idx": i,
+                                    "break_level": swing_price,
+                                    "direction": "bullish",
+                                }
+                            )
                         break  # Only take the first (most recent) break for each swing
 
         elif direction == "bearish":
@@ -319,13 +350,18 @@ class DirectionChecker:
                         # The candle immediately before it is the POI
                         if i > 0:
                             poi_candle = df.iloc[i - 1]
-                            pois.append({
-                                'poi_candle_idx': i - 1,
-                                'poi_price_range': [poi_candle['low'], poi_candle['high']],
-                                'break_candle_idx': i,
-                                'break_level': swing_price,
-                                'direction': 'bearish'
-                            })
+                            pois.append(
+                                {
+                                    "poi_candle_idx": i - 1,
+                                    "poi_price_range": [
+                                        poi_candle["low"],
+                                        poi_candle["high"],
+                                    ],
+                                    "break_candle_idx": i,
+                                    "break_level": swing_price,
+                                    "direction": "bearish",
+                                }
+                            )
                         break  # Only take the first (most recent) break for each swing
 
         return pois
@@ -339,11 +375,14 @@ class DirectionChecker:
             if direction_data:
                 # Service A stores direction data as JSON
                 import json
-                data = json.loads(direction_data)
-                direction = data.get('direction')
-                timestamp = data.get('timestamp')
 
-                print(f"✅ Direction data found: {direction.upper()} (from {timestamp})")
+                data = json.loads(direction_data)
+                direction = data.get("direction")
+                timestamp = data.get("timestamp")
+
+                print(
+                    f"✅ Direction data found: {direction.upper()} (from {timestamp})"
+                )
                 return direction
             else:
                 print(f"❌ No direction data found in Redis for {symbol}")
@@ -355,14 +394,27 @@ class DirectionChecker:
 
 
 async def main():
-    parser = argparse.ArgumentParser(description="Check market direction for any symbol")
-    parser.add_argument("--symbol", required=True, help="Trading symbol (e.g., BTCUSDT)")
-    parser.add_argument("--timeframe", default="30m", choices=["1m", "5m", "15m", "30m", "1h", "4h", "1d"],
-                       help="Timeframe for analysis (default: 30m)")
-    parser.add_argument("--use-redis", action="store_true", default=True,
-                       help="Read direction from Redis (Service A pipeline)")
-    parser.add_argument("--no-redis", action="store_true",
-                       help="Don't use Redis, analyze from scratch")
+    parser = argparse.ArgumentParser(
+        description="Check market direction for any symbol"
+    )
+    parser.add_argument(
+        "--symbol", required=True, help="Trading symbol (e.g., BTCUSDT)"
+    )
+    parser.add_argument(
+        "--timeframe",
+        default="30m",
+        choices=["1m", "5m", "15m", "30m", "1h", "4h", "1d"],
+        help="Timeframe for analysis (default: 30m)",
+    )
+    parser.add_argument(
+        "--use-redis",
+        action="store_true",
+        default=True,
+        help="Read direction from Redis (Service A pipeline)",
+    )
+    parser.add_argument(
+        "--no-redis", action="store_true", help="Don't use Redis, analyze from scratch"
+    )
 
     args = parser.parse_args()
 
@@ -374,7 +426,9 @@ async def main():
 
     try:
         checker = DirectionChecker()
-        direction = await checker.get_symbol_direction(args.symbol.upper(), args.timeframe, use_redis)
+        direction = await checker.get_symbol_direction(
+            args.symbol.upper(), args.timeframe, use_redis
+        )
 
         # Exit with different codes based on direction for scripting
         if direction == "bullish":

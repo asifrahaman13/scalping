@@ -74,7 +74,7 @@ class DirectionService:
         self.timeframe = "30m"  # 30-minute candles for market structure
 
         # Direction determination parameters
-        self.candles_required = self.config['redis']['validation_candles']
+        self.candles_required = self.config["redis"]["validation_candles"]
         self.structure_lookback = 20  # Candles to check for structure breaks
 
         # API setup (for data fetching)
@@ -181,15 +181,25 @@ class DirectionService:
                 return "ranged"
 
             # Analyze market direction using direction-specific swing filtering
-            direction, filtered_highs, filtered_lows = self._analyze_market_direction_from_filtered_swings(df, symbol)
+            direction, filtered_highs, filtered_lows = (
+                self._analyze_market_direction_from_filtered_swings(df, symbol)
+            )
 
             # Debug: Check variables immediately after analysis
-            self.logger.debug(f"[{symbol}] Analysis complete: direction={direction}, highs={len(filtered_highs)}, lows={len(filtered_lows)}")
-            self.logger.debug(f"[{symbol}] filtered_highs type: {type(filtered_highs)}, content: {filtered_highs}")
-            self.logger.debug(f"[{symbol}] filtered_lows type: {type(filtered_lows)}, content: {filtered_lows}")
+            self.logger.debug(
+                f"[{symbol}] Analysis complete: direction={direction}, highs={len(filtered_highs)}, lows={len(filtered_lows)}"
+            )
+            self.logger.debug(
+                f"[{symbol}] filtered_highs type: {type(filtered_highs)}, content: {filtered_highs}"
+            )
+            self.logger.debug(
+                f"[{symbol}] filtered_lows type: {type(filtered_lows)}, content: {filtered_lows}"
+            )
 
             # Debug: Check variables before publishing
-            self.logger.debug(f"[{symbol}] About to publish: direction={direction}, highs={len(filtered_highs)}, lows={len(filtered_lows)}")
+            self.logger.debug(
+                f"[{symbol}] About to publish: direction={direction}, highs={len(filtered_highs)}, lows={len(filtered_lows)}"
+            )
             if filtered_highs:
                 self.logger.debug(f"[{symbol}] First high: {filtered_highs[0]}")
             if filtered_lows:
@@ -197,9 +207,14 @@ class DirectionService:
 
             # Publish direction data with filtered swings to Redis
             import time
-            call_id = f"{symbol}_{int(time.time()*1000)}"
-            self.logger.debug(f"[{symbol}] Publishing filtered swings: {len(filtered_highs)} highs, {len(filtered_lows)} lows (call_id: {call_id})")
-            await self._publish_direction_data(symbol, direction, df, filtered_highs, filtered_lows, call_id)
+
+            call_id = f"{symbol}_{int(time.time() * 1000)}"
+            self.logger.debug(
+                f"[{symbol}] Publishing filtered swings: {len(filtered_highs)} highs, {len(filtered_lows)} lows (call_id: {call_id})"
+            )
+            await self._publish_direction_data(
+                symbol, direction, df, filtered_highs, filtered_lows, call_id
+            )
 
             return direction
 
@@ -207,7 +222,9 @@ class DirectionService:
             self.logger.error(f"[{symbol}] Error analyzing market structure: {e}")
             return "ranged"
 
-    def _filter_swings_by_structure(self, df: pd.DataFrame, symbol: str, direction: str = "bullish") -> tuple:
+    def _filter_swings_by_structure(
+        self, df: pd.DataFrame, symbol: str, direction: str = "bullish"
+    ) -> tuple:
         """Filter swings using direction-specific logic like Service B."""
         swing_highs, swing_lows = self._find_swing_points(df)
 
@@ -262,68 +279,108 @@ class DirectionService:
                 if is_valid:
                     filtered_lows.append((idx, low_price))
 
-        self.logger.debug(f"[{symbol}] Filtered swings ({direction}): {len(filtered_highs)} highs, {len(filtered_lows)} lows")
+        self.logger.debug(
+            f"[{symbol}] Filtered swings ({direction}): {len(filtered_highs)} highs, {len(filtered_lows)} lows"
+        )
         return filtered_highs, filtered_lows
 
-    def _analyze_market_direction_from_filtered_swings(self, df: pd.DataFrame, symbol: str) -> tuple:
+    def _analyze_market_direction_from_filtered_swings(
+        self, df: pd.DataFrame, symbol: str
+    ) -> tuple:
         """Analyze market direction using bullish/bearish criteria comparison."""
         # Find raw swing points
         swing_highs, swing_lows = self._find_swing_points(df)
 
-        self.logger.debug(f"[{symbol}] Found raw swings: {len(swing_highs)} highs, {len(swing_lows)} lows")
+        self.logger.debug(
+            f"[{symbol}] Found raw swings: {len(swing_highs)} highs, {len(swing_lows)} lows"
+        )
         if swing_highs:
             self.logger.debug(f"[{symbol}] Sample swing high: {swing_highs[0]}")
         if swing_lows:
             self.logger.debug(f"[{symbol}] Sample swing low: {swing_lows[0]}")
 
         # Apply bullish criteria
-        bullish_highs, bullish_lows = self._apply_bullish_criteria(df, swing_highs, swing_lows)
+        bullish_highs, bullish_lows = self._apply_bullish_criteria(
+            df, swing_highs, swing_lows
+        )
         bullish_score = len(bullish_highs) + len(bullish_lows)
 
         # Apply bearish criteria
-        bearish_highs, bearish_lows = self._apply_bearish_criteria(df, swing_highs, swing_lows)
+        bearish_highs, bearish_lows = self._apply_bearish_criteria(
+            df, swing_highs, swing_lows
+        )
         bearish_score = len(bearish_highs) + len(bearish_lows)
 
-        self.logger.info(f"[{symbol}] Swing counts - Total highs: {len(swing_highs)}, Total lows: {len(swing_lows)}")
-        self.logger.info(f"[{symbol}] Bullish criteria - {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total")
-        self.logger.info(f"[{symbol}] Bearish criteria - {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total")
-        self.logger.debug(f"[{symbol}] Criteria comparison: bullish={bullish_score}, bearish={bearish_score}")
+        self.logger.info(
+            f"[{symbol}] Swing counts - Total highs: {len(swing_highs)}, Total lows: {len(swing_lows)}"
+        )
+        self.logger.info(
+            f"[{symbol}] Bullish criteria - {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total"
+        )
+        self.logger.info(
+            f"[{symbol}] Bearish criteria - {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total"
+        )
+        self.logger.debug(
+            f"[{symbol}] Criteria comparison: bullish={bullish_score}, bearish={bearish_score}"
+        )
 
         # Select the direction with more valid swings
         if bullish_score > bearish_score:
             direction = "bullish"
             filtered_highs = bullish_highs
             filtered_lows = bullish_lows
-            self.logger.info(f"[{symbol}] MARKET CLASSIFICATION: BULLISH (bullish criteria fit better: {bullish_score} vs {bearish_score})")
-            self.logger.debug(f"[{symbol}] Selected bullish swings: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score}")
+            self.logger.info(
+                f"[{symbol}] MARKET CLASSIFICATION: BULLISH (bullish criteria fit better: {bullish_score} vs {bearish_score})"
+            )
+            self.logger.debug(
+                f"[{symbol}] Selected bullish swings: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score}"
+            )
             self.logger.debug(f"[{symbol}] Bullish filtered_highs: {bullish_highs}")
             self.logger.debug(f"[{symbol}] Bullish filtered_lows: {bullish_lows}")
         elif bearish_score > bullish_score:
             direction = "bearish"
             filtered_highs = bearish_highs
             filtered_lows = bearish_lows
-            self.logger.info(f"[{symbol}] MARKET CLASSIFICATION: BEARISH (bearish criteria fit better: {bearish_score} vs {bullish_score})")
-            self.logger.debug(f"[{symbol}] Selected bearish swings: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score}")
+            self.logger.info(
+                f"[{symbol}] MARKET CLASSIFICATION: BEARISH (bearish criteria fit better: {bearish_score} vs {bullish_score})"
+            )
+            self.logger.debug(
+                f"[{symbol}] Selected bearish swings: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score}"
+            )
             self.logger.debug(f"[{symbol}] Bearish filtered_highs: {bearish_highs}")
             self.logger.debug(f"[{symbol}] Bearish filtered_lows: {bearish_lows}")
         else:
             direction = "ranged"
             filtered_highs = []
             filtered_lows = []
-            self.logger.info(f"[{symbol}] MARKET CLASSIFICATION: RANGED (criteria equal: {bullish_score} vs {bearish_score})")
-            self.logger.debug(f"[{symbol}] No clear direction - scores tied at {bullish_score}")
-            self.logger.debug(f"[{symbol}] Bullish would have: {len(bullish_highs)} highs, {len(bullish_lows)} lows")
-            self.logger.debug(f"[{symbol}] Bearish would have: {len(bearish_highs)} highs, {len(bearish_lows)} lows")
+            self.logger.info(
+                f"[{symbol}] MARKET CLASSIFICATION: RANGED (criteria equal: {bullish_score} vs {bearish_score})"
+            )
+            self.logger.debug(
+                f"[{symbol}] No clear direction - scores tied at {bullish_score}"
+            )
+            self.logger.debug(
+                f"[{symbol}] Bullish would have: {len(bullish_highs)} highs, {len(bullish_lows)} lows"
+            )
+            self.logger.debug(
+                f"[{symbol}] Bearish would have: {len(bearish_highs)} highs, {len(bearish_lows)} lows"
+            )
 
-        self.logger.debug(f"[{symbol}] Returning direction={direction}, highs={len(filtered_highs)}, lows={len(filtered_lows)}")
+        self.logger.debug(
+            f"[{symbol}] Returning direction={direction}, highs={len(filtered_highs)}, lows={len(filtered_lows)}"
+        )
         return direction, filtered_highs, filtered_lows
 
-    def _apply_bullish_criteria(self, df: pd.DataFrame, swing_highs: list, swing_lows: list) -> tuple:
+    def _apply_bullish_criteria(
+        self, df: pd.DataFrame, swing_highs: list, swing_lows: list
+    ) -> tuple:
         """Apply bullish market criteria for swing filtering."""
         bullish_highs = []
         bullish_lows = []
 
-        self.logger.debug(f"Bullish criteria input: {len(swing_highs)} highs, {len(swing_lows)} lows")
+        self.logger.debug(
+            f"Bullish criteria input: {len(swing_highs)} highs, {len(swing_lows)} lows"
+        )
 
         # Filter swing highs: each high should have no previous highs higher than it (higher highs)
         for i, (idx, high_price) in enumerate(swing_highs, 1):
@@ -351,10 +408,14 @@ class DirectionService:
             if unbroken:
                 bullish_lows.append((idx, low_price))
 
-        self.logger.debug(f"Bullish criteria output: {len(bullish_highs)} highs, {len(bullish_lows)} lows")
+        self.logger.debug(
+            f"Bullish criteria output: {len(bullish_highs)} highs, {len(bullish_lows)} lows"
+        )
         return bullish_highs, bullish_lows
 
-    def _apply_bearish_criteria(self, df: pd.DataFrame, swing_highs: list, swing_lows: list) -> tuple:
+    def _apply_bearish_criteria(
+        self, df: pd.DataFrame, swing_highs: list, swing_lows: list
+    ) -> tuple:
         """Apply bearish market criteria for swing filtering."""
         bearish_highs = []
         bearish_lows = []
@@ -387,8 +448,13 @@ class DirectionService:
         return bearish_highs, bearish_lows
 
     async def _publish_direction_data(
-        self, symbol: str, direction: str, df: pd.DataFrame,
-        filtered_highs: list, filtered_lows: list, call_id: str = None
+        self,
+        symbol: str,
+        direction: str,
+        df: pd.DataFrame,
+        filtered_highs: list,
+        filtered_lows: list,
+        call_id: str = None,
     ) -> None:
         """
         Publish direction data and filtered swings to Redis for Service B to consume.
@@ -408,8 +474,12 @@ class DirectionService:
             self.logger.debug(debug_msg)
 
             # Convert tuples to dicts
-            highs_dict = [{"index": idx, "price": float(price)} for idx, price in filtered_highs]
-            lows_dict = [{"index": idx, "price": float(price)} for idx, price in filtered_lows]
+            highs_dict = [
+                {"index": idx, "price": float(price)} for idx, price in filtered_highs
+            ]
+            lows_dict = [
+                {"index": idx, "price": float(price)} for idx, price in filtered_lows
+            ]
 
             self.logger.debug(f"[{symbol}] Converted highs_dict: {highs_dict}")
             self.logger.debug(f"[{symbol}] Converted lows_dict: {lows_dict}")
@@ -432,7 +502,9 @@ class DirectionService:
                 },
             }
 
-            self.logger.info(f"[{symbol}] Direction data preparing is: {direction_data}")
+            self.logger.info(
+                f"[{symbol}] Direction data preparing is: {direction_data}"
+            )
 
             debug_msg = f"[{symbol}] Direction data prepared: highs={len(direction_data['filtered_highs'])}, lows={len(direction_data['filtered_lows'])}"
             if call_id:
@@ -440,43 +512,53 @@ class DirectionService:
             self.logger.debug(debug_msg)
 
             # Double-check before storing
-            self.logger.debug(f"[{symbol}] Final check - direction_data highs: {len(direction_data['filtered_highs'])}, lows: {len(direction_data['filtered_lows'])}")
-            if direction_data['filtered_highs']:
-                self.logger.debug(f"[{symbol}] Sample final high: {direction_data['filtered_highs'][0]}")
+            self.logger.debug(
+                f"[{symbol}] Final check - direction_data highs: {len(direction_data['filtered_highs'])}, lows: {len(direction_data['filtered_lows'])}"
+            )
+            if direction_data["filtered_highs"]:
+                self.logger.debug(
+                    f"[{symbol}] Sample final high: {direction_data['filtered_highs'][0]}"
+                )
 
             # Publish to Redis - only if we have better swing data than existing
             redis_key = self._get_redis_key(symbol)
-            new_highs = len(direction_data['filtered_highs'])
-            new_lows = len(direction_data['filtered_lows'])
+            new_highs = len(direction_data["filtered_highs"])
+            new_lows = len(direction_data["filtered_lows"])
 
             should_update = True
             try:
                 existing_data = await self.redis_client.get(redis_key)
                 if existing_data:
                     existing = json.loads(existing_data)
-                    existing_highs = len(existing.get('filtered_highs', []))
-                    existing_lows = len(existing.get('filtered_lows', []))
+                    existing_highs = len(existing.get("filtered_highs", []))
+                    existing_lows = len(existing.get("filtered_lows", []))
                     existing_total = existing_highs + existing_lows
                     new_total = new_highs + new_lows
 
                     # Only update if new data has more swings, or if existing has none
                     if new_total < existing_total and existing_total > 0:
                         should_update = False
-                        self.logger.info(f"[{symbol}] Keeping existing data ({existing_highs}h {existing_lows}l) instead of new data ({new_highs}h {new_lows}l)")
+                        self.logger.info(
+                            f"[{symbol}] Keeping existing data ({existing_highs}h {existing_lows}l) instead of new data ({new_highs}h {new_lows}l)"
+                        )
                     elif new_total == existing_total and existing_total > 0:
                         should_update = False
-                        self.logger.debug(f"[{symbol}] Keeping existing data (same swing count: {new_total})")
+                        self.logger.debug(
+                            f"[{symbol}] Keeping existing data (same swing count: {new_total})"
+                        )
             except Exception as e:
                 self.logger.debug(f"[{symbol}] Error checking existing data: {e}")
 
             if should_update:
                 json_data = json.dumps(direction_data)
-                self.logger.debug(f"[{symbol}] Storing JSON data: filtered_highs={new_highs}, json_length={len(json_data)}")
-                await self.redis_client.setex(
-                    redis_key, self.direction_ttl, json_data
+                self.logger.debug(
+                    f"[{symbol}] Storing JSON data: filtered_highs={new_highs}, json_length={len(json_data)}"
                 )
+                await self.redis_client.setex(redis_key, self.direction_ttl, json_data)
             else:
-                self.logger.debug(f"[{symbol}] Skipping Redis update - existing data is better")
+                self.logger.debug(
+                    f"[{symbol}] Skipping Redis update - existing data is better"
+                )
 
             self.logger.info(
                 f"📤 [{symbol}] Published direction: {direction.upper()} (TTL: {self.direction_ttl}s)"
@@ -527,8 +609,10 @@ class DirectionService:
         exceptions = []
 
         for i in range(0, len(self.symbols), batch_size):
-            batch = self.symbols[i:i + batch_size]
-            self.logger.debug(f"Processing batch {i//batch_size + 1}: {len(batch)} symbols")
+            batch = self.symbols[i : i + batch_size]
+            self.logger.debug(
+                f"Processing batch {i // batch_size + 1}: {len(batch)} symbols"
+            )
 
             tasks = [self._analyze_symbol(symbol) for symbol in batch]
             results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -538,10 +622,14 @@ class DirectionService:
             exceptions.extend(batch_exceptions)
 
             if batch_exceptions:
-                self.logger.warning(f"⚠️  {len(batch_exceptions)} exceptions in batch {i//batch_size + 1}")
+                self.logger.warning(
+                    f"⚠️  {len(batch_exceptions)} exceptions in batch {i // batch_size + 1}"
+                )
 
         if exceptions:
-            self.logger.warning(f"⚠️  {len(exceptions)} total exceptions during analysis cycle")
+            self.logger.warning(
+                f"⚠️  {len(exceptions)} total exceptions during analysis cycle"
+            )
 
         cycle_time = time.time() - start_time
         self.logger.info(

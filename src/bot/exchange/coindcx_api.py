@@ -974,7 +974,6 @@ class CoinDCXAPI:
         body = None  # Initialize to avoid linter error
         instrument_pair = pair  # Initialize to avoid linter error
 
-
         try:
             # Convert symbol to pair format if needed
             if (
@@ -1488,7 +1487,7 @@ class CoinDCXAPI:
             )
 
             return response  # pyright: ignore[reportReturnType]
-        
+
         except Exception as e:
             self.logger.error(f"Error fetching open positions: {e}")
             return []

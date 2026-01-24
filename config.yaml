@@ -604,6 +604,27 @@ strategy:
     # Pattern detection parameters
     consolidation_distance_tolerance: 0.01  # 1.0% tolerance for consolidation detection at VAL/VAH (relaxed from 0.5% for better signal generation)
 
+  smart_money_execution:
+    # SMC Execution Service Parameters (Service C)
+    enabled: true
+
+    # Data requirements
+    candles_required: 10  # Total candles to fetch (includes current forming candle)
+    analysis_candles: 8   # Candles to use for pattern analysis (excluding current forming candle)
+
+    # Pattern detection
+    pattern_detection_lookback: 2  # Candles to scan for reversal patterns (ONLY most recent 3 candles)
+
+# Wick validation applied to previous 5 candles + failed auction check
+    min_wick_ratio: 0.0  # Minimum wick ratio for valid swing points (0.0 = 0%)
+
+    # Confirmation parameters
+    confirmation_margin_percent: 0.0015  # 0.15% above wick level for Candle B confirmation
+    wick_respect_tolerance: 0.0  # 0.00% tolerance for wick respect validation
+
+    # Execution timeframe
+    execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
+
   smart_money_strategy:
     enabled: true  # Enable High Frequency VWAP strategy
 

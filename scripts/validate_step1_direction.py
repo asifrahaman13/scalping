@@ -100,7 +100,9 @@ class DirectionValidator:
             decode_responses=True,
         )
 
-    def _analyze_market_structure_manual(self, df: pd.DataFrame, symbol: str, timeframe: str, limit: int = 250) -> str:
+    def _analyze_market_structure_manual(
+        self, df: pd.DataFrame, symbol: str, timeframe: str, limit: int = 250
+    ) -> str:
         """
         Manual implementation of market structure analysis for validation.
         This mirrors the logic in DirectionService but with detailed logging.
@@ -108,9 +110,11 @@ class DirectionValidator:
         print(f"\n🔍 Manual Market Structure Analysis for {symbol}")
         print("=" * 60)
 
-        validation_candles = self.config['redis']['validation_candles']
+        validation_candles = self.config["redis"]["validation_candles"]
         if len(df) < validation_candles:
-            print(f"❌ Insufficient data: {len(df)} candles (need {validation_candles})")
+            print(
+                f"❌ Insufficient data: {len(df)} candles (need {validation_candles})"
+            )
             return "insufficient_data"
 
         # Display recent candles
@@ -143,45 +147,57 @@ class DirectionValidator:
 
         # Print all raw swing highs
         if raw_highs:
-            print(f"\n📈 ALL RAW SWING HIGHS:")
+            print("\n📈 ALL RAW SWING HIGHS:")
             for i, (idx, price) in enumerate(raw_highs, 1):
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
                 print(f"  High #{i}: {price:.4f} at candle index {idx}")
 
         # Print all raw swing lows
         if raw_lows:
-            print(f"\n📉 ALL RAW SWING LOWS:")
+            print("\n📉 ALL RAW SWING LOWS:")
             for i, (idx, price) in enumerate(raw_lows, 1):
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
                 print(f"  Low #{i}: {price:.4f} at candle index {idx}")
 
         # Apply both bullish and bearish criteria to determine which fits better
-        print(f"\n🔍 TESTING BULLISH CRITERIA:")
-        bullish_highs, bullish_lows = self._apply_bullish_criteria(df, raw_highs, raw_lows)
+        print("\n🔍 TESTING BULLISH CRITERIA:")
+        bullish_highs, bullish_lows = self._apply_bullish_criteria(
+            df, raw_highs, raw_lows
+        )
 
-        print(f"\n🔍 TESTING BEARISH CRITERIA:")
-        bearish_highs, bearish_lows = self._apply_bearish_criteria(df, raw_highs, raw_lows)
+        print("\n🔍 TESTING BEARISH CRITERIA:")
+        bearish_highs, bearish_lows = self._apply_bearish_criteria(
+            df, raw_highs, raw_lows
+        )
 
         # Compare which direction has more valid swings
         bullish_score = len(bullish_highs) + len(bullish_lows)
         bearish_score = len(bearish_highs) + len(bearish_lows)
 
-        print(f"\n📊 CRITERIA COMPARISON:")
-        print(f"  Bullish criteria: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total")
-        print(f"  Bearish criteria: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total")
+        print("\n📊 CRITERIA COMPARISON:")
+        print(
+            f"  Bullish criteria: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total"
+        )
+        print(
+            f"  Bearish criteria: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total"
+        )
 
         if bullish_score > bearish_score:
             direction = "bullish"
             filtered_highs = bullish_highs
             filtered_lows = bullish_lows
             criteria_type = "bullish"
-            print(f"  ✅ BULLISH criteria fit better ({bullish_score} vs {bearish_score})")
+            print(
+                f"  ✅ BULLISH criteria fit better ({bullish_score} vs {bearish_score})"
+            )
         elif bearish_score > bullish_score:
             direction = "bearish"
             filtered_highs = bearish_highs
             filtered_lows = bearish_lows
             criteria_type = "bearish"
-            print(f"  ✅ BEARISH criteria fit better ({bearish_score} vs {bullish_score})")
+            print(
+                f"  ✅ BEARISH criteria fit better ({bearish_score} vs {bullish_score})"
+            )
         else:
             direction = "ranged"
             filtered_highs = []
@@ -189,13 +205,15 @@ class DirectionValidator:
             criteria_type = "none"
             print(f"  🟡 Both criteria equal ({bullish_score}) - RANGED")
 
-        print(f"\n📊 Selected {criteria_type} criteria: {len(filtered_highs)} highs, {len(filtered_lows)} lows")
+        print(
+            f"\n📊 Selected {criteria_type} criteria: {len(filtered_highs)} highs, {len(filtered_lows)} lows"
+        )
 
         # Print valid swing highs and lows based on selected criteria
         if filtered_highs:
             criteria_desc = {
                 "bullish": "no previous higher (higher highs)",
-                "bearish": "no subsequent higher (unbroken resistance)"
+                "bearish": "no subsequent higher (unbroken resistance)",
             }.get(criteria_type, "selected criteria")
             print(f"\n✅ VALID SWING HIGHS ({criteria_desc}):")
             for i, (idx, price) in enumerate(filtered_highs, 1):
@@ -205,81 +223,105 @@ class DirectionValidator:
         if filtered_lows:
             criteria_desc = {
                 "bullish": "no subsequent lower (unbroken support)",
-                "bearish": "no previous lower (lower lows)"
+                "bearish": "no previous lower (lower lows)",
             }.get(criteria_type, "selected criteria")
             print(f"\n✅ VALID SWING LOWS ({criteria_desc}):")
             for i, (idx, price) in enumerate(filtered_lows, 1):
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
                 print(f"  #{i}:   {price:.4f}  (candle {idx}, {hours_ago:.1f}h ago)")
 
-        print(f"\n🟡 RESULT: {direction.upper()} (selected {criteria_type} criteria: {len(filtered_highs)} highs, {len(filtered_lows)} lows)")
+        print(
+            f"\n🟡 RESULT: {direction.upper()} (selected {criteria_type} criteria: {len(filtered_highs)} highs, {len(filtered_lows)} lows)"
+        )
         return direction
 
-    def _apply_bullish_criteria(self, df: pd.DataFrame, raw_highs: list, raw_lows: list) -> tuple:
+    def _apply_bullish_criteria(
+        self, df: pd.DataFrame, raw_highs: list, raw_lows: list
+    ) -> tuple:
         """Apply bullish market criteria for swing filtering."""
         bullish_highs = []
         bullish_lows = []
 
-        print(f"  📈 BULLISH HIGHS: No previous higher (higher highs pattern)")
+        print("  📈 BULLISH HIGHS: No previous higher (higher highs pattern)")
         for i, (idx, high_price) in enumerate(raw_highs, 1):
             is_valid = True
             # Check all previous swing highs
             for j in range(i):
                 if raw_highs[j][1] > high_price:
                     is_valid = False
-                    print(f"    High #{i} ({high_price:.4f}): FAILED - previous high #{j+1} ({raw_highs[j][1]:.4f}) > current")
+                    print(
+                        f"    High #{i} ({high_price:.4f}): FAILED - previous high #{j + 1} ({raw_highs[j][1]:.4f}) > current"
+                    )
                     break
             if is_valid:
                 bullish_highs.append((idx, high_price))
-                print(f"    High #{i} ({high_price:.4f}): PASSED - higher than all previous highs")
+                print(
+                    f"    High #{i} ({high_price:.4f}): PASSED - higher than all previous highs"
+                )
 
-        print(f"  📉 BULLISH LOWS: No subsequent lower (unbroken support)")
+        print("  📉 BULLISH LOWS: No subsequent lower (unbroken support)")
         for i, (idx, low_price) in enumerate(raw_lows, 1):
             unbroken = True
             for check_idx in range(idx + 1, len(df)):
                 if df.iloc[check_idx]["low"] < low_price:
                     unbroken = False
-                    print(f"    Low #{i} ({low_price:.4f}): FAILED - candle {check_idx} low ({df.iloc[check_idx]['low']:.4f}) < current")
+                    print(
+                        f"    Low #{i} ({low_price:.4f}): FAILED - candle {check_idx} low ({df.iloc[check_idx]['low']:.4f}) < current"
+                    )
                     break
             if unbroken:
                 bullish_lows.append((idx, low_price))
-                print(f"    Low #{i} ({low_price:.4f}): PASSED - no subsequent lower low")
+                print(
+                    f"    Low #{i} ({low_price:.4f}): PASSED - no subsequent lower low"
+                )
 
         return bullish_highs, bullish_lows
 
-    def _apply_bearish_criteria(self, df: pd.DataFrame, raw_highs: list, raw_lows: list) -> tuple:
+    def _apply_bearish_criteria(
+        self, df: pd.DataFrame, raw_highs: list, raw_lows: list
+    ) -> tuple:
         """Apply bearish market criteria for swing filtering."""
         bearish_highs = []
         bearish_lows = []
 
-        print(f"  📈 BEARISH HIGHS: No subsequent higher (unbroken resistance)")
+        print("  📈 BEARISH HIGHS: No subsequent higher (unbroken resistance)")
         for i, (idx, high_price) in enumerate(raw_highs, 1):
             unbroken = True
             for check_idx in range(idx + 1, len(df)):
                 if df.iloc[check_idx]["high"] > high_price:
                     unbroken = False
-                    print(f"    High #{i} ({high_price:.4f}): FAILED - candle {check_idx} high ({df.iloc[check_idx]['high']:.4f}) > current")
+                    print(
+                        f"    High #{i} ({high_price:.4f}): FAILED - candle {check_idx} high ({df.iloc[check_idx]['high']:.4f}) > current"
+                    )
                     break
             if unbroken:
                 bearish_highs.append((idx, high_price))
-                print(f"    High #{i} ({high_price:.4f}): PASSED - no subsequent higher high")
+                print(
+                    f"    High #{i} ({high_price:.4f}): PASSED - no subsequent higher high"
+                )
 
-        print(f"  📉 BEARISH LOWS: No previous lower (lower lows pattern)")
+        print("  📉 BEARISH LOWS: No previous lower (lower lows pattern)")
         for i, (idx, low_price) in enumerate(raw_lows, 1):
             is_valid = True
             # Check all previous swing lows
             for j in range(i):
                 if raw_lows[j][1] < low_price:
                     is_valid = False
-                    print(f"    Low #{i} ({low_price:.4f}): FAILED - previous low #{j+1} ({raw_lows[j][1]:.4f}) < current")
+                    print(
+                        f"    Low #{i} ({low_price:.4f}): FAILED - previous low #{j + 1} ({raw_lows[j][1]:.4f}) < current"
+                    )
                     break
             if is_valid:
                 bearish_lows.append((idx, low_price))
-                print(f"    Low #{i} ({low_price:.4f}): PASSED - lower than all previous lows")
+                print(
+                    f"    Low #{i} ({low_price:.4f}): PASSED - lower than all previous lows"
+                )
 
         return bearish_highs, bearish_lows
 
-    def _filter_swings_by_structure(self, df: pd.DataFrame, symbol: str, direction: str = "bullish") -> tuple:
+    def _filter_swings_by_structure(
+        self, df: pd.DataFrame, symbol: str, direction: str = "bullish"
+    ) -> tuple:
         """Filter swings using direction-specific logic like Service B."""
         swing_highs, swing_lows = self._find_swing_points(df)
 
@@ -367,7 +409,11 @@ class DirectionValidator:
         return swing_highs, swing_lows
 
     async def validate_symbol(
-        self, symbol: str, timeframe: str = "30m", test_redis: bool = False, limit: int = 250
+        self,
+        symbol: str,
+        timeframe: str = "30m",
+        test_redis: bool = False,
+        limit: int = 250,
     ):
         """
         Validate direction analysis for a specific symbol.
@@ -381,8 +427,10 @@ class DirectionValidator:
 
         try:
             # Fetch candle data - use configured number of candles for validation
-            validation_candles = self.config['redis']['validation_candles']
-            print(f"📡 Fetching {timeframe} candle data for {symbol} ({validation_candles} candles)...")
+            validation_candles = self.config["redis"]["validation_candles"]
+            print(
+                f"📡 Fetching {timeframe} candle data for {symbol} ({validation_candles} candles)..."
+            )
             df = await self.api.get_klines(
                 pair=symbol,
                 interval=timeframe,
@@ -396,7 +444,9 @@ class DirectionValidator:
             print(f"✅ Received {len(df)} candles")
 
             # Manual analysis for validation
-            manual_direction = self._analyze_market_structure_manual(df, symbol, timeframe, limit)
+            manual_direction = self._analyze_market_structure_manual(
+                df, symbol, timeframe, limit
+            )
 
             # Service analysis (using same logic as updated Service A)
             print("\n🔧 Testing DirectionService logic...")
@@ -405,11 +455,15 @@ class DirectionValidator:
             raw_highs, raw_lows = self._find_swing_points(df)
 
             # Apply bullish criteria
-            bullish_highs, bullish_lows = self._apply_bullish_criteria(df, raw_highs, raw_lows)
+            bullish_highs, bullish_lows = self._apply_bullish_criteria(
+                df, raw_highs, raw_lows
+            )
             bullish_score = len(bullish_highs) + len(bullish_lows)
 
             # Apply bearish criteria
-            bearish_highs, bearish_lows = self._apply_bearish_criteria(df, raw_highs, raw_lows)
+            bearish_highs, bearish_lows = self._apply_bearish_criteria(
+                df, raw_highs, raw_lows
+            )
             bearish_score = len(bearish_highs) + len(bearish_lows)
 
             # Select the direction with more valid swings
@@ -466,7 +520,11 @@ class DirectionValidator:
             traceback.print_exc()
 
     async def run_validation(
-        self, symbols: list, timeframe: str = "30m", test_redis: bool = False, limit: int = 250
+        self,
+        symbols: list,
+        timeframe: str = "30m",
+        test_redis: bool = False,
+        limit: int = 250,
     ):
         """Run validation for multiple symbols."""
         print("🎯 Smart Money Concept - Step 1 Direction Validation")
@@ -510,14 +568,19 @@ async def main():
     )
     parser.add_argument("--config", default="config.yaml", help="Path to config file")
     parser.add_argument(
-        "--limit", type=int, default=250, help="Number of candles to fetch (default: 250)"
+        "--limit",
+        type=int,
+        default=250,
+        help="Number of candles to fetch (default: 250)",
     )
 
     args = parser.parse_args()
 
     try:
         validator = DirectionValidator(args.config)
-        await validator.run_validation(args.symbol, args.timeframe, args.test_redis, args.limit)
+        await validator.run_validation(
+            args.symbol, args.timeframe, args.test_redis, args.limit
+        )
     except Exception as e:
         print(f"❌ Validation failed: {e}")
         sys.exit(1)

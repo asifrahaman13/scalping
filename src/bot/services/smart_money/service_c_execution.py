@@ -15,11 +15,11 @@ class ExecutionService:
     Service C: Execution Service - Smart Money Concept
 
     Monitors symbols within POI zones from Service B and executes trades
-    when reversal patterns form within 5-minute candles.
+    when reversal patterns form within configurable timeframe candles.
 
     Key Features:
     - Monitors symbols with active POI zones from Service B
-    - Uses 5-minute candles for pattern detection
+    - Uses configurable timeframe candles for pattern detection (default: 15m)
     - Places market orders with SL and TP when reversal patterns form
     - Runs every 1 minute for high-frequency execution
     """
@@ -47,8 +47,29 @@ class ExecutionService:
         # Market configuration
         market_config = self.config.get("market", {})
         self.symbols = market_config.get("symbols", [])
-        self.timeframe = "5m"  # 5-minute candles for execution
-        self.candles_required = 10  # Last 10 candles for pattern analysis
+
+        # SMC Execution parameters from config
+        smc_config = self.config.get("strategy", {}).get("smart_money_execution", {})
+        self.candles_required = smc_config.get(
+            "candles_required", 15
+        )  # Total candles to fetch
+        self.analysis_candles = smc_config.get(
+            "analysis_candles", 10
+        )  # Candles for analysis (excluding current)
+        self.pattern_detection_lookback = smc_config.get(
+            "pattern_detection_lookback", 4
+        )
+        # Wick validation applied to previous 5 candles + failed auction check
+        self.min_wick_ratio = smc_config.get("min_wick_ratio", 0.2)
+        self.confirmation_margin_percent = smc_config.get(
+            "confirmation_margin_percent", 0.0015
+        )
+        self.wick_respect_tolerance = smc_config.get(
+            "wick_respect_tolerance", 0.002
+        )  # 0.2% tolerance
+        self.timeframe = smc_config.get(
+            "execution_timeframe", "15m"
+        )  # Execution timeframe
 
         # Pattern detection parameters
         self.wick_ratio_threshold = 0.3  # Wick must be >30% of candle range
@@ -58,7 +79,9 @@ class ExecutionService:
 
         # Risk management
         risk_config = self.config.get("risk_management", {})
-        self.tp_multiplier = risk_config.get("tp_multiplier", 1.5)  # TP at Xx SL distance (configurable)
+        self.tp_multiplier = risk_config.get(
+            "tp_multiplier", 1.5
+        )  # TP at Xx SL distance (configurable)
         self.sl_multiplier = 1.0  # SL at candle low/high
 
         # API setup
@@ -69,7 +92,9 @@ class ExecutionService:
         self.logger.info(f"   Configured symbols: {len(self.symbols)}")
         self.logger.info(f"   Redis TTL: {self.execution_ttl}s")
         self.logger.info(f"   Analysis interval: {self.analysis_interval_seconds}s")
-        self.logger.info("   Active symbols will be determined dynamically from Service B zones")
+        self.logger.info(
+            "   Active symbols will be determined dynamically from Service B zones"
+        )
 
     def _setup_logger(self) -> logging.Logger:
         """Setup logging for the execution service."""
@@ -99,7 +124,8 @@ class ExecutionService:
         """Load configuration from YAML file."""
         try:
             import yaml
-            with open(self.config_path, 'r') as file:
+
+            with open(self.config_path, "r") as file:
                 return yaml.safe_load(file)
         except Exception as e:
             raise ValueError(f"Failed to load config from {self.config_path}: {e}")
@@ -118,10 +144,16 @@ class ExecutionService:
             raise ValueError("COINDCX_API_KEY and COINDCX_API_SECRET must be set")
 
         # Debug: Log API key status (without revealing the actual keys)
-        self.logger.debug(f"API Key loaded: {'Yes' if api_key else 'No'} ({len(api_key) if api_key else 0} chars)")
-        self.logger.debug(f"API Secret loaded: {'Yes' if api_secret else 'No'} ({len(api_secret) if api_secret else 0} chars)")
+        self.logger.debug(
+            f"API Key loaded: {'Yes' if api_key else 'No'} ({len(api_key) if api_key else 0} chars)"
+        )
+        self.logger.debug(
+            f"API Secret loaded: {'Yes' if api_secret else 'No'} ({len(api_secret) if api_secret else 0} chars)"
+        )
 
-        base_url = self.config.get("exchange", {}).get("base_url", "https://api.coindcx.com")
+        base_url = self.config.get("exchange", {}).get(
+            "base_url", "https://api.coindcx.com"
+        )
         self.api = CoinDCXAPI(
             api_key=api_key,
             api_secret=api_secret,
@@ -164,11 +196,17 @@ class ExecutionService:
                         # Check if zones data exists (now a list instead of single zone)
                         liquidation_zones = zone_data.get("liquidation_zones", [])
 
-                        if liquidation_zones and len(liquidation_zones) > 0:  # Valid zones exist
+                        if (
+                            liquidation_zones and len(liquidation_zones) > 0
+                        ):  # Valid zones exist
                             active_symbols.append(symbol)
-                            self.logger.debug(f"[{symbol}] {len(liquidation_zones)} POI zones available")
+                            self.logger.debug(
+                                f"[{symbol}] {len(liquidation_zones)} POI zones available"
+                            )
                     except json.JSONDecodeError:
-                        self.logger.warning(f"[{symbol}] Invalid liquidation data in Redis")
+                        self.logger.warning(
+                            f"[{symbol}] Invalid liquidation data in Redis"
+                        )
 
             self.logger.info(f"📊 Found {len(active_symbols)} symbols with POI zones")
             return active_symbols
@@ -177,11 +215,16 @@ class ExecutionService:
             self.logger.error(f"Error getting active symbols: {e}")
             return []
 
-    def _detect_reversal_pattern(self, df: pd.DataFrame, direction: str) -> Optional[Dict]:
+    def _detect_reversal_pattern(
+        self, df: pd.DataFrame, direction: str
+    ) -> Optional[Dict]:
         """
         Detect 2-candle reversal pattern in 5-minute candles at POI zones.
 
-        Looks back at the last 5 candles (excluding the latest) to find reversal patterns.
+        Looks back at the last 7 candles (excluding the latest) to find reversal patterns.
+        Validates that the rejection candle (Candle A) is a valid swing point by checking that
+        none of the previous 10 candles have higher highs (bullish) or lower lows (bearish).
+        Additionally validates that previous candles respect the wick levels of Candle A.
         Checks for pattern formation in any of the 2-candle combinations within the lookback period.
 
         POI zones are areas where price is expected to REVERSE.
@@ -214,18 +257,24 @@ class ExecutionService:
                 return None
 
             # Look back at last 7 candles, check for pattern formation (skip latest candle)
-            # Check positions: df.iloc[-8:-1] gives us candles at positions -8, -7, -6, -5, -4, -3, -2
-            lookback_candles = df.iloc[-8:-1]  # Last 7 candles excluding the absolute latest
+            # Check positions: df.iloc[-(self.pattern_detection_lookback+1):-1] gives us the last N candles excluding the absolute latest
+            lookback_candles = df.iloc[
+                -(self.pattern_detection_lookback + 1) : -1
+            ]  # Last N candles excluding the absolute latest
 
             # Check for pattern in sliding windows of 2 candles within these 5
             for i in range(len(lookback_candles) - 1):
-                candle_a = lookback_candles.iloc[i]      # Potential rejection candle
+                candle_a = lookback_candles.iloc[i]  # Potential rejection candle
                 candle_b = lookback_candles.iloc[i + 1]  # Potential confirmation candle
 
                 # Debug: Log which candles we're checking
-                self.logger.debug(f"Checking pattern at position {i}: A:{candle_a.name} B:{candle_b.name}")
+                self.logger.debug(
+                    f"Checking pattern at position {i}: A:{candle_a.name} B:{candle_b.name}"
+                )
 
-                pattern_found = self._check_reversal_pattern(candle_a, candle_b, direction, df)
+                pattern_found = self._check_reversal_pattern(
+                    candle_a, candle_b, direction, df
+                )
                 if pattern_found:
                     return pattern_found
 
@@ -237,144 +286,255 @@ class ExecutionService:
             return None
 
     def _check_reversal_pattern(self, candle_a, candle_b, direction, df):
-        """Check if two specific candles form a valid reversal pattern"""
+        """Check if two specific candles form a valid reversal pattern with wick validation
+
+        Bullish reversal (LONG): Candle A is swing low with previous 5 candles respecting
+        wick bottom + 0.2% tolerance, Candle B bullish closing 0.15% above Candle A high.
+
+        Bearish reversal (SHORT): Candle A is swing high with previous 5 candles respecting
+        wick top - 0.2% tolerance, Candle B bearish closing 0.15% below Candle A low.
+        """
+
+        symbol = (
+            getattr(df.attrs, "symbol", "UNKNOWN")
+            if hasattr(df, "attrs")
+            else "UNKNOWN"
+        )
 
         if direction == "bullish":
-            # BULLISH REVERSAL: Bearish rejection → Bullish confirmation (2-candle pattern)
+            self.logger.debug(
+                f"[{symbol}] Checking BULLISH pattern: A(idx:{df.index.get_loc(candle_a.name)}) B(idx:{df.index.get_loc(candle_b.name)})"
+            )
 
-            # Step 1: Candle A should be bearish with significant lower wick (bearish rejection)
-            if candle_a['close'] >= candle_a['open']:
-                return None  # Candle A not bearish
-
-            candle_a_range = candle_a['high'] - candle_a['low']
+            # Step 1: Calculate wick metrics (Candle A can be any direction)
+            candle_a_range = candle_a["high"] - candle_a["low"]
             if candle_a_range == 0:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 1: Candle A has zero range"
+                )
                 return None
 
-            # Lower wick should be significant (>30% of range)
-            candle_a_lower_wick = min(candle_a['open'], candle_a['close']) - candle_a['low']
+            # Calculate lower wick (for swing low validation)
+            candle_a_lower_wick = (
+                min(candle_a["open"], candle_a["close"]) - candle_a["low"]
+            )
             lower_wick_ratio = candle_a_lower_wick / candle_a_range
 
-            if lower_wick_ratio < 0.3:  # Not enough lower wick
+            # Candle A should have some lower wick (>min_wick_ratio of range is acceptable for swing lows)
+            if (
+                lower_wick_ratio < self.min_wick_ratio
+            ):  # Not enough lower wick to be a swing low
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 1: Candle A wick ratio {lower_wick_ratio:.3f} < {self.min_wick_ratio} (wick: {candle_a_lower_wick:.6f}, range: {candle_a_range:.6f})"
+                )
                 return None
 
-            # Step 2: Candle B should respect 50% of the lower wick
-            wick_50_level = candle_a['low'] + (candle_a_lower_wick * 0.5)
-            if candle_b['low'] < wick_50_level * 0.995:  # Didn't respect wick (with tolerance)
-                return None
+            # Step 1.5: Swing validation - previous 5 candles must respect wick levels
+            candle_a_idx = df.index.get_loc(candle_a.name)
+            lookback_start = max(
+                0, candle_a_idx - 5
+            )  # Look back 5 candles before Candle A
 
-            # Step 3: Candle B should be strong bullish candle that closes above Candle A's high
-            if candle_b['close'] <= candle_b['open']:
+            self.logger.debug(
+                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1})"
+            )
+
+            # Calculate wick bottom level with tolerance for validation
+            wick_bottom_level = candle_a["low"] + candle_a_lower_wick
+            wick_respect_level = wick_bottom_level * (1 + self.wick_respect_tolerance)
+
+            self.logger.debug(
+                f"[{symbol}] Wick bottom level: {wick_bottom_level:.6f}, Respect level (+{self.wick_respect_tolerance * 100:.1f}%): {wick_respect_level:.6f}"
+            )
+
+            for check_idx in range(lookback_start, candle_a_idx):
+                check_candle = df.iloc[check_idx]
+
+                # Check swing low validity
+                swing_low_diff = check_candle["low"] - candle_a["low"]
+                if check_candle["low"] < candle_a["low"]:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 1.5: Candle {check_idx} breaks swing low (low: {check_candle['low']:.6f} < A.low: {candle_a['low']:.6f}, diff: {swing_low_diff:.6f})"
+                    )
+                    return None  # Not a valid swing low
+
+                # Check wick respect
+                wick_diff = check_candle["low"] - wick_respect_level
+                if check_candle["low"] < wick_respect_level:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 1.5: Candle {check_idx} violates wick respect (low: {check_candle['low']:.6f} < respect_level: {wick_respect_level:.6f}, diff: {wick_diff:.6f})"
+                    )
+                    return None
+
+            # Step 2: Candle B should be strong bullish candle that closes above Candle A's high
+            if candle_b["close"] <= candle_b["open"]:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 2: Candle B not bullish (O:{candle_b['open']:.6f} <= C:{candle_b['close']:.6f})"
+                )
                 return None  # Candle B not bullish
 
-            # Calculate 0.15% above Candle A's high for confirmation
-            confirmation_level = candle_a['high'] * 1.0015
-            if candle_b['close'] <= confirmation_level:
+            # Calculate configured percentage above Candle A's high for confirmation
+            confirmation_level = candle_a["high"] * (
+                1 + self.confirmation_margin_percent
+            )
+            close_distance = candle_b["close"] - confirmation_level
+
+            self.logger.debug(
+                f"[{symbol}] Step 2: Candle B close: {candle_b['close']:.6f}, Required: {confirmation_level:.6f} (+{self.confirmation_margin_percent * 100:.1f}%), Distance: {close_distance:.6f}"
+            )
+
+            if candle_b["close"] <= confirmation_level:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 2: Candle B close {candle_b['close']:.6f} not above required level {confirmation_level:.6f} (short by {-close_distance:.6f})"
+                )
                 return None  # Didn't close high enough above Candle A's high
 
-            # Check for failed auction - no candle after Candle A should invalidate the pattern
-            candle_a_idx = df.index.get_loc(candle_a.name)
-            failed_auction = False
-
-            # For bullish reversal (long trade): ensure no lower lows after Candle A
-            for check_idx in range(candle_a_idx + 1, len(df)):
-                check_candle = df.iloc[check_idx]
-                if check_candle['low'] < candle_a['low']:
-                    failed_auction = True
-                    break
-
-            if failed_auction:
-                return None  # Failed auction - lower low formed after rejection
+            # Pattern validated - no failed auction check needed since we validate swing points
 
             # Pattern detected - LONG entry (bullish reversal confirmed)
             # Calculate risk distance from pattern, will apply to live price later
-            pattern_entry = candle_b['close']
-            pattern_sl = candle_a['low']  # SL at rejection low
+            pattern_entry = candle_b["close"]
+            pattern_sl = candle_a["low"]  # SL at rejection low
 
             result = {
                 "direction": "long",
                 "pattern_sl_price": pattern_sl,  # SL level from Candle A
                 "pattern_candle": {
                     "timestamp": str(candle_b.name),
-                    "open": float(candle_b['open']),
-                    "high": float(candle_b['high']),
-                    "low": float(candle_b['low']),
-                    "close": float(candle_b['close']),
-                    "volume": float(candle_b['volume'])
-                }
+                    "open": float(candle_b["open"]),
+                    "high": float(candle_b["high"]),
+                    "low": float(candle_b["low"]),
+                    "close": float(candle_b["close"]),
+                    "volume": float(candle_b["volume"]),
+                },
             }
-            self.logger.debug(f"Created bullish pattern result: direction={result['direction']}")
+            self.logger.debug(
+                f"[{symbol}] BULLISH PATTERN VALIDATION SUCCESSFUL - SL: {pattern_sl:.6f}"
+            )
             return result
 
         elif direction == "bearish":
-            # BEARISH REVERSAL: Bullish rejection → Bearish confirmation (2-candle pattern)
+            self.logger.debug(
+                f"[{symbol}] Checking BEARISH pattern: A(idx:{df.index.get_loc(candle_a.name)}) B(idx:{df.index.get_loc(candle_b.name)})"
+            )
 
-            # Step 1: Candle A should be bullish with significant upper wick (bullish rejection)
-            if candle_a['close'] <= candle_a['open']:
-                return None  # Candle A not bullish
-
-            candle_a_range = candle_a['high'] - candle_a['low']
+            # Step 1: Calculate wick metrics (Candle A can be any direction)
+            candle_a_range = candle_a["high"] - candle_a["low"]
             if candle_a_range == 0:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 1: Candle A has zero range"
+                )
                 return None
 
-            # Upper wick should be significant (>30% of range)
-            candle_a_upper_wick = candle_a['high'] - max(candle_a['open'], candle_a['close'])
+            # Calculate upper wick for validation
+            candle_a_upper_wick = candle_a["high"] - max(
+                candle_a["open"], candle_a["close"]
+            )
             upper_wick_ratio = candle_a_upper_wick / candle_a_range
 
-            if upper_wick_ratio < 0.3:  # Not enough upper wick
+            if upper_wick_ratio < self.min_wick_ratio:  # Not enough upper wick
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 1: Candle A wick ratio {upper_wick_ratio:.3f} < {self.min_wick_ratio} (wick: {candle_a_upper_wick:.6f}, range: {candle_a_range:.6f})"
+                )
                 return None
 
-            # Step 2: Candle B should respect 50% of the upper wick
-            wick_50_level = candle_a['high'] - (candle_a_upper_wick * 0.5)
-            if candle_b['high'] > wick_50_level * 1.005:  # Didn't respect wick (with tolerance)
-                return None
+            # Step 1.5: Swing validation - previous 5 candles must respect wick levels
+            candle_a_idx = df.index.get_loc(candle_a.name)
+            lookback_start = max(
+                0, candle_a_idx - 5
+            )  # Look back 5 candles before Candle A
 
-            # Step 3: Candle B should be strong bearish candle that closes below Candle A's low
-            if candle_b['close'] >= candle_b['open']:
+            self.logger.debug(
+                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1})"
+            )
+
+            # Calculate wick top level with tolerance for validation
+            wick_top_level = candle_a["high"] - candle_a_upper_wick
+            wick_respect_level = wick_top_level * (1 - self.wick_respect_tolerance)
+
+            self.logger.debug(
+                f"[{symbol}] Wick top level: {wick_top_level:.6f}, Respect level (-{self.wick_respect_tolerance * 100:.1f}%): {wick_respect_level:.6f}"
+            )
+
+            for check_idx in range(lookback_start, candle_a_idx):
+                check_candle = df.iloc[check_idx]
+
+                # Check swing high validity
+                swing_high_diff = candle_a["high"] - check_candle["high"]
+                if check_candle["high"] > candle_a["high"]:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 1.5: Candle {check_idx} breaks swing high (high: {check_candle['high']:.6f} > A.high: {candle_a['high']:.6f}, diff: {-swing_high_diff:.6f})"
+                    )
+                    return None  # Not a valid swing high
+
+                # Check wick respect
+                wick_diff = wick_respect_level - check_candle["high"]
+                if check_candle["high"] > wick_respect_level:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 1.5: Candle {check_idx} violates wick respect (high: {check_candle['high']:.6f} > respect_level: {wick_respect_level:.6f}, diff: {-wick_diff:.6f})"
+                    )
+                    return None
+
+            # Step 2: Candle B should be strong bearish candle that closes below Candle A's low
+            if candle_b["close"] >= candle_b["open"]:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 2: Candle B not bearish (O:{candle_b['open']:.6f} >= C:{candle_b['close']:.6f})"
+                )
                 return None  # Candle B not bearish
 
-            # Calculate 0.15% below Candle A's low for confirmation
-            confirmation_level = candle_a['low'] * 0.9985
-            if candle_b['close'] >= confirmation_level:
+            # Calculate configured percentage below Candle A's low for confirmation
+            confirmation_level = candle_a["low"] * (
+                1 - self.confirmation_margin_percent
+            )
+            close_distance = confirmation_level - candle_b["close"]
+
+            self.logger.debug(
+                f"[{symbol}] Step 2: Candle B close: {candle_b['close']:.6f}, Required: {confirmation_level:.6f} (-{self.confirmation_margin_percent * 100:.1f}%), Distance: {close_distance:.6f}"
+            )
+
+            if candle_b["close"] >= confirmation_level:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 2: Candle B close {candle_b['close']:.6f} not below required level {confirmation_level:.6f} (high by {close_distance:.6f})"
+                )
                 return None  # Didn't close low enough below Candle A's low
 
-            # Check for failed auction - no candle after Candle A should invalidate the pattern
-            candle_a_idx = df.index.get_loc(candle_a.name)
-            failed_auction = False
-
-            # For bearish reversal (short trade): ensure no higher highs after Candle A
-            for check_idx in range(candle_a_idx + 1, len(df)):
-                check_candle = df.iloc[check_idx]
-                if check_candle['high'] > candle_a['high']:
-                    failed_auction = True
-                    break
-
-            if failed_auction:
-                return None  # Failed auction - higher high formed after rejection
+            # Pattern validated - no failed auction check needed since we validate swing points
 
             # Pattern detected - SHORT entry (bearish reversal confirmed)
             # Calculate risk distance from pattern, will apply to live price later
-            pattern_entry = candle_b['close']
-            pattern_sl = candle_a['high']  # SL at rejection high
+            pattern_entry = candle_b["close"]
+            pattern_sl = candle_a["high"]  # SL at rejection high
 
             result = {
                 "direction": "short",
                 "pattern_sl_price": pattern_sl,  # SL level from Candle A
                 "pattern_candle": {
                     "timestamp": str(candle_b.name),
-                    "open": float(candle_b['open']),
-                    "high": float(candle_b['high']),
-                    "low": float(candle_b['low']),
-                    "close": float(candle_b['close']),
-                    "volume": float(candle_b['volume'])
-                }
+                    "open": float(candle_b["open"]),
+                    "high": float(candle_b["high"]),
+                    "low": float(candle_b["low"]),
+                    "close": float(candle_b["close"]),
+                    "volume": float(candle_b["volume"]),
+                },
             }
-            self.logger.debug(f"Created bearish pattern result: direction={result['direction']}")
+            self.logger.debug(
+                f"[{symbol}] BEARISH PATTERN VALIDATION SUCCESSFUL - SL: {pattern_sl:.6f}"
+            )
             return result
 
         return None
 
-    def _detect_reversal_pattern_in_zone(self, df: pd.DataFrame, direction: str, poi_low: float, poi_high: float) -> Optional[Dict]:
-        self.logger.debug(f"Pattern detection called with direction: {direction}")
+    def _detect_reversal_pattern_in_zone(
+        self,
+        df: pd.DataFrame,
+        direction: str,
+        poi_low: float,
+        poi_high: float,
+        symbol: str,
+    ) -> Optional[Dict]:
+        self.logger.debug(
+            f"[{symbol}] Pattern detection called with direction: {direction}, zone: [{poi_low:.6f}, {poi_high:.6f}], candles: {len(df)}"
+        )
         """
         Detect 2-candle reversal pattern within a specific POI zone.
 
@@ -383,33 +543,79 @@ class ExecutionService:
             direction: "bullish" or "bearish" from Service A
             poi_low: Lower boundary of POI zone
             poi_high: Upper boundary of POI zone
+            symbol: Trading pair symbol (e.g., "BTCUSDT")
 
         Returns:
             Dict with pattern details or None
         """
+        self.logger.debug(
+            f"[{symbol}] Zone detection called with {len(df)} candles for zone [{poi_low:.6f}, {poi_high:.6f}]"
+        )
+
         if len(df) < 8:
+            self.logger.debug(f"[{symbol}] Insufficient candles: {len(df)} < 8")
             return None
 
         try:
-            # Look back at last 7 candles, check for pattern formation (skip latest candle)
-            lookback_candles = df.iloc[-8:-1]  # Last 7 candles excluding the absolute latest
+            self.logger.debug(
+                f"[{symbol}] Scanning zone [{poi_low:.6f}, {poi_high:.6f}] for {direction} patterns"
+            )
+
+            # Look back at last N candles, check for pattern formation (skip latest candle)
+            lookback_candles = df.iloc[
+                -(self.pattern_detection_lookback + 1) : -1
+            ]  # Last N candles excluding the absolute latest
+
+            # Ensure attrs are copied to the sliced dataframe
+            if hasattr(df, "attrs"):
+                lookback_candles.attrs = df.attrs.copy()
+
+            self.logger.debug(
+                f"[{symbol}] Scanning {len(lookback_candles)} candles for pattern candidates"
+            )
 
             # Check for pattern in sliding windows within the lookback period
+            candidates_found = 0
             for i in range(len(lookback_candles) - 1):
                 candle_a = lookback_candles.iloc[i]
                 candle_b = lookback_candles.iloc[i + 1]
 
+                # Log candle ranges for debugging
+                self.logger.debug(
+                    f"[{symbol}] Checking pair {i}: A[{candle_a['low']:.6f}, {candle_a['high']:.6f}] B[{candle_b['low']:.6f}, {candle_b['high']:.6f}] vs Zone[{poi_low:.6f}, {poi_high:.6f}]"
+                )
+
                 # Check if pattern formed within the POI zone
                 # At least one of the candles should be within the zone
-                candle_a_in_zone = poi_low <= candle_a['low'] <= poi_high or poi_low <= candle_a['high'] <= poi_high
-                candle_b_in_zone = poi_low <= candle_b['low'] <= poi_high or poi_low <= candle_b['high'] <= poi_high
+                candle_a_in_zone = (
+                    poi_low <= candle_a["low"] <= poi_high
+                    or poi_low <= candle_a["high"] <= poi_high
+                )
+                candle_b_in_zone = (
+                    poi_low <= candle_b["low"] <= poi_high
+                    or poi_low <= candle_b["high"] <= poi_high
+                )
 
                 if candle_a_in_zone or candle_b_in_zone:
+                    candidates_found += 1
+                    self.logger.debug(
+                        f"[{symbol}] Found pattern candidate #{candidates_found}: A{'(in_zone)' if candle_a_in_zone else ''} B{'(in_zone)' if candle_b_in_zone else ''} - validating..."
+                    )
                     # Check if this forms a valid reversal pattern
-                    pattern_result = self._check_reversal_pattern(candle_a, candle_b, direction, df)
+                    pattern_result = self._check_reversal_pattern(
+                        candle_a, candle_b, direction, df
+                    )
                     if pattern_result:
+                        self.logger.debug(
+                            f"[{symbol}] Pattern validation PASSED - returning result"
+                        )
                         return pattern_result
+                    else:
+                        self.logger.debug(f"[{symbol}] Pattern validation FAILED")
 
+            self.logger.debug(
+                f"[{symbol}] Scanned {len(lookback_candles) - 1} pairs, found {candidates_found} zone-touching candidates"
+            )
             # No pattern found in lookback period
             return None
 
@@ -417,8 +623,9 @@ class ExecutionService:
             self.logger.debug(f"Error detecting reversal pattern in zone: {e}")
             return None
 
-
-    async def _execute_trade(self, symbol: str, trade_data: Dict, poi_low: float, poi_high: float) -> bool:
+    async def _execute_trade(
+        self, symbol: str, trade_data: Dict, poi_low: float, poi_high: float
+    ) -> bool:
         """
         Execute market order with SL and TP.
 
@@ -432,7 +639,9 @@ class ExecutionService:
         try:
             direction = trade_data.get("direction")
             if direction is None:
-                self.logger.error(f"❌ [{symbol}] Invalid trade data - direction is None")
+                self.logger.error(
+                    f"❌ [{symbol}] Invalid trade data - direction is None"
+                )
                 self.logger.error(f"   Trade data: {trade_data}")
                 return False
             pattern_sl_price = trade_data["pattern_sl_price"]
@@ -440,9 +649,13 @@ class ExecutionService:
             # Get live current price for entry
             try:
                 ticker_data = await self.api.get_ticker(symbol)
-                entry_price = float(ticker_data.get("last_price", 0)) if ticker_data else 0
+                entry_price = (
+                    float(ticker_data.get("last_price", 0)) if ticker_data else 0
+                )
                 if entry_price <= 0:
-                    self.logger.error(f"❌ [{symbol}] Invalid live price: {entry_price}")
+                    self.logger.error(
+                        f"❌ [{symbol}] Invalid live price: {entry_price}"
+                    )
                     return False
             except Exception as e:
                 self.logger.error(f"❌ [{symbol}] Failed to get live price: {e}")
@@ -455,30 +668,46 @@ class ExecutionService:
 
                 # Validate that SL is below entry price
                 if sl_price >= entry_price:
-                    self.logger.warning(f"⚠️ [{symbol}] Invalid LONG setup - Pattern SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})")
-                    self.logger.warning(f"   Pattern SL from Candle A low: {pattern_sl_price:.6f}")
+                    self.logger.warning(
+                        f"⚠️ [{symbol}] Invalid LONG setup - Pattern SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
+                    )
+                    self.logger.warning(
+                        f"   Pattern SL from Candle A low: {pattern_sl_price:.6f}"
+                    )
                     return False
 
                 sl_distance = entry_price - sl_price  # Distance from entry to SL
-                tp_price = entry_price + (sl_distance * self.tp_multiplier)  # TP at multiplier distance above
+                tp_price = entry_price + (
+                    sl_distance * self.tp_multiplier
+                )  # TP at multiplier distance above
             else:  # short
                 # Short trade: SL at Candle A high (bullish rejection level)
                 sl_price = pattern_sl_price
 
                 # Validate that SL is above entry price
                 if sl_price <= entry_price:
-                    self.logger.warning(f"⚠️ [{symbol}] Invalid SHORT setup - Pattern SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})")
-                    self.logger.warning(f"   Pattern SL from Candle A high: {pattern_sl_price:.6f}")
+                    self.logger.warning(
+                        f"⚠️ [{symbol}] Invalid SHORT setup - Pattern SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
+                    )
+                    self.logger.warning(
+                        f"   Pattern SL from Candle A high: {pattern_sl_price:.6f}"
+                    )
                     return False
 
                 sl_distance = sl_price - entry_price  # Distance from entry to SL
-                tp_price = entry_price - (sl_distance * self.tp_multiplier)  # TP at multiplier distance below
+                tp_price = entry_price - (
+                    sl_distance * self.tp_multiplier
+                )  # TP at multiplier distance below
 
             # Check if symbol already has an open position
             try:
                 open_positions = await self.api.get_open_positions()
 
-                active_pos=[item['pair'].replace("B-", "").replace("_", "") for item in open_positions if item['active_pos'] !=0.0]
+                active_pos = [
+                    item["pair"].replace("B-", "").replace("_", "")
+                    for item in open_positions
+                    if item["active_pos"] != 0.0
+                ]
 
                 self.logger.info(f"[{symbol}] Active positions: {active_pos}")
 
@@ -487,16 +716,24 @@ class ExecutionService:
                     return False
 
             except Exception as e:
-                self.logger.warning(f"⚠️ [{symbol}] Could not check for active positions: {e}")
-                self.logger.warning("   Proceeding with order placement (position check failed)")
+                self.logger.warning(
+                    f"⚠️ [{symbol}] Could not check for active positions: {e}"
+                )
+                self.logger.warning(
+                    "   Proceeding with order placement (position check failed)"
+                )
 
             # No POI zone validation needed - reversal pattern already validated within zone
 
             self.logger.info(f"📈 [{symbol}] Executing {direction.upper()} trade")
             self.logger.info(f"   Live Entry Price: ${entry_price:.6f} (from API)")
-            self.logger.info(f"   SL: ${sl_price:.6f} (Candle A {'low' if direction == 'long' else 'high'}: ${pattern_sl_price:.6f})")
+            self.logger.info(
+                f"   SL: ${sl_price:.6f} (Candle A {'low' if direction == 'long' else 'high'}: ${pattern_sl_price:.6f})"
+            )
             self.logger.info(f"   SL Distance: {sl_distance:.6f} (entry to pattern SL)")
-            self.logger.info(f"   TP: ${tp_price:.6f} ({sl_distance * self.tp_multiplier:.6f} reward)")
+            self.logger.info(
+                f"   TP: ${tp_price:.6f} ({sl_distance * self.tp_multiplier:.6f} reward)"
+            )
             risk_reward = abs(tp_price - entry_price) / sl_distance
             self.logger.info(f"   Risk-Reward: {risk_reward:.2f}:1")
 
@@ -508,19 +745,23 @@ class ExecutionService:
             self.logger.info(f"   Trade Value: ${trade_value_usdt:.2f} USDT")
             self.logger.info(f"   Entry Price: ${entry_price:.6f}")
             self.logger.info(f"   Calculated Quantity: {quantity:.6f} units")
-            self.logger.info(f"   Expected Position Value: ${(quantity * entry_price):.2f} USDT")
+            self.logger.info(
+                f"   Expected Position Value: ${(quantity * entry_price):.2f} USDT"
+            )
 
             # Ensure minimum quantity to avoid rounding to zero
             if quantity < 0.001:
-                self.logger.warning(f"[{symbol}] Quantity {quantity:.6f} too small, using minimum 0.001")
+                self.logger.warning(
+                    f"[{symbol}] Quantity {quantity:.6f} too small, using minimum 0.001"
+                )
                 quantity = 0.001
 
             # 🚀 Service C: Order Execution
             self.logger.info(f"🚀 [{symbol}] ORDER EXECUTION - SERVICE C:")
-            self.logger.info(f"   Exchange: CoinDCX Futures")
+            self.logger.info("   Exchange: CoinDCX Futures")
             self.logger.info(f"   Symbol: {symbol}")
             self.logger.info(f"   Side: {'BUY' if direction == 'long' else 'SELL'}")
-            self.logger.info(f"   Order Type: MARKET")
+            self.logger.info("   Order Type: MARKET")
             self.logger.info(f"   Quantity: {quantity:.6f} units")
             self.logger.info(f"   Stop Loss: {sl_price:.6f}")
             self.logger.info(f"   Take Profit: {tp_price:.6f}")
@@ -531,10 +772,14 @@ class ExecutionService:
                 ticker_data = await self.api.get_ticker(symbol)
                 if ticker_data and "last_price" in ticker_data:
                     current_market_price = ticker_data["last_price"]
-                    self.logger.info(f"   Current Market Price: {current_market_price:.6f}")
-                    self.logger.info(f"   Slippage Check: {abs(current_market_price - entry_price)/entry_price*100:.2f}% from signal")
+                    self.logger.info(
+                        f"   Current Market Price: {current_market_price:.6f}"
+                    )
+                    self.logger.info(
+                        f"   Slippage Check: {abs(current_market_price - entry_price) / entry_price * 100:.2f}% from signal"
+                    )
                 else:
-                    self.logger.warning(f"   Current Price: Unavailable")
+                    self.logger.warning("   Current Price: Unavailable")
             except Exception as e:
                 self.logger.warning(f"   Current Price: Error retrieving ({e})")
 
@@ -547,7 +792,7 @@ class ExecutionService:
                 order_type="MARKET",
                 quantity=quantity,
                 stop_loss=sl_price,
-                take_profit=tp_price
+                take_profit=tp_price,
             )
 
             if order_result:
@@ -563,14 +808,12 @@ class ExecutionService:
                     "quantity": quantity,
                     "timestamp": datetime.now().isoformat(),
                     "pattern_candle": trade_data["pattern_candle"],
-                    "order_result": order_result
+                    "order_result": order_result,
                 }
 
                 redis_key = self._get_redis_key(symbol)
                 await self.redis_client.setex(
-                    redis_key,
-                    self.execution_ttl,
-                    json.dumps(execution_data)
+                    redis_key, self.execution_ttl, json.dumps(execution_data)
                 )
 
                 return True
@@ -595,14 +838,18 @@ class ExecutionService:
             zone_data = await self.redis_client.get(liquidation_key)
 
             if not zone_data:
-                self.logger.debug(f"[{symbol}] No liquidation zone data found for key: {liquidation_key}")
+                self.logger.debug(
+                    f"[{symbol}] No liquidation zone data found for key: {liquidation_key}"
+                )
                 return
 
             self.logger.debug(f"[{symbol}] Retrieved zone data: {zone_data[:200]}...")
 
             try:
                 zone_info = json.loads(zone_data)
-                self.logger.debug(f"[{symbol}] Zone data keys: {list(zone_info.keys())}")
+                self.logger.debug(
+                    f"[{symbol}] Zone data keys: {list(zone_info.keys())}"
+                )
 
                 # Extract direction data from Service A (stored in zone data by Service B)
                 direction_data = zone_info.get("direction", {})
@@ -619,7 +866,9 @@ class ExecutionService:
 
                 # Extract liquidation zones
                 liquidation_zones = zone_info.get("liquidation_zones", [])
-                self.logger.debug(f"[{symbol}] Loaded {len(liquidation_zones)} zones from Service B")
+                self.logger.debug(
+                    f"[{symbol}] Loaded {len(liquidation_zones)} zones from Service B"
+                )
 
                 if not liquidation_zones:
                     self.logger.debug(f"[{symbol}] No liquidation zones found")
@@ -631,41 +880,69 @@ class ExecutionService:
 
                 # 🔍 Service A: Direction Analysis Details (from zone data)
                 service_a_direction = direction
-                candles_analyzed = direction_data.get("candles_analyzed", 0) if isinstance(direction_data, dict) else 0
-                last_candle = direction_data.get("last_candle", {}) if isinstance(direction_data, dict) else {}
+                candles_analyzed = (
+                    direction_data.get("candles_analyzed", 0)
+                    if isinstance(direction_data, dict)
+                    else 0
+                )
+                last_candle = (
+                    direction_data.get("last_candle", {})
+                    if isinstance(direction_data, dict)
+                    else {}
+                )
                 zone_count = len(liquidation_zones)
 
-                self.logger.info(f"🔍 [{symbol}] DIRECTION FROM SERVICE A (via Service B):")
+                self.logger.info(
+                    f"🔍 [{symbol}] DIRECTION FROM SERVICE A (via Service B):"
+                )
                 self.logger.info(f"   Market Direction: {service_a_direction.upper()}")
                 self.logger.info(f"   Analysis Window: {candles_analyzed} candles")
                 self.logger.info(f"   POI Zones Available: {zone_count}")
                 if last_candle and isinstance(last_candle, dict):
-                    self.logger.info(f"   Last Candle: O:{last_candle.get('open', 0):.6f} H:{last_candle.get('high', 0):.6f} L:{last_candle.get('low', 0):.6f} C:{last_candle.get('close', 0):.6f}")
-                self.logger.info(f"   Bias: {'BULLISH' if service_a_direction == 'bullish' else 'BEARISH' if service_a_direction == 'bearish' else 'NEUTRAL'}")
+                    self.logger.info(
+                        f"   Last Candle: O:{last_candle.get('open', 0):.6f} H:{last_candle.get('high', 0):.6f} L:{last_candle.get('low', 0):.6f} C:{last_candle.get('close', 0):.6f}"
+                    )
+                self.logger.info(
+                    f"   Bias: {'BULLISH' if service_a_direction == 'bullish' else 'BEARISH' if service_a_direction == 'bearish' else 'NEUTRAL'}"
+                )
 
                 if not liquidation_zones:
                     self.logger.debug(f"[{symbol}] No liquidation zones found")
                     return
 
-                self.logger.info(f"📍 [{symbol}] POI ZONES FROM SERVICE B: {len(liquidation_zones)} zones")
+                self.logger.info(
+                    f"📍 [{symbol}] POI ZONES FROM SERVICE B: {len(liquidation_zones)} zones"
+                )
 
                 for i, zone in enumerate(liquidation_zones):
                     poi_low = zone.get("low", 0)
                     poi_high = zone.get("high", 0)
                     zone_type = zone.get("type", "unknown")
                     confidence = zone.get("confidence", 0)
-                    zone_size_percent = ((poi_high - poi_low) / poi_low * 100) if poi_low > 0 else 0
+                    zone_size_percent = (
+                        ((poi_high - poi_low) / poi_low * 100) if poi_low > 0 else 0
+                    )
 
-                    self.logger.info(f"   Zone #{i+1}: {zone_type.upper()} [{poi_low:.6f}, {poi_high:.6f}] ({zone_size_percent:.2f}%)")
+                    self.logger.info(
+                        f"   Zone #{i + 1}: {zone_type.upper()} [{poi_low:.6f}, {poi_high:.6f}] ({zone_size_percent:.2f}%)"
+                    )
 
                 # Get live current price from API
                 try:
                     ticker_data = await self.api.get_ticker(symbol)
-                    current_price = float(ticker_data.get("last_price", 0)) if ticker_data else 0
+                    current_price = (
+                        float(ticker_data.get("last_price", 0)) if ticker_data else 0
+                    )
                 except Exception as e:
-                    self.logger.warning(f"[{symbol}] Failed to get live price: {e}, using cached price")
+                    self.logger.warning(
+                        f"[{symbol}] Failed to get live price: {e}, using cached price"
+                    )
                     # Use last price from first zone as fallback
-                    current_price = liquidation_zones[0].get("last_price", 0) if liquidation_zones else 0
+                    current_price = (
+                        liquidation_zones[0].get("last_price", 0)
+                        if liquidation_zones
+                        else 0
+                    )
 
                 self.logger.info(f"   Current Price: {current_price:.6f}")
 
@@ -675,13 +952,39 @@ class ExecutionService:
 
             # Fetch 5-minute candle data
             df = await self.api.get_klines(
-                pair=symbol,
-                interval=self.timeframe,
-                limit=self.candles_required
+                pair=symbol, interval=self.timeframe, limit=self.candles_required
             )
 
-            if df is None or len(df) < self.candles_required:
-                self.logger.debug(f"[{symbol}] Insufficient 5m candle data")
+            if (
+                df is None or len(df) < self.analysis_candles + 1
+            ):  # Need analysis_candles + 1 current candle
+                self.logger.debug(
+                    f"[{symbol}] Insufficient 5m candle data: got {len(df) if df is not None else 0}, need {self.analysis_candles + 1}"
+                )
+                return
+
+            # Set symbol on dataframe for logging
+            if not hasattr(df, "attrs"):
+                df.attrs = {}
+            df.attrs["symbol"] = symbol
+            self.logger.debug(
+                f"[{symbol}] Set symbol attribute on main dataframe: {df.attrs}"
+            )
+
+            # Use only complete candles for analysis (exclude the current forming candle)
+            df_analysis = df.iloc[:-1]  # Exclude last candle (current/forming)
+            # Copy symbol attribute to analysis dataframe
+            if not hasattr(df_analysis, "attrs"):
+                df_analysis.attrs = {}
+            df_analysis.attrs["symbol"] = symbol
+            self.logger.debug(
+                f"[{symbol}] Set symbol attribute on analysis dataframe: {df_analysis.attrs}"
+            )
+
+            if len(df_analysis) < self.analysis_candles:
+                self.logger.debug(
+                    f"[{symbol}] Not enough complete candles for analysis: {len(df_analysis)} < {self.analysis_candles}"
+                )
                 return
 
             # Check ALL POI zones for reversal patterns
@@ -694,49 +997,73 @@ class ExecutionService:
 
                 # Validate zone data
                 if poi_low <= 0 or poi_high <= 0 or poi_high <= poi_low:
-                    self.logger.debug(f"[{symbol}] Skipping invalid zone #{i+1}: [{poi_low:.6f}, {poi_high:.6f}]")
+                    self.logger.debug(
+                        f"[{symbol}] Skipping invalid zone #{i + 1}: [{poi_low:.6f}, {poi_high:.6f}]"
+                    )
                     continue
 
-                self.logger.debug(f"[{symbol}] Checking Zone #{i+1} [{poi_low:.6f}, {poi_high:.6f}] for patterns")
+                self.logger.debug(
+                    f"[{symbol}] Checking Zone #{i + 1} [{poi_low:.6f}, {poi_high:.6f}] for patterns"
+                )
 
-                # Detect reversal pattern within this specific zone
-                pattern = self._detect_reversal_pattern_in_zone(df, direction, poi_low, poi_high)
+                # Detect reversal pattern within this specific zone (using only complete candles)
+                pattern = self._detect_reversal_pattern_in_zone(
+                    df_analysis, direction, poi_low, poi_high, symbol
+                )
 
                 if pattern and pattern.get("direction") is not None:
                     # Add zone information to pattern
-                    pattern['zone_index'] = i
-                    pattern['poi_low'] = poi_low
-                    pattern['poi_high'] = poi_high
-                    pattern['zone_type'] = zone_type
+                    pattern["zone_index"] = i
+                    pattern["poi_low"] = poi_low
+                    pattern["poi_high"] = poi_high
+                    pattern["zone_type"] = zone_type
 
                     # 🎯 Service C: Pattern Detection Analysis
                     direction = pattern["direction"]
                     pattern_sl_price = pattern["pattern_sl_price"]
-                    candle = pattern['pattern_candle']
+                    candle = pattern["pattern_candle"]
 
-                    self.logger.info(f"🎯 [{symbol}] REVERSAL PATTERN DETECTED - SERVICE C:")
-                    self.logger.info(f"   Zone #{i+1}: {zone_type.upper()} [{poi_low:.6f}, {poi_high:.6f}]")
-                    self.logger.info(f"   Signal Type: {direction.upper()} reversal at POI zone")
-                    self.logger.info(f"   Pattern Candle: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}")
-                    self.logger.info(f"   Reversal: Price reversed from {'bullish' if direction == 'bearish' else 'bearish'} to {direction}")
-                    self.logger.info(f"   Pattern SL Level: ${pattern_sl_price:.6f} (from Candle A)")
+                    self.logger.info(
+                        f"🎯 [{symbol}] REVERSAL PATTERN DETECTED - SERVICE C:"
+                    )
+                    self.logger.info(
+                        f"   Zone #{i + 1}: {zone_type.upper()} [{poi_low:.6f}, {poi_high:.6f}]"
+                    )
+                    self.logger.info(
+                        f"   Signal Type: {direction.upper()} reversal at POI zone"
+                    )
+                    self.logger.info(
+                        f"   Pattern Candle: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}"
+                    )
+                    self.logger.info(
+                        f"   Reversal: Price reversed from {'bullish' if direction == 'bearish' else 'bearish'} to {direction}"
+                    )
+                    self.logger.info(
+                        f"   Pattern SL Level: ${pattern_sl_price:.6f} (from Candle A)"
+                    )
 
                     # Execute trade
-                    success = await self._execute_trade(symbol, pattern, poi_low, poi_high)
+                    success = await self._execute_trade(
+                        symbol, pattern, poi_low, poi_high
+                    )
 
                     if success:
                         self.logger.info(f"✅ [{symbol}] TRADE EXECUTION COMPLETE:")
-                        self.logger.info(f"   Status: Order placed successfully")
-                        self.logger.info(f"   Next: Monitor for fill confirmation")
+                        self.logger.info("   Status: Order placed successfully")
+                        self.logger.info("   Next: Monitor for fill confirmation")
                         trade_executed = True
                         break  # Only execute one trade per symbol per cycle
                     else:
                         self.logger.warning(f"⚠️ [{symbol}] TRADE EXECUTION SKIPPED:")
-                        self.logger.warning(f"   Status: Trade not executed")
-                        self.logger.warning(f"   Reason: Active position already exists or validation failed")
+                        self.logger.warning("   Status: Trade not executed")
+                        self.logger.warning(
+                            "   Reason: Active position already exists or validation failed"
+                        )
 
             if not trade_executed:
-                self.logger.debug(f"[{symbol}] No reversal pattern detected in any zone - conditions not met")
+                self.logger.debug(
+                    f"[{symbol}] No reversal pattern detected in any zone - conditions not met"
+                )
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error in execution analysis: {e}")
@@ -753,7 +1080,9 @@ class ExecutionService:
 
             # Log total symbols with zone data available
             total_symbols_with_zones = len(active_symbols)
-            self.logger.info(f"🎯 Execution cycle: {total_symbols_with_zones} symbols have zone data available")
+            self.logger.info(
+                f"🎯 Execution cycle: {total_symbols_with_zones} symbols have zone data available"
+            )
 
             if not active_symbols:
                 self.logger.info("ℹ️ No symbols with active POI zones")
@@ -779,8 +1108,12 @@ class ExecutionService:
         if interval_seconds:
             self.analysis_interval_seconds = interval_seconds
 
-        self.logger.info("🎯 Starting Execution Service (Service C) - Pattern Execution")
-        self.logger.info(f"   Analysis interval: {self.analysis_interval_seconds} seconds")
+        self.logger.info(
+            "🎯 Starting Execution Service (Service C) - Pattern Execution"
+        )
+        self.logger.info(
+            f"   Analysis interval: {self.analysis_interval_seconds} seconds"
+        )
         self.logger.info("=" * 80)
 
         while True:
@@ -799,9 +1132,13 @@ async def main():
     """Main entry point for the execution service."""
     import argparse
 
-    parser = argparse.ArgumentParser(description="Smart Money Concept - Execution Service")
+    parser = argparse.ArgumentParser(
+        description="Smart Money Concept - Execution Service"
+    )
     parser.add_argument("--config", default="config.yaml", help="Path to config file")
-    parser.add_argument("--interval", type=int, default=60, help="Analysis interval in seconds")
+    parser.add_argument(
+        "--interval", type=int, default=60, help="Analysis interval in seconds"
+    )
 
     args = parser.parse_args()
 

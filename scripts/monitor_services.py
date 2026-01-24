@@ -155,10 +155,10 @@ class ServiceMonitor:
                     if exec_data:
                         try:
                             data = json.loads(exec_data)
-                            symbol = data.get('symbol', 'unknown')
-                            direction = data.get('direction', 'unknown').upper()
-                            entry = data.get('entry_price', 0)
-                            timestamp = data.get('timestamp', 'unknown')
+                            symbol = data.get("symbol", "unknown")
+                            direction = data.get("direction", "unknown").upper()
+                            entry = data.get("entry_price", 0)
+                            timestamp = data.get("timestamp", "unknown")
                             print(".4f")
                         except json.JSONDecodeError:
                             pass

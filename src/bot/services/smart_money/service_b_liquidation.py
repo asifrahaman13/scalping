@@ -5,8 +5,12 @@ Smart Money Concept - Step 2
 Identifies liquidation zones and areas of interest based on direction from Service A.
 Reads direction data from Redis and finds price ranges where smart money might place orders.
 
-For bullish direction: Finds support levels where price might bounce
-For bearish direction: Finds resistance levels where price might reject
+POI (Point of Interest) zones are identified from:
+1. Break of Structure (BOS) events - candle before BOS becomes POI
+2. Fair Value Gap (FVG) events - FVG candles themselves become POI
+
+For bullish direction: Finds ONLY support levels (bullish BOS + bullish FVG candles)
+For bearish direction: Finds ONLY resistance levels (bearish BOS + bearish FVG candles)
 
 This service continuously monitors direction data and publishes liquidation zone data to Redis.
 """
@@ -16,9 +20,9 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional
 import pandas as pd
 import redis.asyncio as redis
 import yaml
@@ -60,13 +64,15 @@ class LiquidationService:
             port=redis_config.get("port", 6379),
             db=redis_config.get("db", 0),
             password=redis_config.get("password"),
-            decode_responses=True
+            decode_responses=True,
         )
 
         # Service configuration
         self.key_prefix = redis_config.get("key_prefix", "smc")
         self.liquidation_ttl = redis_config.get("liquidation_ttl", 300)  # 5 minutes
-        self.analysis_interval_seconds = redis_config.get("analysis_interval_seconds", 600)  # Same as Service A
+        self.analysis_interval_seconds = redis_config.get(
+            "analysis_interval_seconds", 600
+        )  # Same as Service A
 
         # Market configuration
         market_config = self.config.get("market", {})
@@ -76,7 +82,7 @@ class LiquidationService:
         # Liquidation zone parameters
         self.lookback_candles = 20  # Candles to analyze for liquidation zones
         self.min_zone_size_percent = 0.001  # Minimum zone size (0.1%)
-        self.max_zone_size_percent = 0.05   # Maximum zone size (5%)
+        self.max_zone_size_percent = 0.05  # Maximum zone size (5%)
 
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
@@ -85,7 +91,9 @@ class LiquidationService:
         if not api_key or not api_secret:
             raise ValueError("COINDCX_API_KEY and COINDCX_API_SECRET must be set")
 
-        base_url = self.config.get("exchange", {}).get("base_url", "https://api.coindcx.com")
+        base_url = self.config.get("exchange", {}).get(
+            "base_url", "https://api.coindcx.com"
+        )
         self.api = CoinDCXAPI(
             api_key=api_key,
             api_secret=api_secret,
@@ -99,12 +107,12 @@ class LiquidationService:
         self.logger.info(f"   Timeframe: {self.timeframe}")
         self.logger.info(f"   Symbols: {len(self.symbols)}")
         self.logger.info(f"   Redis TTL: {self.liquidation_ttl}s")
-        self.logger.info(f"   Analysis: 70 candles (latest)")
+        self.logger.info("   Analysis: 70 candles (latest)")
 
     def _load_config(self) -> dict:
         """Load configuration from YAML file."""
         try:
-            with open(self.config_path, 'r') as file:
+            with open(self.config_path, "r") as file:
                 return yaml.safe_load(file)
         except Exception as e:
             raise ValueError(f"Failed to load config from {self.config_path}: {e}")
@@ -135,16 +143,16 @@ class LiquidationService:
             # Fallback: use average of high-low ranges
             ranges = []
             for i in range(min(len(df), period)):
-                high_low_range = df.iloc[i]['high'] - df.iloc[i]['low']
+                high_low_range = df.iloc[i]["high"] - df.iloc[i]["low"]
                 ranges.append(high_low_range)
             return sum(ranges) / len(ranges) if ranges else 0.01
 
         # Calculate True Range
         tr_values = []
         for i in range(1, len(df)):
-            current_high = df.iloc[i]['high']
-            current_low = df.iloc[i]['low']
-            prev_close = df.iloc[i-1]['close']
+            current_high = df.iloc[i]["high"]
+            current_low = df.iloc[i]["low"]
+            prev_close = df.iloc[i - 1]["close"]
 
             tr1 = current_high - current_low
             tr2 = abs(current_high - prev_close)
@@ -161,7 +169,9 @@ class LiquidationService:
         else:
             return 0.01
 
-    def _find_swing_points(self, df: pd.DataFrame, direction: str = "bullish", lookback: int = 3) -> tuple:
+    def _find_swing_points(
+        self, df: pd.DataFrame, direction: str = "bullish", lookback: int = 3
+    ) -> tuple:
         """Find raw swing highs and swing lows in the dataframe.
         Note: Filtering is now done by Service A and passed via Redis."""
         swing_highs = []
@@ -192,16 +202,22 @@ class LiquidationService:
 
         return swing_highs, swing_lows
 
-    def _find_impulse_origin_candle(self, df: pd.DataFrame, direction: str, symbol: str, direction_data: dict) -> list | None:
-        """Find ALL POI zones as candles before Break of Structure events.
+    def _find_impulse_origin_candle(
+        self, df: pd.DataFrame, direction: str, symbol: str, direction_data: dict
+    ) -> list | None:
+        """Find ALL POI zones from Break of Structure events AND Fair Value Gaps.
 
         Algorithm:
         1. Find swing highs and swing lows across available candles
         2. Find ALL Break of Structure (BOS) events in the given direction:
-           - Bullish BOS: Candle that closes above a swing high
-           - Bearish BOS: Candle that closes below a swing low
+           - Bullish BOS: Candle that closes above a swing high → Support zones
+           - Bearish BOS: Candle that closes below a swing low → Resistance zones
         3. For each BOS, the candle immediately before becomes a POI
-        4. Return list of all POI zones found
+        4. Find ALL Fair Value Gap (FVG) events matching the direction:
+           - Bullish market: Only bullish FVGs → Support zones
+           - Bearish market: Only bearish FVGs → Resistance zones
+        5. FVG candles themselves become POI zones
+        6. Return filtered list of relevant POI zones for the direction
 
         Args:
             df: DataFrame with OHLCV data
@@ -216,95 +232,297 @@ class LiquidationService:
 
         try:
             # Set symbol attribute on dataframe for logging
-            df.attrs['symbol'] = symbol
+            df.attrs["symbol"] = symbol
 
             # Get filtered swings from direction data (passed as parameter)
-            filtered_highs_raw = direction_data.get('filtered_highs', [])
-            filtered_lows_raw = direction_data.get('filtered_lows', [])
+            filtered_highs_raw = direction_data.get("filtered_highs", [])
+            filtered_lows_raw = direction_data.get("filtered_lows", [])
 
             # Convert back to (index, price) tuples
-            swing_highs = [(h['index'], h['price']) for h in filtered_highs_raw]
-            swing_lows = [(l['index'], l['price']) for l in filtered_lows_raw]
+            swing_highs = [(h["index"], h["price"]) for h in filtered_highs_raw]
+            swing_lows = [(l["index"], l["price"]) for l in filtered_lows_raw]
 
             if not swing_highs or not swing_lows:
-                self.logger.debug(f"[{symbol}] No filtered swings available from Service A")
+                self.logger.debug(
+                    f"[{symbol}] No filtered swings available from Service A"
+                )
                 return None
 
             poi_zones = []
 
             if direction == "bullish":
                 # Find ALL bullish BOS events: candles that closed above ANY swing high
-                self.logger.debug(f"[{symbol}] Finding ALL bullish BOS events (candles closing above ANY swing high)...")
+                self.logger.debug(
+                    f"[{symbol}] Finding ALL bullish BOS events (candles closing above ANY swing high)..."
+                )
                 for swing_num, (swing_idx, swing_high_price) in enumerate(swing_highs):
-                    self.logger.debug(f"  Checking swing high #{swing_num+1} at {swing_high_price:.6f}...")
+                    self.logger.debug(
+                        f"  Checking swing high #{swing_num + 1} at {swing_high_price:.6f}..."
+                    )
 
                     # Look for candles that broke above this swing high
-                    for i in range(swing_idx + 1, len(df)):  # Start from candle after swing high
+                    for i in range(
+                        swing_idx + 1, len(df)
+                    ):  # Start from candle after swing high
                         candle = df.iloc[i]
-                        candle_close = candle['close']
+                        candle_close = candle["close"]
 
                         # Check if this candle broke above the swing high
-                        if candle_close > swing_high_price and candle['close'] > candle['open']:
+                        if (
+                            candle_close > swing_high_price
+                            and candle["close"] > candle["open"]
+                        ):
                             # Found BOS! The previous candle becomes POI
                             if i > 0:  # Make sure there's a previous candle
                                 poi_candle = df.iloc[i - 1]  # Candle before BOS
-                                poi_zones.append({
-                                    'bos_candle_idx': i,
-                                    'swing_high_idx': swing_idx,
-                                    'swing_high_price': swing_high_price,
-                                    'bos_price': candle_close,
-                                    'poi_candle': poi_candle,
-                                    'zone_type': 'support' if direction == "bullish" else 'resistance'
-                                })
-                                self.logger.debug(f"    ✅ BOS #{len(poi_zones)}: Candle {i} broke above swing high #{swing_num+1}")
-                                self.logger.debug(f"       BOS Level: {swing_high_price:.6f}")
-                                self.logger.debug(f"       BOS Close: {candle_close:.6f}")
-                                self.logger.debug(f"       POI Candle: O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}")
+                                poi_zones.append(
+                                    {
+                                        "bos_candle_idx": i,
+                                        "swing_high_idx": swing_idx,
+                                        "swing_high_price": swing_high_price,
+                                        "bos_price": candle_close,
+                                        "poi_candle": poi_candle,
+                                        "zone_type": "support"
+                                        if direction == "bullish"
+                                        else "resistance",
+                                    }
+                                )
+                                self.logger.debug(
+                                    f"    ✅ BOS #{len(poi_zones)}: Candle {i} broke above swing high #{swing_num + 1}"
+                                )
+                                self.logger.debug(
+                                    f"       BOS Level: {swing_high_price:.6f}"
+                                )
+                                self.logger.debug(
+                                    f"       BOS Close: {candle_close:.6f}"
+                                )
+                                self.logger.debug(
+                                    f"       POI Candle: O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}"
+                                )
                             break  # Found BOS for this swing high, move to next
 
             elif direction == "bearish":
                 # Find ALL bearish BOS events: candles that closed below ANY swing low
-                self.logger.debug(f"[{symbol}] Finding ALL bearish BOS events (candles closing below ANY swing low)...")
+                self.logger.debug(
+                    f"[{symbol}] Finding ALL bearish BOS events (candles closing below ANY swing low)..."
+                )
                 for swing_num, (swing_idx, swing_low_price) in enumerate(swing_lows):
-                    self.logger.debug(f"  Checking swing low #{swing_num+1} at {swing_low_price:.6f}...")
+                    self.logger.debug(
+                        f"  Checking swing low #{swing_num + 1} at {swing_low_price:.6f}..."
+                    )
 
                     # Look for candles that broke below this swing low
-                    for i in range(swing_idx + 1, len(df)):  # Start from candle after swing low
+                    for i in range(
+                        swing_idx + 1, len(df)
+                    ):  # Start from candle after swing low
                         candle = df.iloc[i]
-                        candle_close = candle['close']
+                        candle_close = candle["close"]
 
                         # Check if this candle broke below the swing low
-                        if candle_close < swing_low_price and candle['close'] < candle['open']:
+                        if (
+                            candle_close < swing_low_price
+                            and candle["close"] < candle["open"]
+                        ):
                             # Found BOS! The previous candle becomes POI
                             if i > 0:  # Make sure there's a previous candle
                                 poi_candle = df.iloc[i - 1]  # Candle before BOS
-                                poi_zones.append({
-                                    'bos_candle_idx': i,
-                                    'swing_low_idx': swing_idx,
-                                    'swing_low_price': swing_low_price,
-                                    'bos_price': candle_close,
-                                    'poi_candle': poi_candle,
-                                    'zone_type': 'resistance' if direction == "bearish" else 'support'
-                                })
-                                self.logger.debug(f"    ✅ BOS #{len(poi_zones)}: Candle {i} broke below swing low #{swing_num+1}")
-                                self.logger.debug(f"       BOS Level: {swing_low_price:.6f}")
-                                self.logger.debug(f"       BOS Close: {candle_close:.6f}")
-                                self.logger.debug(f"       POI Candle: O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}")
+                                poi_zones.append(
+                                    {
+                                        "bos_candle_idx": i,
+                                        "swing_low_idx": swing_idx,
+                                        "swing_low_price": swing_low_price,
+                                        "bos_price": candle_close,
+                                        "poi_candle": poi_candle,
+                                        "zone_type": "resistance"
+                                        if direction == "bearish"
+                                        else "support",
+                                    }
+                                )
+                                self.logger.debug(
+                                    f"    ✅ BOS #{len(poi_zones)}: Candle {i} broke below swing low #{swing_num + 1}"
+                                )
+                                self.logger.debug(
+                                    f"       BOS Level: {swing_low_price:.6f}"
+                                )
+                                self.logger.debug(
+                                    f"       BOS Close: {candle_close:.6f}"
+                                )
+                                self.logger.debug(
+                                    f"       POI Candle: O={poi_candle['open']:.4f} H={poi_candle['high']:.4f} L={poi_candle['low']:.4f} C={poi_candle['close']:.4f}"
+                                )
                             break  # Found BOS for this swing low, move to next
 
-            if not poi_zones:
-                self.logger.debug(f"[{symbol}] No BOS events found for {direction} direction")
+            # Now find Fair Value Gap (FVG) events
+            self.logger.debug(
+                f"[{symbol}] Looking for FVG events in {direction} direction..."
+            )
+            fvg_zones = self._find_fair_value_gaps(df, direction, symbol)
+            self.logger.debug(
+                f"[{symbol}] Found {len(fvg_zones) if fvg_zones else 0} FVG zones"
+            )
+
+            # Filter FVG zones based on market direction
+            relevant_fvg_zones = []
+            if fvg_zones:
+                for fvg_zone in fvg_zones:
+                    # In bullish markets, only include support zones (bullish FVGs)
+                    # In bearish markets, only include resistance zones (bearish FVGs)
+                    if direction == "bullish" and fvg_zone["zone_type"] == "support":
+                        relevant_fvg_zones.append(fvg_zone)
+                    elif (
+                        direction == "bearish" and fvg_zone["zone_type"] == "resistance"
+                    ):
+                        relevant_fvg_zones.append(fvg_zone)
+
+            # Combine BOS-based POI zones and filtered FVG-based POI zones
+            all_poi_zones = poi_zones + relevant_fvg_zones
+
+            if not all_poi_zones:
+                self.logger.debug(
+                    f"[{symbol}] No relevant POI zones found for {direction} direction"
+                )
                 return None
 
-            self.logger.debug(f"[{symbol}] Found {len(poi_zones)} POI zones")
-            return poi_zones
+            self.logger.debug(
+                f"[{symbol}] Found {len(poi_zones)} BOS-based + {len(relevant_fvg_zones)} relevant FVG-based = {len(all_poi_zones)} total POI zones"
+            )
+            return all_poi_zones
 
         except Exception as e:
             self.logger.debug(f"Error finding BOS-based POI: {e}")
             return None
 
-    def _find_liquidation_zone(self, df: pd.DataFrame, direction: str, symbol: str, direction_data: dict,
-                              min_zone_percent: float = 0.001, max_zone_percent: float = 0.05) -> Optional[List]:
+    def _find_fair_value_gaps(
+        self, df: pd.DataFrame, direction: str, symbol: str
+    ) -> list | None:
+        """Find Fair Value Gap (FVG) events that create POI zones.
+
+        Algorithm:
+        1. For bullish direction: Find bullish candles with significant gaps above previous candle's high
+        2. For bearish direction: Find bearish candles with significant gaps below previous candle's low
+        3. These FVG candles become POI zones themselves
+
+        Args:
+            df: DataFrame with OHLCV data
+            direction: "bullish" or "bearish"
+            symbol: Trading symbol for logging
+
+        Returns:
+            List of FVG-based POI zone dicts or None if none found
+        """
+        if len(df) < 3:  # Need at least 3 candles for FVG detection
+            return None
+
+        try:
+            fvg_zones = []
+            self.logger.debug(
+                f"[{symbol}] Scanning {len(df)} candles for FVG events..."
+            )
+
+            if direction == "bullish":
+                # Find bullish FVG: 3-candle structure where C1.low > C3.high (gap between C3 and C1)
+                self.logger.debug(
+                    f"[{symbol}] Finding bullish FVG events (3-candle structures)..."
+                )
+
+                for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
+                    c3 = df.iloc[i]  # Current candle
+                    c2 = df.iloc[i - 1]  # Displacement candle
+                    c1 = df.iloc[i - 2]  # Previous candle
+
+                    # Check if C3 is a bullish candle
+                    if c3["close"] <= c3["open"]:
+                        continue  # Not bullish
+
+                    # Bullish FVG: C1.low > C3.high (gap exists)
+                    gap_size = c1["low"] - c3["high"]
+
+                    # FVG threshold: gap should be at least 0.05% of current price
+                    current_price = c3["close"]
+                    min_gap_threshold = current_price * 0.0005  # 0.05% of current price
+
+                    if gap_size >= min_gap_threshold:
+                        # Found bullish FVG - C3 becomes the POI candle
+                        fvg_zones.append(
+                            {
+                                "fvg_type": "bullish",
+                                "fvg_candle_idx": i,
+                                "gap_size": gap_size,
+                                "c1_low": c1["low"],
+                                "c3_high": c3["high"],
+                                "poi_candle": c3,  # The FVG candle (C3) becomes the POI
+                                "zone_type": "support",  # Bullish FVG creates support zones
+                            }
+                        )
+                        self.logger.debug(
+                            f"    ✅ Bullish FVG #{len(fvg_zones)}: Structure ending at candle {i}, Gap={gap_size:.6f}"
+                        )
+                        self.logger.debug(
+                            f"       C1 Low: {c1['low']:.6f}, C3 High: {c3['high']:.6f}"
+                        )
+
+            elif direction == "bearish":
+                # Find bearish FVG: 3-candle structure where C1.high < C3.low (gap between C1 and C3)
+                self.logger.debug(
+                    f"[{symbol}] Finding bearish FVG events (3-candle structures)..."
+                )
+
+                for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
+                    c3 = df.iloc[i]  # Current candle
+                    c2 = df.iloc[i - 1]  # Displacement candle
+                    c1 = df.iloc[i - 2]  # Previous candle
+
+                    # Check if C3 is a bearish candle
+                    if c3["close"] >= c3["open"]:
+                        continue  # Not bearish
+
+                    # Bearish FVG: C1.high < C3.low (gap exists)
+                    gap_size = c3["low"] - c1["high"]
+
+                    # FVG threshold: gap should be at least 0.05% of current price
+                    current_price = c3["close"]
+                    min_gap_threshold = current_price * 0.0005  # 0.05% of current price
+
+                    if gap_size >= min_gap_threshold:
+                        # Found bearish FVG - C3 becomes the POI candle
+                        fvg_zones.append(
+                            {
+                                "fvg_type": "bearish",
+                                "fvg_candle_idx": i,
+                                "gap_size": gap_size,
+                                "c1_high": c1["high"],
+                                "c3_low": c3["low"],
+                                "poi_candle": c3,  # The FVG candle (C3) becomes the POI
+                                "zone_type": "resistance",  # Bearish FVG creates resistance zones
+                            }
+                        )
+                        self.logger.debug(
+                            f"    ✅ Bearish FVG #{len(fvg_zones)}: Structure ending at candle {i}, Gap={gap_size:.6f}"
+                        )
+                        self.logger.debug(
+                            f"       C1 High: {c1['high']:.6f}, C3 Low: {c3['low']:.6f}"
+                        )
+
+            if fvg_zones:
+                self.logger.debug(f"[{symbol}] Found {len(fvg_zones)} valid FVG events")
+                return fvg_zones
+            else:
+                self.logger.debug(f"[{symbol}] No valid FVG events found")
+                return None
+
+        except Exception as e:
+            self.logger.debug(f"Error finding FVG-based POI: {e}")
+            return None
+
+    def _find_liquidation_zone(
+        self,
+        df: pd.DataFrame,
+        direction: str,
+        symbol: str,
+        direction_data: dict,
+        min_zone_percent: float = 0.001,
+        max_zone_percent: float = 0.05,
+    ) -> Optional[List]:
         """
         Find liquidation zone based on direction and recent price action.
 
@@ -320,37 +538,50 @@ class LiquidationService:
             Dict with liquidation zone data or None
         """
         if len(df) < 5:
-            self.logger.debug(f"[{symbol}] Insufficient data for liquidation analysis: {len(df)} candles")
+            self.logger.debug(
+                f"[{symbol}] Insufficient data for liquidation analysis: {len(df)} candles"
+            )
             return None
 
         try:
             # Find ALL impulse origin candles (POI zones)
-            all_poi_zones = self._find_impulse_origin_candle(df, direction, symbol, direction_data)
+            all_poi_zones = self._find_impulse_origin_candle(
+                df, direction, symbol, direction_data
+            )
 
             if all_poi_zones is None or len(all_poi_zones) == 0:
-                self.logger.debug(f"[{symbol}] No impulse origin candles found for {direction} direction")
+                self.logger.debug(
+                    f"[{symbol}] No impulse origin candles found for {direction} direction"
+                )
                 return None
 
             # Create liquidation zones for ALL POI zones (not just most recent)
             liquidation_zones = []
 
-            self.logger.debug(f"[{symbol}] Found {len(all_poi_zones)} POI zones, creating zones for all")
+            self.logger.debug(
+                f"[{symbol}] Found {len(all_poi_zones)} POI zones, creating zones for all"
+            )
 
             for i, poi_zone in enumerate(all_poi_zones):
-                origin_candle = poi_zone['poi_candle']
+                origin_candle = poi_zone["poi_candle"]
 
                 # POI (Point of Interest) is the origin candle's high/low range
-                zone_low = origin_candle['low']
-                zone_high = origin_candle['high']
+                zone_low = origin_candle["low"]
+                zone_high = origin_candle["high"]
 
-                # Zone type based on market direction as specified
-                if direction == "bullish":
-                    zone_type = "support"  # Bullish markets create support zones
-                elif direction == "bearish":
-                    zone_type = "resistance"  # Bearish markets create resistance zones
-                else:
-                    self.logger.debug(f"[{symbol}] Invalid direction: {direction}")
-                    continue
+                # Zone type from POI zone data (preserves FVG-based types)
+                zone_type = poi_zone.get("zone_type")
+                if not zone_type:
+                    # Fallback to direction-based for BOS zones
+                    if direction == "bullish":
+                        zone_type = "support"  # Bullish markets create support zones
+                    elif direction == "bearish":
+                        zone_type = (
+                            "resistance"  # Bearish markets create resistance zones
+                        )
+                    else:
+                        self.logger.debug(f"[{symbol}] Invalid direction: {direction}")
+                        continue
 
                 # Add 0.2% tolerance as specified in SMC
                 tolerance = 0.002  # 0.2%
@@ -359,30 +590,39 @@ class LiquidationService:
 
                 # Validate zone makes sense
                 if zone_high_tolerated <= zone_low_tolerated:
-                    self.logger.debug(f"[{symbol}] Invalid zone #{i+1}: high={zone_high_tolerated} <= low={zone_low_tolerated}")
+                    self.logger.debug(
+                        f"[{symbol}] Invalid zone #{i + 1}: high={zone_high_tolerated} <= low={zone_low_tolerated}"
+                    )
                     continue
 
-                zone_size_percent = ((zone_high_tolerated - zone_low_tolerated) / ((zone_high_tolerated + zone_low_tolerated) / 2)) * 100
+                zone_size_percent = (
+                    (zone_high_tolerated - zone_low_tolerated)
+                    / ((zone_high_tolerated + zone_low_tolerated) / 2)
+                ) * 100
 
                 liquidation_zone = {
                     "low": float(zone_low_tolerated),
                     "high": float(zone_high_tolerated),
-                    "raw_low": float(zone_low),  # Store raw values for SL/TP calculation
+                    "raw_low": float(
+                        zone_low
+                    ),  # Store raw values for SL/TP calculation
                     "raw_high": float(zone_high),
                     "type": zone_type,
                     "size_percent": round(zone_size_percent, 4),
                     "direction": direction,
                     "confidence": 0.8,  # Higher confidence for break of structure
                     "candles_analyzed": len(df),
-                    "last_price": float(df.iloc[-1]['close']),
+                    "last_price": float(df.iloc[-1]["close"]),
                     "origin_candle": {
-                        "timestamp": str(origin_candle.name) if hasattr(origin_candle.name, 'isoformat') else str(origin_candle.name),
-                        "open": float(origin_candle['open']),
-                        "high": float(origin_candle['high']),
-                        "low": float(origin_candle['low']),
-                        "close": float(origin_candle['close']),
-                        "volume": float(origin_candle['volume'])
-                    }
+                        "timestamp": str(origin_candle.name)
+                        if hasattr(origin_candle.name, "isoformat")
+                        else str(origin_candle.name),
+                        "open": float(origin_candle["open"]),
+                        "high": float(origin_candle["high"]),
+                        "low": float(origin_candle["low"]),
+                        "close": float(origin_candle["close"]),
+                        "volume": float(origin_candle["volume"]),
+                    },
                 }
 
                 liquidation_zones.append(liquidation_zone)
@@ -406,7 +646,9 @@ class LiquidationService:
             self.logger.error(f"[{symbol}] Error finding liquidation zone: {e}")
             return None
 
-    def _should_update_zone(self, existing_zone: Optional[dict], new_zone: dict, symbol: str) -> bool:
+    def _should_update_zone(
+        self, existing_zone: Optional[dict], new_zone: dict, symbol: str
+    ) -> bool:
         """
         Determine if we should update the existing liquidation zone.
 
@@ -419,22 +661,26 @@ class LiquidationService:
             return True
 
         # Check if direction changed
-        if existing_zone.get('direction') != new_zone.get('direction'):
+        if existing_zone.get("direction") != new_zone.get("direction"):
             self.logger.debug(f"[{symbol}] Direction changed, updating zone")
             return True
 
         # Check if zone moved significantly
-        existing_mid = (existing_zone['low'] + existing_zone['high']) / 2
-        new_mid = (new_zone['low'] + new_zone['high']) / 2
+        existing_mid = (existing_zone["low"] + existing_zone["high"]) / 2
+        new_mid = (new_zone["low"] + new_zone["high"]) / 2
         price_diff = abs(new_mid - existing_mid) / existing_mid
 
         if price_diff > 0.02:  # 2% price difference
-            self.logger.debug(f"[{symbol}] Zone moved significantly ({price_diff:.1%}), updating")
+            self.logger.debug(
+                f"[{symbol}] Zone moved significantly ({price_diff:.1%}), updating"
+            )
             return True
 
         return False
 
-    async def _publish_liquidation_data(self, symbol: str, direction_data: dict, liquidation_zones: list) -> None:
+    async def _publish_liquidation_data(
+        self, symbol: str, direction_data: dict, liquidation_zones: list
+    ) -> None:
         """
         Publish liquidation zone data to Redis for Service C to consume.
 
@@ -451,41 +697,35 @@ class LiquidationService:
                 "liquidation_zones": liquidation_zones,  # Now a list instead of single zone
                 "timestamp": datetime.now().isoformat(),
                 "timeframe": self.timeframe,
-                "service_version": "B_v1.0"
+                "service_version": "B_v1.0",
             }
 
             # Publish to Redis
             redis_key = self._get_liquidation_key(symbol)
             await self.redis_client.setex(
-                redis_key,
-                self.liquidation_ttl,
-                json.dumps(liquidation_data)
+                redis_key, self.liquidation_ttl, json.dumps(liquidation_data)
             )
 
             # Log summary of all zones
             self.logger.info(
                 f"📤 [{symbol}] Published {len(liquidation_zones)} LIQUIDATION_ZONES to Redis:"
             )
-            self.logger.info(
-                f"   Key: {redis_key}"
-            )
+            self.logger.info(f"   Key: {redis_key}")
             self.logger.info(
                 f"   Direction: {direction_data.get('direction', 'unknown')}"
             )
 
             for i, zone in enumerate(liquidation_zones):
-                zone_type = zone['type']
-                zone_low = zone['low']
-                zone_high = zone['high']
-                zone_size_percent = zone['size_percent']
+                zone_type = zone["type"]
+                zone_low = zone["low"]
+                zone_high = zone["high"]
+                zone_size_percent = zone["size_percent"]
 
                 self.logger.info(
-                    f"   Zone #{i+1}: {zone_type.upper()} [{zone_low:.6f}, {zone_high:.6f}] ({zone_size_percent:.2f}%)"
+                    f"   Zone #{i + 1}: {zone_type.upper()} [{zone_low:.6f}, {zone_high:.6f}] ({zone_size_percent:.2f}%)"
                 )
 
-            self.logger.info(
-                f"   TTL: {self.liquidation_ttl}s"
-            )
+            self.logger.info(f"   TTL: {self.liquidation_ttl}s")
             self.logger.info(
                 f"   Full Data: {json.dumps(liquidation_data, indent=2, default=str)}"
             )
@@ -507,42 +747,58 @@ class LiquidationService:
                 self.logger.debug(f"[{symbol}] No direction data available, skipping")
                 return False
 
-            direction = direction_data.get('direction', 'ranged')
-            if direction == 'ranged':
-                self.logger.debug(f"[{symbol}] Ranged direction, skipping liquidation analysis")
+            direction = direction_data.get("direction", "ranged")
+            if direction == "ranged":
+                self.logger.debug(
+                    f"[{symbol}] Ranged direction, skipping liquidation analysis"
+                )
                 return False
 
             # Get filtered swings from Service A
-            filtered_highs_raw = direction_data.get('filtered_highs', [])
-            filtered_lows_raw = direction_data.get('filtered_lows', [])
+            filtered_highs_raw = direction_data.get("filtered_highs", [])
+            filtered_lows_raw = direction_data.get("filtered_lows", [])
 
             # Convert back to (index, price) tuples
-            swing_highs = [(h['index'], h['price']) for h in filtered_highs_raw]
-            swing_lows = [(l['index'], l['price']) for l in filtered_lows_raw]
+            swing_highs = [(h["index"], h["price"]) for h in filtered_highs_raw]
+            swing_lows = [(l["index"], l["price"]) for l in filtered_lows_raw]
 
-            self.logger.debug(f"[{symbol}] Using filtered swings from Service A: {len(swing_highs)} highs, {len(swing_lows)} lows")
-            self.logger.debug(f"[{symbol}] Analyzing {direction} direction for liquidation zones")
+            self.logger.debug(
+                f"[{symbol}] Using filtered swings from Service A: {len(swing_highs)} highs, {len(swing_lows)} lows"
+            )
+            self.logger.debug(
+                f"[{symbol}] Analyzing {direction} direction for liquidation zones"
+            )
 
             # Fetch candle data - use only latest 70 candles for liquidation analysis
             df = await self.api.get_klines(
                 pair=symbol,
                 interval=self.timeframe,
-                limit=70  # Use only latest 70 candles for liquidation zone analysis
+                limit=70,  # Use only latest 70 candles for liquidation zone analysis
             )
 
             if df is None or len(df) < 5:
-                self.logger.warning(f"[{symbol}] Insufficient candle data for liquidation analysis")
+                self.logger.warning(
+                    f"[{symbol}] Insufficient candle data for liquidation analysis"
+                )
                 return False
 
             # Find liquidation zones
-            liquidation_zones = self._find_liquidation_zone(df, direction, symbol, direction_data,
-                                                          self.min_zone_size_percent, self.max_zone_size_percent)
+            liquidation_zones = self._find_liquidation_zone(
+                df,
+                direction,
+                symbol,
+                direction_data,
+                self.min_zone_size_percent,
+                self.max_zone_size_percent,
+            )
             if not liquidation_zones:
                 self.logger.debug(f"[{symbol}] No liquidation zones found")
                 return False
 
             # Always publish current zones (like test script behavior)
-            await self._publish_liquidation_data(symbol, direction_data, liquidation_zones)
+            await self._publish_liquidation_data(
+                symbol, direction_data, liquidation_zones
+            )
             return True  # Zone was published
 
         except Exception as e:
@@ -551,7 +807,9 @@ class LiquidationService:
 
     async def run_analysis_cycle(self) -> None:
         """Run one complete analysis cycle for all symbols."""
-        self.logger.info(f"🔄 Starting liquidation analysis cycle for {len(self.symbols)} symbols")
+        self.logger.info(
+            f"🔄 Starting liquidation analysis cycle for {len(self.symbols)} symbols"
+        )
 
         start_time = time.time()
 
@@ -563,8 +821,13 @@ class LiquidationService:
         zones_published = sum(1 for result in results if result is True)
 
         cycle_time = time.time() - start_time
-        self.logger.info(f"✅ Liquidation analysis cycle completed in {cycle_time:.2f} seconds")
-        self.logger.info(f"📤 Zones published for {zones_published}/{len(self.symbols)} symbols")
+        self.logger.info(
+            f"✅ Liquidation analysis cycle completed in {cycle_time:.2f} seconds"
+        )
+        self.logger.info(
+            f"📤 Zones published for {zones_published}/{len(self.symbols)} symbols"
+        )
+
     async def run_service(self, interval_seconds: Optional[int] = None) -> None:
         """
         Run the liquidation service continuously.
@@ -578,13 +841,19 @@ class LiquidationService:
 
         # Ensure interval_seconds is a valid integer
         try:
-            interval_seconds = int(interval_seconds) if interval_seconds is not None else 600
+            interval_seconds = (
+                int(interval_seconds) if interval_seconds is not None else 600
+            )
         except (ValueError, TypeError):
             interval_seconds = 600
-            self.logger.warning("⚠️  Invalid interval value, using fallback: 600 seconds (10 minutes)")
+            self.logger.warning(
+                "⚠️  Invalid interval value, using fallback: 600 seconds (10 minutes)"
+            )
 
         self.logger.info("🎯 Starting Liquidation Service (Service B) - Zone Analysis")
-        self.logger.info(f"   Analysis interval: {interval_seconds} seconds ({interval_seconds//60} minutes)")
+        self.logger.info(
+            f"   Analysis interval: {interval_seconds} seconds ({interval_seconds // 60} minutes)"
+        )
         self.logger.info("=" * 80)
 
         while True:

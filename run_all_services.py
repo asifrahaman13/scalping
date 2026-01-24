@@ -45,7 +45,7 @@ async def run_all_services():
             direction_main(),
             liquidation_main(),
             execution_main(),
-            return_exceptions=True
+            return_exceptions=True,
         )
     except KeyboardInterrupt:
         print("\n⏹️  All services stopped by user")

@@ -6,7 +6,6 @@ Tests that get_open_positions() is called before placing orders.
 
 import asyncio
 import sys
-import os
 import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -23,7 +22,7 @@ async def test_duplicate_prevention():
     # Set up logging
     logging.basicConfig(
         level=logging.WARNING,  # Reduce log noise
-        format='%(levelname)s - %(message)s'
+        format="%(levelname)s - %(message)s",
     )
     logger = logging.getLogger(__name__)
 
@@ -38,12 +37,7 @@ async def test_duplicate_prevention():
     trade_data = {
         "direction": "long",
         "pattern_sl_price": 95.0,  # SL at Candle A low
-        "pattern_candle": {
-            "open": 100.0,
-            "high": 105.0,
-            "low": 95.0,
-            "close": 102.0
-        }
+        "pattern_candle": {"open": 100.0, "high": 105.0, "low": 95.0, "close": 102.0},
     }
 
     print("🧪 Testing Duplicate Order Prevention")
@@ -55,7 +49,9 @@ async def test_duplicate_prevention():
     service.api.get_ticker.return_value = {"last_price": 100.0}
     service.api.place_order.return_value = {"status": "success"}
 
-    with patch.object(service.api, 'place_order', new_callable=AsyncMock) as mock_place_order:
+    with patch.object(
+        service.api, "place_order", new_callable=AsyncMock
+    ) as mock_place_order:
         mock_place_order.return_value = {"status": "success"}
         result = await service._execute_trade("BTCUSDT", trade_data, 95.0, 105.0)
 
@@ -69,9 +65,14 @@ async def test_duplicate_prevention():
 
     # Test Case 2: Symbol has open position - should skip
     print("\n📋 Test 2: Symbol has open position (should skip order)")
-    service.api.get_open_positions.return_value = ["B-BTC_USDT", "B-ETH_USDT"]  # Exchange format
+    service.api.get_open_positions.return_value = [
+        "B-BTC_USDT",
+        "B-ETH_USDT",
+    ]  # Exchange format
 
-    with patch.object(service.api, 'place_order', new_callable=AsyncMock) as mock_place_order:
+    with patch.object(
+        service.api, "place_order", new_callable=AsyncMock
+    ) as mock_place_order:
         result = await service._execute_trade("BTCUSDT", trade_data, 95.0, 105.0)
 
     print(f"   ✅ Result: {result} (order should be skipped)")
@@ -83,7 +84,9 @@ async def test_duplicate_prevention():
     service.api.get_open_positions.side_effect = Exception("API Error")
     service.api.get_ticker.return_value = {"last_price": 100.0}
 
-    with patch.object(service.api, 'place_order', new_callable=AsyncMock) as mock_place_order:
+    with patch.object(
+        service.api, "place_order", new_callable=AsyncMock
+    ) as mock_place_order:
         mock_place_order.return_value = {"status": "success"}
         result = await service._execute_trade("ADAUSDT", trade_data, 95.0, 105.0)
 

@@ -2,7 +2,6 @@ from typing import Dict, Optional, List
 from datetime import datetime
 import time
 import pandas as pd
-from bot.core import logger
 from bot.core.trailing_stop import TrailingStopManager
 
 

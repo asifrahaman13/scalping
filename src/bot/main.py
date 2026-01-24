@@ -1794,7 +1794,6 @@ class TradingBot:
             # Get current prices for all symbols with positions
             positions = self.order_manager.get_open_positions()
 
-
             self.logger.info(f"🔍 Positions mange position main: {positions}")
 
             if not positions:
