@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import TradeSummaryChart from './TradeSummaryChart';
+import BalanceDisplay from './BalanceDisplay';
 
 interface TradeRecord {
   _id: string;
@@ -13,6 +15,7 @@ interface TradeRecord {
   timestamp: string;
   market_structure?: string;
   position_status?: string;
+  comment?: string;
   order_id?: string;
   poi_zone?: {
     low?: number;
@@ -56,6 +59,7 @@ export default function TradeDashboard() {
     marketStructure: '',
     orderId: '',
     positionStatus: '',
+    comment: '',
   });
 
   // Pagination state
@@ -115,6 +119,35 @@ export default function TradeDashboard() {
       );
     } catch (err) {
       console.error('Error updating trade status:', err);
+      // You might want to show an error message to the user here
+    }
+  };
+
+  const updateTradeComment = async (tradeId: string, comment: string) => {
+    try {
+      const response = await fetch(`/api/trades/${tradeId}/comment`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ comment }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Failed to update trade comment: ${response.status} - ${errorText}`);
+      }
+
+      // Update the local state
+      setTrades(prevTrades =>
+        prevTrades.map(trade =>
+          trade._id === tradeId
+            ? { ...trade, comment: comment }
+            : trade
+        )
+      );
+    } catch (err) {
+      console.error('Error updating trade comment:', err);
       // You might want to show an error message to the user here
     }
   };
@@ -227,10 +260,13 @@ export default function TradeDashboard() {
           <p className="text-gray-600">Monitor your algorithmic trading performance and POI zone analysis</p>
         </div>
 
+        {/* Recent Trades Section */}
+        <div>
+
         {/* Filters */}
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 mb-6">
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Filters</h2>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Symbol</label>
               <input
@@ -302,48 +338,23 @@ export default function TradeDashboard() {
                 <option value="loss">Loss</option>
               </select>
             </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Comment Search</label>
+              <input
+                type="text"
+                value={filters.comment}
+                onChange={(e) => handleFilterChange('comment', e.target.value)}
+                placeholder="Search in comments..."
+                className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
           </div>
         </div>
 
-        {/* Stats Summary */}
-        {pagination && (
-          <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 mb-6">
-            <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
-              <div className="text-center">
-                <div className="text-2xl font-bold text-blue-600">{pagination.totalCount}</div>
-                <div className="text-sm text-gray-600">Total Trades</div>
-              </div>
-              <div className="text-center">
-                <div className="text-2xl font-bold text-green-600">
-                  {trades.filter(t => t.position_status === 'win').length}
-                </div>
-                <div className="text-sm text-gray-600">Wins</div>
-              </div>
-              <div className="text-center">
-                <div className="text-2xl font-bold text-red-600">
-                  {trades.filter(t => t.position_status === 'loss').length}
-                </div>
-                <div className="text-sm text-gray-600">Losses</div>
-              </div>
-              <div className="text-center">
-                <div className="text-2xl font-bold text-orange-600">
-                  {trades.filter(t => t.position_status === 'open' || !t.position_status).length}
-                </div>
-                <div className="text-sm text-gray-600">Open Positions</div>
-              </div>
-              <div className="text-center">
-                <div className="text-2xl font-bold text-blue-600">
-                  {pagination.totalPages}
-                </div>
-                <div className="text-sm text-gray-600">Total Pages</div>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Trades Table */}
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-          <div className="px-6 py-4 border-b border-gray-200">
+          <div className="px-4 py-4 border-b border-gray-200">
             <h2 className="text-lg font-semibold text-gray-900">Recent Trades</h2>
           </div>
 
@@ -357,48 +368,73 @@ export default function TradeDashboard() {
               <div className="text-gray-400 text-sm mt-2">Try adjusting your filters</div>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-gray-200">
+            <div className="overflow-x-auto scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-gray-100">
+              <table className="min-w-full divide-y divide-gray-200 table-fixed">
                 <thead className="bg-gray-50">
                   <tr>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      Symbol & Time
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      Direction
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      Entry Price
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      POI Zone
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      Risk/Reward
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-32">
                       Order ID
                     </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-40">
+                      Symbol & Time
+                    </th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-20">
+                      Direction
+                    </th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-28">
+                      Entry Price
+                    </th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-28">
+                      POI Zone
+                    </th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-24">
+                      Risk/Reward
+                    </th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-24">
+                      Market Structure
+                    </th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-20">
                       Position Status
+                    </th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-72">
+                      Comment
                     </th>
                   </tr>
                 </thead>
                 <tbody className="bg-white divide-y divide-gray-200">
                   {trades.map((trade) => (
                     <tr key={trade._id} className="hover:bg-gray-50 transition-colors duration-150">
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td className="px-4 py-4">
+                        <div className="flex items-center space-x-2">
+                          <span className="text-xs font-mono text-gray-600 truncate max-w-[100px]" title={trade.order_id}>
+                            {trade.order_id ? `${trade.order_id.slice(0, 8)}...` : 'N/A'}
+                          </span>
+                          <button
+                            onClick={() => {
+                              navigator.clipboard.writeText(trade.order_id || '');
+                              // You could add a toast notification here
+                            }}
+                            className="text-gray-400 hover:text-gray-600 transition-colors duration-200 cursor-pointer"
+                            title="Copy Order ID"
+                          >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                            </svg>
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-4 py-4">
                         <div className="flex flex-col">
                           <div className="text-sm font-medium text-gray-900">{trade.symbol}</div>
                           <div className="text-sm text-gray-500">{formatDate(trade.timestamp)}</div>
                         </div>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td className="px-4 py-4">
                         <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${getDirectionColor(trade.direction)}`}>
                           {trade.direction.toUpperCase()}
                         </span>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td className="px-4 py-4 whitespace-nowrap">
                         <div className="text-sm font-medium text-gray-900">
                           {trade.entry_price ? formatCurrency(trade.entry_price) : 'N/A'}
                         </div>
@@ -409,7 +445,7 @@ export default function TradeDashboard() {
                           TP: {trade.take_profit_price ? formatCurrency(trade.take_profit_price) : 'N/A'}
                         </div>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td className="px-4 py-4 whitespace-nowrap">
                         <div className="flex flex-col">
                           {trade.poi_zone ? (
                             <>
@@ -430,7 +466,7 @@ export default function TradeDashboard() {
                           )}
                         </div>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td className="px-4 py-4 whitespace-nowrap">
                         <div className="text-sm font-medium text-gray-900">
                           {trade.risk_reward_ratio ? trade.risk_reward_ratio.toFixed(2) : 'N/A'}
                         </div>
@@ -441,12 +477,18 @@ export default function TradeDashboard() {
                           SL Dist: {trade.sl_distance ? formatCurrency(trade.sl_distance) : 'N/A'}
                         </div>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <div className="text-sm text-black font-medium max-w-xs truncate bg-gray-50 px-2 py-1 rounded" title={trade.order_id}>
-                          {trade.order_id || 'N/A'}
-                        </div>
+                      <td className="px-4 py-4">
+                        <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full capitalize ${
+                          trade.market_structure === 'bullish'
+                            ? 'bg-green-100 text-green-800'
+                            : trade.market_structure === 'bearish'
+                            ? 'bg-red-100 text-red-800'
+                            : 'bg-blue-100 text-blue-800'
+                        }`}>
+                          {trade.market_structure || 'Unknown'}
+                        </span>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td className="px-4 py-4">
                         <div className="flex flex-col space-y-2">
                           <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${getStatusColor(trade.status || 'unknown')}`}>
                             {(trade.status || 'UNKNOWN').toUpperCase()}
@@ -466,10 +508,16 @@ export default function TradeDashboard() {
                             <option value="win">Win</option>
                             <option value="loss">Loss</option>
                           </select>
-                          <div className="text-xs text-gray-500">
-                            {trade.market_structure || 'Unknown'}
-                          </div>
                         </div>
+                      </td>
+                      <td className="px-4 py-4">
+                        <textarea
+                          value={trade.comment || ''}
+                          onChange={(e) => updateTradeComment(trade._id, e.target.value)}
+                          placeholder="Add detailed trading notes, strategy analysis, market conditions, lessons learned, follow-up actions..."
+                          className="w-full min-h-[80px] text-sm px-3 py-2 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500 resize-none leading-relaxed"
+                          rows={4}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -530,6 +578,7 @@ export default function TradeDashboard() {
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 
-import TradeDashboard from './components/TradeDashboard';
+import { redirect } from 'next/navigation';
 
 export default function Home() {
-  return <TradeDashboard />;
+  redirect('/analytics');
 }

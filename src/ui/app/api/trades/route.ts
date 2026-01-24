@@ -61,6 +61,8 @@ export async function GET(request: NextRequest) {
     if (orderId) filter.order_id = orderId;
     const positionStatus = searchParams.get('positionStatus');
     if (positionStatus) filter.position_status = positionStatus;
+    const comment = searchParams.get('comment');
+    if (comment) filter.comment = { $regex: comment, $options: 'i' };
 
     // Build sort query
     const sort: any = {};
