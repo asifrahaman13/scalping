@@ -5,12 +5,10 @@ Handles storing comprehensive trade data including orders, positions,
 market structure analysis, and performance metrics.
 """
 
-import asyncio
 from datetime import datetime
 from typing import Dict, List, Optional, Any
 import logging
 from motor.motor_asyncio import AsyncIOMotorClient
-from motor.core import AgnosticCollection
 from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
 
 
@@ -68,7 +66,9 @@ class MongoDBStorage:
             if self.username and self.password:
                 connection_string = f"mongodb://{self.username}:{self.password}@{self.host}:{self.port}/{self.database_name}"
             else:
-                connection_string = f"mongodb://{self.host}:{self.port}/{self.database_name}"
+                connection_string = (
+                    f"mongodb://{self.host}:{self.port}/{self.database_name}"
+                )
 
             # Create async client with timeout settings
             self.client = AsyncIOMotorClient(
@@ -83,7 +83,9 @@ class MongoDBStorage:
             self.db = self.client[self.database_name]
             self.connected = True
 
-            self.logger.info(f"✅ Connected to MongoDB at {self.host}:{self.port}, database: {self.database_name}")
+            self.logger.info(
+                f"✅ Connected to MongoDB at {self.host}:{self.port}, database: {self.database_name}"
+            )
 
             # Create indexes for better performance
             await self._create_indexes()
@@ -102,7 +104,9 @@ class MongoDBStorage:
     async def _create_indexes(self):
         """Create database indexes for optimal query performance."""
         if self.db is None:
-            self.logger.warning("⚠️ Database connection not available for index creation")
+            self.logger.warning(
+                "⚠️ Database connection not available for index creation"
+            )
             return
 
         try:
@@ -114,12 +118,16 @@ class MongoDBStorage:
 
             # Positions collection indexes
             positions_collection = self.db.positions
-            await positions_collection.create_index([("symbol", 1), ("status", 1), ("timestamp", -1)])
+            await positions_collection.create_index(
+                [("symbol", 1), ("status", 1), ("timestamp", -1)]
+            )
 
             # Market analysis collection indexes
             analysis_collection = self.db.market_analysis
             await analysis_collection.create_index([("symbol", 1), ("timestamp", -1)])
-            await analysis_collection.create_index([("direction", 1), ("timestamp", -1)])
+            await analysis_collection.create_index(
+                [("direction", 1), ("timestamp", -1)]
+            )
 
             self.logger.info("✅ Database indexes created successfully")
 
@@ -145,7 +153,9 @@ class MongoDBStorage:
             if isinstance(order_data.get("timestamp"), str):
                 # Convert string timestamp to datetime if needed
                 try:
-                    order_data["timestamp"] = datetime.fromisoformat(order_data["timestamp"].replace('Z', '+00:00'))
+                    order_data["timestamp"] = datetime.fromisoformat(
+                        order_data["timestamp"].replace("Z", "+00:00")
+                    )
                 except:
                     pass  # Keep as string if conversion fails
 
@@ -157,7 +167,9 @@ class MongoDBStorage:
             result = await self.db.orders.insert_one(order_data)
 
             if result.acknowledged:
-                self.logger.info(f"✅ Order saved to MongoDB: {order_data.get('order_id', 'unknown')}")
+                self.logger.info(
+                    f"✅ Order saved to MongoDB: {order_data.get('order_id', 'unknown')}"
+                )
                 return True
             else:
                 self.logger.error("❌ Order save not acknowledged by MongoDB")
@@ -190,7 +202,9 @@ class MongoDBStorage:
             result = await self.db.market_analysis.insert_one(analysis_data)
 
             if result.acknowledged:
-                self.logger.info(f"✅ Market analysis saved to MongoDB: {analysis_data.get('symbol', 'unknown')}")
+                self.logger.info(
+                    f"✅ Market analysis saved to MongoDB: {analysis_data.get('symbol', 'unknown')}"
+                )
                 return True
             else:
                 self.logger.error("❌ Market analysis save not acknowledged by MongoDB")
@@ -200,7 +214,9 @@ class MongoDBStorage:
             self.logger.error(f"❌ Failed to save market analysis to MongoDB: {e}")
             return False
 
-    async def get_recent_orders(self, symbol: Optional[str] = None, limit: int = 50) -> List[Dict]:
+    async def get_recent_orders(
+        self, symbol: Optional[str] = None, limit: int = 50
+    ) -> List[Dict]:
         """
         Retrieve recent orders from database.
 
@@ -229,7 +245,9 @@ class MongoDBStorage:
             self.logger.error(f"❌ Failed to retrieve orders from MongoDB: {e}")
             return []
 
-    async def get_market_analysis_history(self, symbol: str, limit: int = 100) -> List[Dict]:
+    async def get_market_analysis_history(
+        self, symbol: str, limit: int = 100
+    ) -> List[Dict]:
         """
         Retrieve market analysis history for a symbol.
 
@@ -245,13 +263,19 @@ class MongoDBStorage:
             return []
 
         try:
-            cursor = self.db.market_analysis.find({"symbol": symbol}).sort("timestamp", -1).limit(limit)
+            cursor = (
+                self.db.market_analysis.find({"symbol": symbol})
+                .sort("timestamp", -1)
+                .limit(limit)
+            )
             analysis = await cursor.to_list(length=limit)
 
             return analysis
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to retrieve market analysis from MongoDB: {e}")
+            self.logger.error(
+                f"❌ Failed to retrieve market analysis from MongoDB: {e}"
+            )
             return []
 
     async def close(self):

@@ -28,6 +28,7 @@ import pandas as pd
 import redis.asyncio as redis
 import yaml
 from dotenv import load_dotenv
+
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
@@ -36,7 +37,6 @@ from bot.exchange.coindcx_api import CoinDCXAPI
 
 # Load environment variables
 load_dotenv()
-
 
 
 def get_symbol_precision(symbol: str) -> int:
