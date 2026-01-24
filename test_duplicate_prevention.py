@@ -57,7 +57,7 @@ async def test_duplicate_prevention():
 
     with patch.object(service.api, 'place_order', new_callable=AsyncMock) as mock_place_order:
         mock_place_order.return_value = {"status": "success"}
-        result = await service._execute_trade("BTCUSDT", trade_data)
+        result = await service._execute_trade("BTCUSDT", trade_data, 95.0, 105.0)
 
     print(f"   ✅ Result: {result} (order should be placed)")
     print(f"   📞 get_open_positions called: {service.api.get_open_positions.called}")
@@ -65,13 +65,14 @@ async def test_duplicate_prevention():
 
     # Reset mocks
     service.api.reset_mock()
+    service.api.get_ticker.return_value = {"last_price": 100.0}
 
     # Test Case 2: Symbol has open position - should skip
     print("\n📋 Test 2: Symbol has open position (should skip order)")
     service.api.get_open_positions.return_value = ["B-BTC_USDT", "B-ETH_USDT"]  # Exchange format
 
     with patch.object(service.api, 'place_order', new_callable=AsyncMock) as mock_place_order:
-        result = await service._execute_trade("BTCUSDT", trade_data)
+        result = await service._execute_trade("BTCUSDT", trade_data, 95.0, 105.0)
 
     print(f"   ✅ Result: {result} (order should be skipped)")
     print(f"   📞 get_open_positions called: {service.api.get_open_positions.called}")
@@ -84,7 +85,7 @@ async def test_duplicate_prevention():
 
     with patch.object(service.api, 'place_order', new_callable=AsyncMock) as mock_place_order:
         mock_place_order.return_value = {"status": "success"}
-        result = await service._execute_trade("ADAUSDT", trade_data)
+        result = await service._execute_trade("ADAUSDT", trade_data, 95.0, 105.0)
 
     print(f"   ✅ Result: {result} (order should be placed despite API error)")
     print(f"   📞 get_open_positions called: {service.api.get_open_positions.called}")

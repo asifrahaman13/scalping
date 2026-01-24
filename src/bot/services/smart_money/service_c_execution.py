@@ -387,7 +387,7 @@ class ExecutionService:
             return None
 
 
-    async def _execute_trade(self, symbol: str, trade_data: Dict) -> bool:
+    async def _execute_trade(self, symbol: str, trade_data: Dict, poi_low: float, poi_high: float) -> bool:
         """
         Execute market order with SL and TP.
 
@@ -413,13 +413,31 @@ class ExecutionService:
                 self.logger.error(f"❌ [{symbol}] Failed to get live price: {e}")
                 return False
 
-            # Calculate SL and TP based on live entry price and pattern risk distance
+            # Calculate SL and TP based on zone boundaries and live entry price
             if direction == "long":
-                sl_price = entry_price - sl_distance  # SL below entry by pattern distance
-                tp_price = entry_price + (sl_distance * self.tp_multiplier)  # TP above entry
+                # Long trade: SL at support level (zone low), TP at multiplier distance above
+                sl_price = poi_low  # SL at zone support (lower boundary)
+                sl_distance = entry_price - sl_price  # Distance from entry to SL (below entry)
+
+                # Validate that SL is below entry price (for long trades)
+                if sl_price >= entry_price:
+                    self.logger.warning(f"⚠️ [{symbol}] Invalid LONG setup - SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})")
+                    self.logger.warning(f"   Zone: [{poi_low:.6f}, {poi_high:.6f}] - Price moved above zone")
+                    return False
+
+                tp_price = entry_price + (sl_distance * self.tp_multiplier)  # TP at multiplier distance above
             else:  # short
-                sl_price = entry_price + sl_distance  # SL above entry by pattern distance
-                tp_price = entry_price - (sl_distance * self.tp_multiplier)  # TP below entry
+                # Short trade: SL at resistance level (zone high), TP at multiplier distance below
+                sl_price = poi_high  # SL at zone resistance (upper boundary)
+                sl_distance = sl_price - entry_price  # Distance from entry to SL (above entry)
+
+                # Validate that SL is above entry price (for short trades)
+                if sl_price <= entry_price:
+                    self.logger.warning(f"⚠️ [{symbol}] Invalid SHORT setup - SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})")
+                    self.logger.warning(f"   Zone: [{poi_low:.6f}, {poi_high:.6f}] - Price moved below zone")
+                    return False
+
+                tp_price = entry_price - (sl_distance * self.tp_multiplier)  # TP at multiplier distance below
 
             # Check if symbol already has an open position
             try:
@@ -468,9 +486,9 @@ class ExecutionService:
 
             self.logger.info(f"📈 [{symbol}] Executing {direction.upper()} trade")
             self.logger.info(f"   Live Entry Price: ${entry_price:.6f} (from API)")
-            self.logger.info(f"   Pattern Risk Distance: {sl_distance:.6f}")
-            self.logger.info(f"   SL: ${sl_price:.6f} ({sl_distance:.6f} from entry)")
-            self.logger.info(f"   TP: ${tp_price:.6f} ({sl_distance * self.tp_multiplier:.6f} from entry)")
+            self.logger.info(f"   SL: ${sl_price:.6f} (at zone {'low' if direction == 'long' else 'high'} - support/resistance)")
+            self.logger.info(f"   SL Distance: {sl_distance:.6f} (risk amount)")
+            self.logger.info(f"   TP: ${tp_price:.6f} ({sl_distance * self.tp_multiplier:.6f} reward)")
             risk_reward = abs(tp_price - entry_price) / sl_distance
             self.logger.info(f"   Risk-Reward: {risk_reward:.2f}:1")
 
@@ -681,7 +699,7 @@ class ExecutionService:
                     self.logger.info(f"   Risk Distance: {sl_distance:.6f} (will apply to live price)")
 
                     # Execute trade
-                    success = await self._execute_trade(symbol, pattern)
+                    success = await self._execute_trade(symbol, pattern, poi_low, poi_high)
 
                     if success:
                         self.logger.info(f"✅ [{symbol}] TRADE EXECUTION COMPLETE:")
