@@ -12,6 +12,17 @@ interface TradeRecord {
   status: string;
   timestamp: string;
   market_structure?: string;
+  trend_direction?: string;
+  poi_zone?: {
+    low: number;
+    high: number;
+    type: string;
+    confidence: number;
+    size_percent?: number;
+  };
+  risk_reward_ratio?: number;
+  tp_distance?: number;
+  sl_distance?: number;
   position_status?: string;
   order_id?: string;
   comment?: string;
@@ -168,14 +179,22 @@ export default function TradeDashboard() {
 
   const formatDate = (timestamp: string) => {
     try {
-      return new Date(timestamp).toLocaleString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
+      // Parse the timestamp and manually convert to IST
+      const date = new Date(timestamp);
+
+      // Create IST time by subtracting the offset
+      const istDate = new Date(date.getTime() - (5.5 * 60 * 60 * 1000));
+
+      const day = istDate.getDate();
+      const month = istDate.toLocaleString('en-IN', { month: 'short' });
+      const year = istDate.getFullYear();
+      const hours = istDate.getHours();
+      const minutes = istDate.getMinutes().toString().padStart(2, '0');
+      const seconds = istDate.getSeconds().toString().padStart(2, '0');
+      const ampm = hours >= 12 ? 'pm' : 'am';
+      const displayHours = hours % 12 || 12;
+
+      return `${day} ${month} ${year}, ${displayHours}:${minutes}:${seconds} ${ampm}`;
     } catch {
       return timestamp;
     }
@@ -295,25 +314,53 @@ export default function TradeDashboard() {
                           </td>
                           <td className="px-4 py-4">
                             <div className="text-xs text-gray-600">
-                              {/* POI Zone data would go here */}
-                              N/A
+                              {trade.poi_zone ? (
+                                <div className="space-y-1">
+                                  <div className="font-medium capitalize">
+                                    {trade.poi_zone.type || 'Unknown'}
+                                  </div>
+                                  <div>
+                                    ${formatCurrency(trade.poi_zone.low)} - ${formatCurrency(trade.poi_zone.high)}
+                                  </div>
+                                  <div className="text-gray-500">
+                                    Conf: {(trade.poi_zone.confidence * 100).toFixed(1)}% | Size: {trade.poi_zone.size_percent?.toFixed(2)}%
+                                  </div>
+                                </div>
+                              ) : (
+                                'N/A'
+                              )}
                             </div>
                           </td>
                           <td className="px-4 py-4">
                             <div className="text-sm font-medium text-gray-900">
-                              {/* Risk/Reward ratio would go here */}
-                              N/A
+                              {trade.risk_reward_ratio ? (
+                                <div className="space-y-1">
+                                  <div>{trade.risk_reward_ratio.toFixed(2)}</div>
+                                  <div className="text-xs text-gray-500">
+                                    TP Dist: {trade.tp_distance ? formatCurrency(trade.tp_distance) : 'N/A'}
+                                  </div>
+                                  <div className="text-xs text-gray-500">
+                                    SL Dist: {trade.sl_distance ? formatCurrency(trade.sl_distance) : 'N/A'}
+                                  </div>
+                                </div>
+                              ) : (
+                                'N/A'
+                              )}
                             </div>
                           </td>
                           <td className="px-4 py-4">
                             <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full capitalize ${
-                              trade.market_structure === 'bullish'
+                              (trade.market_structure === 'bullish' || trade.trend_direction === 'bullish')
                                 ? 'bg-green-100 text-green-800'
-                                : trade.market_structure === 'bearish'
+                                : (trade.market_structure === 'bearish' || trade.trend_direction === 'bearish')
                                 ? 'bg-red-100 text-red-800'
-                                : 'bg-blue-100 text-blue-800'
+                                : (trade.market_structure === 'ranged' || trade.market_structure === 'range')
+                                ? 'bg-blue-100 text-blue-800'
+                                : 'bg-gray-100 text-gray-800'
                             }`}>
-                              {trade.market_structure || 'Unknown'}
+                              {trade.market_structure === 'futures' ? 'Unknown' :
+                               trade.market_structure === 'range' ? 'Ranged' :
+                               (trade.market_structure || trade.trend_direction || 'Unknown')}
                             </span>
                           </td>
                           <td className="px-4 py-4">

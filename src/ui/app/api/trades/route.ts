@@ -8,22 +8,26 @@ interface TradeRecord {
   _id: string;
   symbol: string;
   direction: string;
-  entry_price: number;
-  stop_loss_price: number;
-  take_profit_price: number;
+  entry_price?: number;
+  stop_loss_price?: number;
+  take_profit_price?: number;
   status: string;
   timestamp: string;
-  market_structure: string;
-  poi_zone: {
+  market_structure?: string;
+  trend_direction?: string;
+  poi_zone?: {
     low: number;
     high: number;
     type: string;
     confidence: number;
-    size_percent: number;
+    size_percent?: number;
   };
-  risk_reward_ratio: number;
-  tp_distance: number;
-  sl_distance: number;
+  risk_reward_ratio?: number;
+  tp_distance?: number;
+  sl_distance?: number;
+  position_status?: string;
+  comment?: string;
+  order_id?: string;
 }
 
 export async function GET(request: NextRequest) {
