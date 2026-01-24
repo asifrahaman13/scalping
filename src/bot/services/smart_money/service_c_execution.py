@@ -143,7 +143,6 @@ class ExecutionService:
 
     def _setup_api(self) -> None:
         """Setup CoinDCX API with credentials from environment."""
-        import os
         from dotenv import load_dotenv
 
         load_dotenv()  # Load environment variables
@@ -226,77 +225,16 @@ class ExecutionService:
             self.logger.error(f"Error getting active symbols: {e}")
             return []
 
-    def _detect_reversal_pattern(
-        self, df: pd.DataFrame, direction: str, symbol: str
-    ) -> Optional[Dict]:
-        """
-        Detect 2-candle reversal pattern in 5-minute candles at POI zones.
-
-        Looks back at the last 7 candles (excluding the latest) to find reversal patterns.
-        Validates that the rejection candle (Candle A) is a valid swing point by checking that
-        none of the previous 10 candles have higher highs (bullish) or lower lows (bearish).
-        Additionally validates that previous candles respect the wick levels of Candle A.
-        Checks for pattern formation in any of the 2-candle combinations within the lookback period.
-
-        POI zones are areas where price is expected to REVERSE.
-        When price enters POI zone, we look for 2-candle reversal patterns that signal
-        the start of our intended direction (from Service A).
-
-        Bullish Reversal (LONG entry):
-        - Market direction: BULLISH (from Service A)
-        - POI zone entered, expect price to reverse UP
-        - Pattern: Bearish rejection candle (A) → Bullish confirmation candle (B)
-
-        Bearish Reversal (SHORT entry):
-        - Market direction: BEARISH (from Service A)
-        - POI zone entered, expect price to reverse DOWN
-        - Pattern: Bullish rejection candle (A) → Bearish confirmation candle (B)
-
-        Args:
-            df: DataFrame with 5-minute candle data (minimum 8 candles required)
-            direction: "bullish" or "bearish" from Service A
-
-        Returns:
-            Dict with pattern details or None
-        """
-        if len(df) < 2:
-            return None
-
-        try:
-            # Need at least 8 candles to look back 7 candles (last 7 + 1 buffer)
-            if len(df) < 8:
-                return None
-
-            # Look back at last 7 candles, check for pattern formation (skip latest candle)
-            # Check positions: df.iloc[-(self.pattern_detection_lookback+1):-1] gives us the last N candles excluding the absolute latest
-            lookback_candles = df.iloc[
-                -(self.pattern_detection_lookback + 1) : -1
-            ]  # Last N candles excluding the absolute latest
-
-            # Check for pattern in sliding windows of 2 candles within these 5
-            for i in range(len(lookback_candles) - 1):
-                candle_a = lookback_candles.iloc[i]  # Potential rejection candle
-                candle_b = lookback_candles.iloc[i + 1]  # Potential confirmation candle
-
-                # Debug: Log which candles we're checking
-                self.logger.debug(
-                    f"Checking pattern at position {i}: A:{candle_a.name} B:{candle_b.name}"
-                )
-
-                pattern_found = self._check_reversal_pattern(
-                    candle_a, candle_b, direction, df, symbol
-                )
-                if pattern_found:
-                    return pattern_found
-
-            # No pattern found in the lookback period
-            return None
-
-        except Exception as e:
-            self.logger.debug(f"Error detecting reversal pattern in lookback: {e}")
-            return None
-
-    def _check_reversal_pattern(self, candle_a, candle_b, direction, df, symbol: str):
+    def _check_reversal_pattern(
+        self,
+        candle_a,
+        candle_b,
+        direction,
+        df,
+        symbol: str,
+        poi_low: float,
+        poi_high: float,
+    ):
         """Check if two specific candles form a valid reversal pattern with wick validation
 
         Bullish reversal (LONG): Candle A is swing low with previous 5 candles respecting
@@ -394,16 +332,43 @@ class ExecutionService:
                 )
                 return None  # Didn't close high enough above Candle A's high
 
-            # Pattern validated - no failed auction check needed since we validate swing points
+            # Step 3: Failed auction check - Candle B and subsequent candles must respect swing level
+            candle_b_idx = df.index.get_loc(candle_b.name)
+            failed_auction_level = candle_a["low"] * (1 - self.wick_respect_tolerance)
+
+            self.logger.debug(
+                f"[{symbol}] Step 3: Failed auction check from Candle B (idx:{candle_b_idx}) to latest candle"
+            )
+            self.logger.debug(
+                f"[{symbol}] Failed auction level: {failed_auction_level:.6f} (Candle A low - {self.wick_respect_tolerance * 100:.1f}%)"
+            )
+
+            # Check all candles from Candle B to the end of the dataframe
+            for check_idx in range(candle_b_idx, len(df)):
+                check_candle = df.iloc[check_idx]
+                if check_idx == candle_b_idx:
+                    continue  # Skip Candle B itself
+
+                # For bullish patterns, subsequent candles should not break below the swing level
+                if check_candle["low"] < failed_auction_level:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke failed auction level "
+                        f"(low: {check_candle['low']:.6f} < level: {failed_auction_level:.6f}, diff: {failed_auction_level - check_candle['low']:.6f})"
+                    )
+                    return None  # Failed auction - pattern invalidated
+
+            self.logger.debug(
+                f"[{symbol}] Step 3 PASSED: No candles broke failed auction level"
+            )
 
             # Pattern detected - LONG entry (bullish reversal confirmed)
             # Calculate risk distance from pattern, will apply to live price later
             pattern_entry = candle_b["close"]
-            pattern_sl = candle_a["low"]  # SL at rejection low
+            pattern_sl = poi_low  # SL at lower boundary of support zone
 
             result = {
                 "direction": "long",
-                "pattern_sl_price": pattern_sl,  # SL level from Candle A
+                "pattern_sl_price": pattern_sl,  # SL level from zone boundary
                 "pattern_candle": {
                     "timestamp": str(candle_b.name),
                     "open": float(candle_b["open"]),
@@ -503,16 +468,43 @@ class ExecutionService:
                 )
                 return None  # Didn't close low enough below Candle A's low
 
-            # Pattern validated - no failed auction check needed since we validate swing points
+            # Step 3: Failed auction check - Candle B and subsequent candles must respect swing level
+            candle_b_idx = df.index.get_loc(candle_b.name)
+            failed_auction_level = candle_a["high"] * (1 + self.wick_respect_tolerance)
+
+            self.logger.debug(
+                f"[{symbol}] Step 3: Failed auction check from Candle B (idx:{candle_b_idx}) to latest candle"
+            )
+            self.logger.debug(
+                f"[{symbol}] Failed auction level: {failed_auction_level:.6f} (Candle A high + {self.wick_respect_tolerance * 100:.1f}%)"
+            )
+
+            # Check all candles from Candle B to the end of the dataframe
+            for check_idx in range(candle_b_idx, len(df)):
+                check_candle = df.iloc[check_idx]
+                if check_idx == candle_b_idx:
+                    continue  # Skip Candle B itself
+
+                # For bearish patterns, subsequent candles should not break above the swing level
+                if check_candle["high"] > failed_auction_level:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke failed auction level "
+                        f"(high: {check_candle['high']:.6f} > level: {failed_auction_level:.6f}, diff: {check_candle['high'] - failed_auction_level:.6f})"
+                    )
+                    return None  # Failed auction - pattern invalidated
+
+            self.logger.debug(
+                f"[{symbol}] Step 3 PASSED: No candles broke failed auction level"
+            )
 
             # Pattern detected - SHORT entry (bearish reversal confirmed)
             # Calculate risk distance from pattern, will apply to live price later
             pattern_entry = candle_b["close"]
-            pattern_sl = candle_a["high"]  # SL at rejection high
+            pattern_sl = poi_high  # SL at upper boundary of resistance zone
 
             result = {
                 "direction": "short",
-                "pattern_sl_price": pattern_sl,  # SL level from Candle A
+                "pattern_sl_price": pattern_sl,  # SL level from zone boundary
                 "pattern_candle": {
                     "timestamp": str(candle_b.name),
                     "open": float(candle_b["open"]),
@@ -580,7 +572,9 @@ class ExecutionService:
             )
 
             # Debug: Show all candles in lookback (most recent first)
-            self.logger.debug(f"[{symbol}] Pattern detection lookback candles (most recent first):")
+            self.logger.debug(
+                f"[{symbol}] Pattern detection lookback candles (most recent first):"
+            )
             for idx, candle in lookback_candles.iterrows():
                 self.logger.debug(
                     f"[{symbol}] Lookback candle {idx}: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}"
@@ -615,7 +609,7 @@ class ExecutionService:
                     )
                     # Check if this forms a valid reversal pattern
                     pattern_result = self._check_reversal_pattern(
-                        candle_a, candle_b, direction, df, symbol
+                        candle_a, candle_b, direction, df, symbol, poi_low, poi_high
                     )
                     if pattern_result:
                         self.logger.debug(
@@ -673,7 +667,7 @@ class ExecutionService:
                 self.logger.error(f"❌ [{symbol}] Failed to get live price: {e}")
                 return False
 
-            # Calculate SL and TP using pattern SL level (from Candle A) and live entry price
+            # Calculate SL and TP using pattern SL level (from zone boundary) and live entry price
             if direction == "long":
                 # Long trade: SL at Candle A low (bearish rejection level)
                 sl_price = pattern_sl_price
@@ -684,7 +678,7 @@ class ExecutionService:
                         f"⚠️ [{symbol}] Invalid LONG setup - Pattern SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
                     )
                     self.logger.warning(
-                        f"   Pattern SL from Candle A low: {pattern_sl_price:.6f}"
+                        f"   Pattern SL from zone lower boundary: {pattern_sl_price:.6f}"
                     )
                     return False
 
@@ -702,7 +696,7 @@ class ExecutionService:
                         f"⚠️ [{symbol}] Invalid SHORT setup - Pattern SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
                     )
                     self.logger.warning(
-                        f"   Pattern SL from Candle A high: {pattern_sl_price:.6f}"
+                        f"   Pattern SL from zone upper boundary: {pattern_sl_price:.6f}"
                     )
                     return False
 
@@ -1051,7 +1045,7 @@ class ExecutionService:
                         f"   Reversal: Price reversed from {'bullish' if direction == 'bearish' else 'bearish'} to {direction}"
                     )
                     self.logger.info(
-                        f"   Pattern SL Level: ${pattern_sl_price:.6f} (from Candle A)"
+                        f"   Pattern SL Level: ${pattern_sl_price:.6f} (from zone boundary)"
                     )
 
                     # Execute trade
@@ -1147,7 +1141,9 @@ async def main():
     parser = argparse.ArgumentParser(
         description="Smart Money Concept - Execution Service"
     )
-    parser.add_argument("--config", default="../config.yaml", help="Path to config file")
+    parser.add_argument(
+        "--config", default="../config.yaml", help="Path to config file"
+    )
     parser.add_argument(
         "--interval", type=int, default=60, help="Analysis interval in seconds"
     )

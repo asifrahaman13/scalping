@@ -30,9 +30,9 @@ class ATR:
 
         try:
             # Calculate True Range
-            high = df['high']
-            low = df['low']
-            close = df['close'].shift(1)  # Previous close
+            high = df["high"]
+            low = df["low"]
+            close = df["close"].shift(1)  # Previous close
 
             # True Range = max(high - low, |high - prev_close|, |low - prev_close|)
             tr1 = high - low
@@ -46,7 +46,7 @@ class ATR:
 
             # Get latest ATR value
             latest_atr = atr.iloc[-1]  # pyright: ignore[reportAttributeAccessIssue]
-            current_price = df['close'].iloc[-1]
+            current_price = df["close"].iloc[-1]
 
             if pd.isna(latest_atr) or pd.isna(current_price) or current_price == 0:
                 return None

@@ -12,13 +12,12 @@ Key areas that may need adjustment:
 """
 
 import httpx
-import asyncio
 import hmac
 import hashlib
 import time
 import json
 import os
-from typing import List, Optional, Callable, Dict, Any
+from typing import List, Optional, Dict, Any
 import pandas as pd
 
 
@@ -1511,4 +1510,3 @@ class CoinDCXAPI:
         except Exception as e:
             self.logger.error(f"Error fetching order status: {e}")
             return {}
-
