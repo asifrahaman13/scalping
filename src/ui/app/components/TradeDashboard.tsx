@@ -1,0 +1,553 @@
+'use client';
+
+import { useState, useEffect } from 'react';
+
+interface TradeRecord {
+  _id: string;
+  symbol: string;
+  direction: string;
+  entry_price?: number;
+  stop_loss_price?: number;
+  take_profit_price?: number;
+  status: string;
+  timestamp: string;
+  market_structure?: string;
+  trend_direction?: string;
+  poi_zone?: {
+    low: number;
+    high: number;
+    type: string;
+    confidence: number;
+    size_percent?: number;
+  };
+  risk_reward_ratio?: number;
+  tp_distance?: number;
+  sl_distance?: number;
+  position_status?: string;
+  order_id?: string;
+  comment?: string;
+}
+
+interface PaginationInfo {
+  currentPage: number;
+  totalPages: number;
+  totalCount: number;
+  limit: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+  nextPage: number | null;
+  prevPage: number | null;
+}
+
+interface ApiResponse {
+  trades: TradeRecord[];
+  pagination: PaginationInfo;
+}
+
+export default function TradeDashboard() {
+  const [trades, setTrades] = useState<TradeRecord[]>([]);
+  const [pagination, setPagination] = useState<PaginationInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filter states
+  const [filters, setFilters] = useState({
+    symbol: '',
+    direction: '',
+    status: '',
+    marketStructure: '',
+    orderId: '',
+    positionStatus: '',
+    comment: '',
+  });
+
+  // Pagination state
+  const [currentPage, setCurrentPage] = useState(1);
+  const [limit] = useState(10);
+
+  const fetchTrades = async (page: number = 1) => {
+    setLoading(true);
+    setError(null);
+
+    try {
+      const params = new URLSearchParams({
+        page: page.toString(),
+        limit: limit.toString(),
+        ...Object.fromEntries(
+          Object.entries(filters).filter(([_, value]) => value !== '')
+        ),
+      });
+
+      const response = await fetch(`/api/trades?${params}`);
+      if (!response.ok) {
+        throw new Error('Failed to fetch trades');
+      }
+
+      const data: ApiResponse = await response.json();
+      setTrades(data.trades);
+      setPagination(data.pagination);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'An error occurred');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchTrades(currentPage);
+  }, [currentPage, filters]);
+
+  const handleFilterChange = (key: string, value: string) => {
+    setFilters(prev => ({ ...prev, [key]: value }));
+    setCurrentPage(1); // Reset to first page when filters change
+  };
+
+  const updateTradeStatus = async (tradeId: string, status: string) => {
+    try {
+      const response = await fetch(`/api/trades/${tradeId}/status`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ status }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Failed to update trade status: ${response.status} - ${errorText}`);
+      }
+
+      // Update the local state
+      setTrades(prevTrades =>
+        prevTrades.map(trade =>
+          trade._id === tradeId
+            ? { ...trade, position_status: status }
+            : trade
+        )
+      );
+    } catch (err) {
+      console.error('Error updating trade status:', err);
+      // You might want to show an error message to the user here
+    }
+  };
+
+  const updateTradeComment = async (tradeId: string, comment: string) => {
+    try {
+      const response = await fetch(`/api/trades/${tradeId}/comment`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ comment }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Failed to update trade comment: ${response.status} - ${errorText}`);
+      }
+
+      // Update the local state
+      setTrades(prevTrades =>
+        prevTrades.map(trade =>
+          trade._id === tradeId
+            ? { ...trade, comment: comment }
+            : trade
+        )
+      );
+    } catch (err) {
+      console.error('Error updating trade comment:', err);
+      // You might want to show an error message to the user here
+    }
+  };
+
+  const handlePageChange = (page: number) => {
+    setCurrentPage(page);
+  };
+
+  const formatCurrency = (value: number) => {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 6,
+    }).format(value);
+  };
+
+  const formatPercentage = (value: number) => {
+    return `${value.toFixed(2)}%`;
+  };
+
+  const formatDate = (timestamp: string) => {
+    try {
+      // Parse the timestamp and manually convert to IST
+      const date = new Date(timestamp);
+
+      // Create IST time by subtracting the offset
+      const istDate = new Date(date.getTime() - (5.5 * 60 * 60 * 1000));
+
+      const day = istDate.getDate();
+      const month = istDate.toLocaleString('en-IN', { month: 'short' });
+      const year = istDate.getFullYear();
+      const hours = istDate.getHours();
+      const minutes = istDate.getMinutes().toString().padStart(2, '0');
+      const seconds = istDate.getSeconds().toString().padStart(2, '0');
+      const ampm = hours >= 12 ? 'pm' : 'am';
+      const displayHours = hours % 12 || 12;
+
+      return `${day} ${month} ${year}, ${displayHours}:${minutes}:${seconds} ${ampm}`;
+    } catch {
+      return timestamp;
+    }
+  };
+
+  const getDirectionColor = (direction: string) => {
+    switch (direction.toLowerCase()) {
+      case 'long':
+        return 'bg-green-100 text-green-800';
+      case 'short':
+        return 'bg-red-100 text-red-800';
+      default:
+        return 'bg-gray-100 text-gray-800';
+    }
+  };
+
+
+  return (
+    <div className="min-h-screen bg-gray-50 p-6">
+      <div className="max-w-7xl">
+        {/* Recent Trades Section */}
+        <div className="flex gap-6">
+
+          {/* Trades Table - Left side (main content) */}
+          <div className="flex-1">
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden h-[calc(100vh-220px)] flex flex-col">
+              <div className="px-6 py-4 border-b border-gray-200 flex-shrink-0">
+                <h2 className="text-lg font-semibold text-gray-900">Trades</h2>
+              </div>
+
+              {loading ? (
+                <div className="flex items-center justify-center py-12">
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
+                </div>
+              ) : trades.length === 0 ? (
+                <div className="text-center py-12">
+                  <div className="text-gray-500 text-lg">No trades found</div>
+                  <div className="text-gray-400 text-sm mt-2">Try adjusting your filters</div>
+                </div>
+              ) : (
+                <div className="flex-1 overflow-auto scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-gray-100">
+                  <table className="min-w-full divide-y divide-gray-200 table-fixed">
+                    <thead className="bg-gray-50">
+                      <tr>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-32">
+                          Order ID
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-40">
+                          Symbol & Time
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-20">
+                          Direction
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-28">
+                          Entry Price
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-28">
+                          POI Zone
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-24">
+                          Risk/Reward
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-24">
+                          Market Structure
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-20">
+                          Position Status
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-72">
+                          Comment
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="bg-white divide-y divide-gray-200">
+                      {trades.map((trade) => (
+                        <tr key={trade._id} className="hover:bg-gray-50 transition-colors duration-150">
+                          <td className="px-4 py-4">
+                            <div className="flex items-center space-x-2">
+                              <span className="text-xs font-mono text-gray-600 truncate max-w-[100px]" title={trade.order_id}>
+                                {trade.order_id ? `${trade.order_id.slice(0, 8)}...` : 'N/A'}
+                              </span>
+                              <button
+                                onClick={() => {
+                                  navigator.clipboard.writeText(trade.order_id || '');
+                                  // You could add a toast notification here
+                                }}
+                                className="text-gray-400 hover:text-gray-600 transition-colors duration-200 cursor-pointer"
+                                title="Copy Order ID"
+                              >
+                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                </svg>
+                              </button>
+                            </div>
+                          </td>
+                          <td className="px-4 py-4">
+                            <div className="flex flex-col">
+                              <div className="text-sm font-medium text-gray-900">{trade.symbol}</div>
+                              <div className="text-sm text-gray-500">{formatDate(trade.timestamp)}</div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-4">
+                            <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${getDirectionColor(trade.direction)}`}>
+                              {trade.direction.toUpperCase()}
+                            </span>
+                          </td>
+                          <td className="px-4 py-4">
+                            <div className="text-sm font-medium text-gray-900">
+                              {trade.entry_price ? formatCurrency(trade.entry_price) : 'N/A'}
+                            </div>
+                            <div className="text-xs text-gray-500">
+                              SL: {trade.stop_loss_price ? formatCurrency(trade.stop_loss_price) : 'N/A'}
+                            </div>
+                            <div className="text-xs text-gray-500">
+                              TP: {trade.take_profit_price ? formatCurrency(trade.take_profit_price) : 'N/A'}
+                            </div>
+                          </td>
+                          <td className="px-4 py-4">
+                            <div className="text-xs text-gray-600">
+                              {trade.poi_zone ? (
+                                <div className="space-y-1">
+                                  <div className="font-medium capitalize">
+                                    {trade.poi_zone.type || 'Unknown'}
+                                  </div>
+                                  <div>
+                                    ${formatCurrency(trade.poi_zone.low)} - ${formatCurrency(trade.poi_zone.high)}
+                                  </div>
+                                  <div className="text-gray-500">
+                                    Conf: {(trade.poi_zone.confidence * 100).toFixed(1)}% | Size: {trade.poi_zone.size_percent?.toFixed(2)}%
+                                  </div>
+                                </div>
+                              ) : (
+                                'N/A'
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-4">
+                            <div className="text-sm font-medium text-gray-900">
+                              {trade.risk_reward_ratio ? (
+                                <div className="space-y-1">
+                                  <div>{trade.risk_reward_ratio.toFixed(2)}</div>
+                                  <div className="text-xs text-gray-500">
+                                    TP Dist: {trade.tp_distance ? formatCurrency(trade.tp_distance) : 'N/A'}
+                                  </div>
+                                  <div className="text-xs text-gray-500">
+                                    SL Dist: {trade.sl_distance ? formatCurrency(trade.sl_distance) : 'N/A'}
+                                  </div>
+                                </div>
+                              ) : (
+                                'N/A'
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-4">
+                            <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full capitalize ${
+                              (trade.market_structure === 'bullish' || trade.trend_direction === 'bullish')
+                                ? 'bg-green-100 text-green-800'
+                                : (trade.market_structure === 'bearish' || trade.trend_direction === 'bearish')
+                                ? 'bg-red-100 text-red-800'
+                                : (trade.market_structure === 'ranged' || trade.market_structure === 'range')
+                                ? 'bg-blue-100 text-blue-800'
+                                : 'bg-gray-100 text-gray-800'
+                            }`}>
+                              {trade.market_structure === 'futures' ? 'Unknown' :
+                               trade.market_structure === 'range' ? 'Ranged' :
+                               (trade.market_structure || trade.trend_direction || 'Unknown')}
+                            </span>
+                          </td>
+                          <td className="px-4 py-4">
+                            <div className="flex flex-col space-y-2">
+                              <select
+                                value={trade.position_status || 'open'}
+                                onChange={(e) => updateTradeStatus(trade._id, e.target.value)}
+                                className={`text-xs px-2 py-1 pr-6 rounded border focus:outline-none focus:ring-1 transition-colors cursor-pointer appearance-none bg-no-repeat bg-right ${
+                                  trade.position_status === 'win'
+                                    ? 'bg-green-100 text-green-800 border-green-300'
+                                    : trade.position_status === 'loss'
+                                    ? 'bg-red-100 text-red-800 border-red-300'
+                                    : 'bg-gray-100 text-gray-800 border-gray-300'
+                                }`}
+                                style={{
+                                  backgroundImage: `url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6,9 12,15 18,9'%3e%3c/polyline%3e%3c/svg%3e")`,
+                                  backgroundSize: '16px',
+                                  backgroundPosition: 'right 4px center'
+                                }}
+                              >
+                                <option value="open">Open</option>
+                                <option value="win">Win</option>
+                                <option value="loss">Loss</option>
+                              </select>
+                            </div>
+                          </td>
+                          <td className="px-4 py-4">
+                            <textarea
+                              value={trade.comment || ''}
+                              onChange={(e) => updateTradeComment(trade._id, e.target.value)}
+                              placeholder="Add detailed trading notes, strategy analysis, lessons learned..."
+                              className="w-full min-h-[80px] text-sm px-3 py-2 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500 resize-none leading-relaxed"
+                              rows={4}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Pagination */}
+              {pagination && pagination.totalPages > 1 && (
+                <div className="px-6 py-4 border-t border-gray-200 flex-shrink-0">
+                  <div className="flex items-center justify-between">
+                    <div className="text-sm text-gray-700">
+                      Showing {((pagination.currentPage - 1) * pagination.limit) + 1} to{' '}
+                      {Math.min(pagination.currentPage * pagination.limit, pagination.totalCount)} of{' '}
+                      {pagination.totalCount} results
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <button
+                        onClick={() => handlePageChange(pagination.currentPage - 1)}
+                        disabled={!pagination.hasPrevPage}
+                        className="px-3 py-2 text-sm font-medium text-gray-500 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200"
+                      >
+                        Previous
+                      </button>
+
+                      {/* Page numbers */}
+                      <div className="flex space-x-1">
+                        {Array.from({ length: Math.min(5, pagination.totalPages) }, (_, i) => {
+                          const pageNum = Math.max(1, Math.min(pagination.totalPages - 4, pagination.currentPage - 2)) + i;
+                          if (pageNum > pagination.totalPages) return null;
+
+                          return (
+                            <button
+                              key={pageNum}
+                              onClick={() => handlePageChange(pageNum)}
+                              className={`px-3 py-2 text-sm font-medium rounded-md transition-colors duration-200 ${
+                                pageNum === pagination.currentPage
+                                  ? 'text-blue-600 bg-blue-50 border border-blue-300'
+                                  : 'text-gray-500 bg-white border border-gray-300 hover:bg-gray-50'
+                              }`}
+                            >
+                              {pageNum}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        onClick={() => handlePageChange(pagination.currentPage + 1)}
+                        disabled={!pagination.hasNextPage}
+                        className="px-3 py-2 text-sm font-medium text-gray-500 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Filters - Right Side (flex item) */}
+          <div className="w-80 flex-shrink-0">
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 sticky top-6 h-[calc(100vh-220px)] overflow-y-auto scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-gray-100">
+              <h2 className="text-lg font-semibold text-gray-900 mb-4">Filters</h2>
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Symbol</label>
+                  <input
+                    type="text"
+                    value={filters.symbol}
+                    onChange={(e) => handleFilterChange('symbol', e.target.value)}
+                    placeholder="e.g., BTCUSDT"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Direction</label>
+                  <select
+                    value={filters.direction}
+                    onChange={(e) => handleFilterChange('direction', e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">All</option>
+                    <option value="long">Long</option>
+                    <option value="short">Short</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Status</label>
+                  <select
+                    value={filters.status}
+                    onChange={(e) => handleFilterChange('status', e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">All</option>
+                    <option value="executed">Executed</option>
+                    <option value="pending">Pending</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Order ID</label>
+                  <input
+                    type="text"
+                    value={filters.orderId}
+                    onChange={(e) => handleFilterChange('orderId', e.target.value)}
+                    placeholder="e.g., c87ca633..."
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Market Structure</label>
+                  <select
+                    value={filters.marketStructure}
+                    onChange={(e) => handleFilterChange('marketStructure', e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">All</option>
+                    <option value="bullish">Bullish</option>
+                    <option value="bearish">Bearish</option>
+                    <option value="ranged">Ranged</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Position Status</label>
+                  <select
+                    value={filters.positionStatus}
+                    onChange={(e) => handleFilterChange('positionStatus', e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">All</option>
+                    <option value="open">Open</option>
+                    <option value="win">Win</option>
+                    <option value="loss">Loss</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Comment Search</label>
+                  <input
+                    type="text"
+                    value={filters.comment}
+                    onChange={(e) => handleFilterChange('comment', e.target.value)}
+                    placeholder="Search in comments..."
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

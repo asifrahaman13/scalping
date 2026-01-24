@@ -1,5 +1,5 @@
 """
-CoinDCX API integration for REST and WebSocket (Async).
+CoinDCX API integration for REST API (Async).
 
 NOTE: The API endpoints in this module are based on standard REST API patterns.
 Please review the official CoinDCX API documentation at https://docs.coindcx.com/
@@ -9,20 +9,16 @@ Key areas that may need adjustment:
 - Market data endpoints (/exchange/v1/markets_details, /exchange/v1/kline)
 - Order endpoints (/exchange/v1/orders)
 - Account endpoints (/exchange/v1/users/balances)
-- WebSocket connection URL and message format
 """
 
 import httpx
-import asyncio
 import hmac
 import hashlib
 import time
 import json
-import websockets
 import os
-from typing import List, Optional, Callable, Dict, Any
+from typing import List, Optional, Dict, Any
 import pandas as pd
-from ..core.price_cache import get_price_cache
 
 
 class CoinDCXAPI:
@@ -48,10 +44,6 @@ class CoinDCXAPI:
         self.public_client: Optional[httpx.AsyncClient] = (
             None  # Separate client for public API (no auth)
         )
-        self.ws = None
-        self.ws_task = None
-        self.ws_callbacks = {}
-        self.is_connected = False
 
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create httpx async client for authenticated requests."""
@@ -415,31 +407,12 @@ class CoinDCXAPI:
             if "@" in symbol:
                 symbol = symbol.split("@")[0]
 
-            # Get price from websocket cache only
-            price_cache = get_price_cache()
-            cached_price = price_cache.get_price(symbol)
+            # Use REST API directly (no websocket caching)
+            self.logger.debug(f"Fetching price for {symbol} via REST API")
 
-            if cached_price is not None:
-                self.logger.debug(
-                    f"Using cached price for {symbol}: {cached_price:.6f} (from websocket)"
-                )
-                return {
-                    "last_price": cached_price,
-                    "pair": pair,
-                    "source": "websocket_cache",
-                }
-            else:
-                self.logger.debug(
-                    f"No cached price available for {symbol} - websocket not connected or no data"
-                )
-                # Fallback to REST API
-                self.logger.warning(
-                    f"No cached price available for {symbol} - falling back to REST API"
-                )
-
-                # Format the symbol for the REST API. The _get_ticker_rest takes raw symbol format like BTCUSDT
-                symbol = symbol.replace("_USDT", "USDT")
-                return await self._get_ticker_rest(symbol)
+            # Format the symbol for the REST API. The _get_ticker_rest takes raw symbol format like BTCUSDT
+            symbol = symbol.replace("_USDT", "USDT")
+            return await self._get_ticker_rest(symbol)
 
         except Exception as e:
             self.logger.warning(f"Error fetching ticker for {pair}: {e}")
@@ -476,15 +449,15 @@ class CoinDCXAPI:
 
                 # Response is an array of recent trades
                 if isinstance(data, list) and len(data) > 0:
-                    # Get the most recent trade (first in array)
-                    latest_trade = data[0]
+                    # Get the most recent trade (last in array)
+                    latest_trade = data[-1]
                     latest_price = latest_trade.get("price")
 
                     if latest_price is not None:
                         try:
                             price = float(latest_price)
                             self.logger.info(
-                                f"Got latest trade price for {symbol}: {price} (from {len(data)} trades)"
+                                f"Got latest trade price for {symbol}: {price} (from {len(data)} trades using rest api for price)"
                             )
                             return {
                                 "last_price": price,
@@ -973,6 +946,7 @@ class CoinDCXAPI:
         """
         body = None  # Initialize to avoid linter error
         instrument_pair = pair  # Initialize to avoid linter error
+
         try:
             # Convert symbol to pair format if needed
             if (
@@ -985,8 +959,8 @@ class CoinDCXAPI:
                     raise ValueError(f"Could not convert symbol to pair format: {pair}")
                 instrument_pair = converted_pair
 
-            # Get leverage from config (default 15)
-            leverage = self.config.get("market", {}).get("leverage", 15)
+            # Get leverage from config (default 1 for safety)
+            leverage = self.config.get("market", {}).get("leverage", 1)
 
             # Convert order_type to CoinDCX format
             if order_type.upper() == "LIMIT":
@@ -1036,8 +1010,15 @@ class CoinDCXAPI:
 
             # Log if rounding changed the quantity (helps debug precision issues)
             if abs(rounded_quantity - quantity) > 0.0001:
+                # Determine precision based on step size
+                if step_size >= 1:
+                    precision = 0
+                elif step_size == 0.01:
+                    precision = 2
+                else:
+                    precision = 1
                 self.logger.debug(
-                    f"Quantity rounded from {quantity:.10f} to {rounded_quantity:.{int(-1 if step_size >= 1 else (2 if step_size == 0.01 else 1))}f} for {instrument_pair} (step_size: {step_size})"
+                    f"Quantity rounded from {quantity:.10f} to {rounded_quantity:.{precision}f} for {instrument_pair} (step_size: {step_size})"
                 )
 
             # Build order object according to CoinDCX Futures API format
@@ -1068,9 +1049,7 @@ class CoinDCXAPI:
                     float(price), reference_price=float(price), symbol=pair
                 )
                 rounded_price = round(float(price), price_precision)
-                # Ensure price is divisible by 0.001 (CoinDCX requirement)
-                # Round to exactly 3 decimal places to be safe
-                rounded_price = round(rounded_price, 3)
+                # Use the calculated precision - it already accounts for exchange price_increment requirements
                 order_obj["price"] = str(rounded_price)  # CoinDCX expects string
                 order_obj["stop_price"] = str(
                     rounded_price
@@ -1088,16 +1067,14 @@ class CoinDCXAPI:
                     float(stop_loss), reference_price=entry_price, symbol=pair
                 )
                 sl_price = round(float(stop_loss), sl_precision)
-                # Ensure SL price is divisible by 0.001 (CoinDCX requirement)
-                sl_price = round(sl_price, 3)
+                # Use the calculated precision - it already accounts for exchange price_increment requirements
                 order_obj["stop_loss_price"] = sl_price
             if take_profit is not None:
                 tp_precision = self._get_price_precision(
                     float(take_profit), reference_price=entry_price, symbol=pair
                 )
                 tp_price = round(float(take_profit), tp_precision)
-                # Ensure TP price is divisible by 0.001 (CoinDCX requirement)
-                tp_price = round(tp_price, 3)
+                # Use the calculated precision - it already accounts for exchange price_increment requirements
                 order_obj["take_profit_price"] = tp_price
 
             # Build request body with nested "order" object
@@ -1481,18 +1458,9 @@ class CoinDCXAPI:
                 params=body,
                 authenticated=True,
             )
-            # Handle different response formats
-            if isinstance(response, list):
-                return response
-            elif isinstance(response, dict):
-                # Some APIs return positions in a 'data' or 'positions' field
-                return (
-                    response.get("data", [])
-                    or response.get("positions", [])
-                    or response.get("result", [])
-                    or []
-                )
-            return []
+
+            return response  # pyright: ignore[reportReturnType]
+
         except Exception as e:
             self.logger.error(f"Error fetching open positions: {e}")
             return []
@@ -1542,73 +1510,3 @@ class CoinDCXAPI:
         except Exception as e:
             self.logger.error(f"Error fetching order status: {e}")
             return {}
-
-    # WebSocket methods (async)
-    async def connect_websocket(
-        self,
-        on_message: Optional[Callable] = None,
-        on_error: Optional[Callable] = None,
-        on_close: Optional[Callable] = None,
-    ):
-        """Connect to CoinDCX WebSocket for real-time data (async)."""
-        ws_url = "wss://api.coindcx.com/ws"
-
-        async def websocket_handler():
-            try:
-                async with websockets.connect(ws_url) as ws:
-                    self.ws = ws
-                    self.is_connected = True
-                    self.logger.info("WebSocket connected")
-
-                    # Subscribe to ticker updates (adjust based on actual API)
-                    # await ws.send(json.dumps({"event": "subscribe", "channel": "ticker"}))
-
-                    while True:
-                        try:
-                            message = await ws.recv()
-                            data = json.loads(message)
-                            if on_message:
-                                await on_message(data) if asyncio.iscoroutinefunction(
-                                    on_message
-                                ) else on_message(data)
-                        except websockets.exceptions.ConnectionClosed:
-                            self.is_connected = False
-                            self.logger.warning("WebSocket connection closed")
-                            if on_close:
-                                await on_close() if asyncio.iscoroutinefunction(
-                                    on_close
-                                ) else on_close()
-                            break
-                        except Exception as e:
-                            self.logger.error(
-                                f"Error processing WebSocket message: {e}"
-                            )
-                            if on_error:
-                                await on_error(e) if asyncio.iscoroutinefunction(
-                                    on_error
-                                ) else on_error(e)
-            except Exception as e:
-                self.is_connected = False
-                self.logger.error(f"WebSocket connection error: {e}")
-                if on_error:
-                    await on_error(e) if asyncio.iscoroutinefunction(
-                        on_error
-                    ) else on_error(e)
-
-        self.ws_task = asyncio.create_task(websocket_handler())
-
-    async def subscribe_ticker(self, pairs: List[str]):
-        """Subscribe to ticker updates for pairs."""
-        if not self.is_connected or not self.ws:
-            self.logger.warning("WebSocket not connected")
-            return
-
-        subscribe_msg = {"event": "subscribe", "channel": "ticker", "pairs": pairs}
-        await self.ws.send(json.dumps(subscribe_msg))  # pyright: ignore[reportGeneralTypeIssues]
-
-    async def disconnect_websocket(self):
-        """Disconnect WebSocket."""
-        if self.ws:
-            await self.ws.close()  # pyright: ignore[reportGeneralTypeIssues]
-            self.is_connected = False
-            self.logger.info("WebSocket disconnected")

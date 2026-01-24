@@ -3,40 +3,104 @@
 trading:
   mode: "live"  # "paper" or "live" - START WITH PAPER!
   risk_per_trade: 0.01  # 1% risk per trade
-  max_open_positions: 10  # Maximum concurrent positions
-  cycle_interval: 1  # Seconds between trading cycles (increased to reduce frequency)
+  max_open_positions: 5  # Maximum concurrent positions
+  cycle_interval: 10  # Seconds between trading cycles (increased to reduce frequency)
   max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
   backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
-  max_balance_per_trade: 1.0  # Maximum percentage of account balance to use per trade (1.0 = 100%)
+  max_balance_per_trade: 0.17  # Maximum percentage of account balance to use per trade (1.0 = 100%)
   fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
+
+# Redis configuration for Smart Money Concept services
+redis:
+  host: "localhost"
+  port: 6379
+  db: 0
+  password: null  # Set if Redis requires authentication
+  key_prefix: "smc"  # Prefix for all SMC-related keys
+  direction_ttl: 3000  # 5 minutes TTL for direction data
+  liquidation_ttl: 1800  # 30 minutes TTL for liquidation zone data
+  analysis_interval_seconds: 600  # How often Service A analyzes market structure (10 minutes)
+  validation_candles: 70  # Number of candles to use for validation scripts
+
+  # Liquidity filtering mode - balance quality vs quantity
+  liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)
+
+# MongoDB configuration for trade data persistence
+mongodb:
+  enabled: true  # Enable MongoDB storage for trade data
+  host: "localhost"
+  port: 27017
+  database: "smart_money_trading"
+  username: null  # Set if MongoDB requires authentication
+  password: null  # Set if MongoDB requires authentication
 
 
 risk_management:
-  stop_loss_percent: 0.01  # 0.5% stop loss (aggressive scalping)
-  take_profit_percent: 0.01  # 1.7% take profit
-  risk_reward_ratio: 0.2  # Minimum risk-reward ratio
-  sl_min_percent: 0.0035  # Minimum stop loss (0.5%) - ALIGNED with sl_required_percent for consistency
-  sl_max_percent: 0.035  # Maximum stop loss (1.5%)
-  tp_min_percent: 0.0035  # Minimum take profit (0.5%) - ALIGNED with tp_required_percent
-  tp_max_percent: 0.035  # Maximum take profit (3%)
-  rr_min_ratio: 0.5  # Minimum acceptable risk-reward ratio (Fabian typical minimum)
-  rr_max_ratio: 1.2  # Maximum preferred risk-reward ratio (Fabian typical maximum)
+  # ============================================================================
+  # RISK MANAGER PARAMETERS (Used by RiskManager for trade validation)
+  # ============================================================================
+  # stop_loss_percent: 0.01    # [RiskManager] Base SL % for risk calculations (1%)
+  # take_profit_percent: 0.01  # [RiskManager] Base TP % for risk calculations (1%)
+  # risk_reward_ratio: 0.2     # [RiskManager] Minimum RR ratio for trade approval (0.2:1)
 
-
-
-
-  # Stop-loss uses ATR to avoid micro-stopouts
-  # NOTE: These are fallback limits - ATR-based calculation takes priority
-  # For 1m execution, need slightly wider stops to avoid noise
-  stop_loss_min: 0.0035                # 0.5% minimum (reduced for tighter scalping stops)
-  stop_loss_max: 0.025               # 2.5% max safety cap (slightly increased for volatility)
-
-  # Take-profit should scale with volatility
-  # NOTE: These are fallback limits - ATR-based calculation takes priority
-  # For 1m scalping, tighter TP max to avoid unrealistic targets
-  take_profit_min: 0.0035              # 0.7% minimum (reduced for tighter scalping targets)
-  take_profit_max: 0.03               # 5.0% max safety cap (reduced from 15% for realistic scalping)
+  # # ============================================================================
+  # # STRATEGY PARAMETERS (Used by AggressiveScalpingStrategy for SL/TP calculation)
+  # # ============================================================================
+  # sl_min_percent: 0.0035     # [Strategy] Minimum SL clamping limit (0.35%)
+  # sl_max_percent: 0.035      # [Strategy] Maximum SL clamping limit (3.5%)
+  # tp_min_percent: 0.0035     # [Strategy] Minimum TP threshold/fallback (0.35%)
+  # tp_max_percent: 0.035      # [Strategy] Maximum TP clamping limit (3.5%)
+  # rr_min_ratio: 0.5          # [Strategy] RR warning threshold (soft filter, Fabian approach)
+  # rr_max_ratio: 1.2          # [Strategy] RR soft cap (guideline, not enforced)
   
+
+
+  # =========================
+  # RISK MANAGER (GUARDRAILS FOR RR-FOCUSED SCALPING)
+  # =========================
+  stop_loss_percent: 0.010     # 1.0% HARD ceiling (wider stops for RR)
+  take_profit_percent: 0.008   # 0.8% reference target
+  risk_reward_ratio: 0.7       # Minimum 1:1.4 RR ratio (RR over win rate)
+
+  # =========================
+  # SMART MONEY CONCEPT TP MULTIPLIER
+  # =========================
+  tp_multiplier: 1.0            # TP at 1.5x SL distance for SMC trades
+
+  # =========================
+  # STRATEGY (RR-FOCUSED SCALPING)
+  # =========================
+  sl_min_percent: 0.002        # 0.2% minimum stop (balance width vs RR)
+  sl_max_percent: 0.06         # 6.0% absolute max (RR protection)
+  tp_min_percent: 0.0025       # 0.25% first profit target
+  tp_max_percent: 0.1        # 6.0% max target (RR optimization)
+  rr_min_ratio: 0.45            # Minimum 1:1.4 RR ratio (key focus)
+  rr_max_ratio: 10.0            # Maximum 1:1.8 RR ratio (sweet spot)
+
+  # =========================
+  # ALTERNATIVE RR-FOCUSED APPROACHES
+  # =========================
+
+  # Option A: Balanced RR Scalping (Recommended - Current Active)
+  # sl_min_percent: 0.005        # 0.5% stops
+  # sl_max_percent: 0.012        # 1.2% max stops
+  # tp_min_percent: 0.004        # 0.4% targets
+  # tp_max_percent: 0.010        # 1.0% max targets
+  # rr_min_ratio: 0.7            # 1:1.4 RR minimum (RR priority)
+
+  # Option B: Win Rate Priority (If RR causes too many losses)
+  # sl_min_percent: 0.004        # 0.4% stops (tighter)
+  # sl_max_percent: 0.010        # 1.0% max stops
+  # tp_min_percent: 0.003        # 0.3% targets (smaller)
+  # tp_max_percent: 0.008        # 0.8% max targets
+  # rr_min_ratio: 0.5            # 1:2 RR minimum (balance win rate + RR)
+
+  # Option C: Profit Priority (For strong conviction trades)
+  # sl_min_percent: 0.006        # 0.6% stops
+  # sl_max_percent: 0.015        # 1.5% max stops
+  # tp_min_percent: 0.005        # 0.5% targets
+  # tp_max_percent: 0.012        # 1.2% max targets
+  # rr_min_ratio: 0.8            # 1:1.25 RR minimum (profit focus)
 
 
 
@@ -46,576 +110,559 @@ risk_management:
     distance_percent: 0.003  # Trail stop 0.3% below/above price
 
 market:
-  timeframe: "1m"  # Base timeframe (1 minute for scalping)
+  timeframe: "15m"  # Base timeframe (1 minute for scalping)
   leverage: 1  # Leverage for futures trading
   symbols:
-    - 0GUSDT
-    - 1INCHUSDT
-    - A2ZUSDT
-    - AAVEUSDT
-    - ACHUSDT
-    - ACXUSDT
+
+    - BTCUSDT
+    - ETHUSDT
+    - BCHUSDT
+    - XRPUSDT
+    - LTCUSDT
+    - SUNUSDT
+    - ETCUSDT
+    - LINKUSDT
+    - DOGSUSDT
+    - XLMUSDT
+    - FLUXUSDT
+    - RPLUSDT
     - ADAUSDT
+    - GMTUSDT
+    - XMRUSDT
+    - 1MBABYDOGEUSDT
+    - DASHUSDT
+    - BNBUSDT
+    - ATOMUSDT
+    - FIDAUSDT
+    - SAGAUSDT
+    - ONTUSDT
+    - BATUSDT
+    - CATIUSDT
+    - VETUSDT
+    - NEOUSDT
+    - HMSTRUSDT
+    - QTUMUSDT
+    - HEMIUSDT
+    - EIGENUSDT
+    - THETAUSDT
+    # - ALGOUSDT
+    - KNCUSDT
+    - COMPUSDT
+    - DIAUSDT
+    - SCRUSDT
+    - BANDUSDT
+    - RLCUSDT
+    - SNXUSDT
+    - CRVUSDT
+    - SUSHIUSDT
+    - STORJUSDT
+    - AVAXUSDT
+    - OPENUSDT
+    - ENJUSDT
+    - SAHARAUSDT
+    - DRIFTUSDT
+    - KOMAUSDT
+    - PNUTUSDT
+    - TRXUSDT
+    - 1000PEPEUSDT
+    - BANUSDT
+    - AKTUSDT
+    - HIGHUSDT
+    - XTZUSDT
+    - THEUSDT
+    - HOLOUSDT
+    - 1000FLOKIUSDT
+    - CHILLGUYUSDT
+    - KAIAUSDT
+    - BIOUSDT
     - AEROUSDT
+    - ACXUSDT
+    - ZILUSDT
+    - GPSUSDT
+    - GUSDT
+    - ZRXUSDT
+    - NEARUSDT
+    - AAVEUSDT
+    - KAVAUSDT
+    - ORCAUSDT
+    - MOVEUSDT
+    - STXUSDT
+    - DOTUSDT
+    - YFIUSDT
+    - NMRUSDT
+    - VIRTUALUSDT
+    - SPXUSDT
+    - MEUSDT
+    - AVAUSDT
+    - BARDUSDT
+    - YGGUSDT
+    - PROVEUSDT
+    - KSMUSDT
+    - CKBUSDT
+    - VELODROMEUSDT
+    - ASTERUSDT
+    - WLFIUSDT
+    - MOCAUSDT
+    - VANAUSDT
+    - FFUSDT
+    - NOMUSDT
+    - FILUSDT
+    - SOMIUSDT
+    - PENGUUSDT
+    - TRUUSDT
+    - LUMIAUSDT
+    - USUALUSDT
+    - AIXBTUSDT
+    - FARTCOINUSDT
+    - WCTUSDT
+    - KMNOUSDT
+    - TREEUSDT
+    - RSRUSDT
+    - CGPTUSDT
+    - HIVEUSDT
+    - EDUUSDT
+    - ZEREBROUSDT
+    - COOKIEUSDT
+    - ALCHUSDT
+    - ZENUSDT
+    - SWARMSUSDT
+    - PROMUSDT
+    - SUSDT
+    - HOMEUSDT
+    - OXTUSDT
+    - SEIUSDT
+    - CYBERUSDT
+    - SOLVUSDT
+    - ARCUSDT
+    - AVAAIUSDT
+    - SKLUSDT
+    - BIGTIMEUSDT
+    - WALUSDT
+    - SOPHUSDT
+    - LINEAUSDT
+    - TRUMPUSDT
+    - MELANIAUSDT
+    - VTHOUSDT
+    - POLYXUSDT
+    - ANIMEUSDT
+    - PIPPINUSDT
+    - VVVUSDT
+    - LAYERUSDT
+    - HEIUSDT
+    - B3USDT
+    - TWTUSDT
+    - ATHUSDT
+    - SHELLUSDT
+    - STEEMUSDT
+    - 1INCHUSDT
+    - REDUSDT
+    - CHRUSDT
+    - ILVUSDT
+    - VICUSDT
+    - EPICUSDT
+    - NTRNUSDT
+    - MUBARAKUSDT
+    - LAUSDT
+    - TUTUSDT
+    - MANAUSDT
+    - BROCCOLI714USDT
+    - BANANAS31USDT
+    - PLUMEUSDT
+    - 1000BONKUSDT
+    - PARTIUSDT
+    - ALICEUSDT
+    - MAVIAUSDT
+    - SUPERUSDT
+    - MMTUSDT
+    - PAXGUSDT
+    - CHZUSDT
+    - MLNUSDT
+    - SANDUSDT
+    - RVNUSDT
+    - BABYUSDT
+    - HYPERUSDT
+    - SFPUSDT
+    - SXTUSDT
+    - BICOUSDT
+    - ASRUSDT
+    - ONEUSDT
+    - DENTUSDT
+    - ALPINEUSDT
+    - SYRUPUSDT
+    - IOTXUSDT
+    - FORMUSDT
+    - WAXPUSDT
+    - AWEUSDT
+    - DYDXUSDT
+    - HUMAUSDT
+    - AUSDT
+    - NKNUSDT
+    - 1000SHIBUSDT
+    - BSVUSDT
+    - HYPEUSDT
+    - RIFUSDT
+    - MASKUSDT
+    - RESOLVUSDT
+    - WIFUSDT
+    - SPKUSDT
+    - FUSDT
+    - NEWTUSDT
+    - PUMPUSDT
+    - CUSDT
+    - ERAUSDT
+    - TRBUSDT
+    - A2ZUSDT
+    - TOWNSUSDT
+    - XPLUSDT
+    - MITOUSDT
+    - ATAUSDT
+    - SKYUSDT
+    - AVNTUSDT
+    - 0GUSDT
+    - EDENUSDT
+    - 2ZUSDT
+    - CTSIUSDT
+    - YBUSDT
+    - BELUSDT
+    - TURTLEUSDT
+    - CCUSDT
+    - WETUSDT
+    - KERNELUSDT
+    - PIXELUSDT
+    - NIGHTUSDT
+    - POWRUSDT
+    - SOLUSDT
+    - DOLOUSDT
+    - ICXUSDT
+    - HAEDALUSDT
+    - TIAUSDT
+    - UNIUSDT
+    - VANRYUSDT
+    - ETHFIUSDT
+    - GRTUSDT
+    - REZUSDT
+    - COTIUSDT
+    - ENSUSDT
+    - LRCUSDT
+    - OGNUSDT
+    - ZKUSDT
+    - ROSEUSDT
+    - KASUSDT
+    - AXSUSDT
+    - LPTUSDT
+    - ARUSDT
+    - DUSKUSDT
+    - RENDERUSDT
+    - IMXUSDT
+    - RAREUSDT
+    - API3USDT
+    - APEUSDT
+    - SYSUSDT
+    - WOOUSDT
+    - JASMYUSDT
+    - POPCATUSDT
+    - STGUSDT
+    - MBOXUSDT
+    - SPELLUSDT
+    - 1000LUNCUSDT
+    - LUNA2USDT
+    - LDOUSDT
+    - MTLUSDT
+    - ICPUSDT
+    - FIOUSDT
+    - APTUSDT
+    - USTCUSDT
+    # - C98USDT
+    - QNTUSDT
+    - FETUSDT
+    - FXSUSDT
+    - HOOKUSDT
+    - COSUSDT
+    - HBARUSDT
+    - ONGUSDT
+    - MAGICUSDT
+    - CFXUSDT
+    - MINAUSDT
+    - ETHWUSDT
+    - GUNUSDT
+    - ASTRUSDT
+    - PHBUSDT
+    - GMXUSDT
+    # - GTCUSDT
+    - 1000CATUSDT
+    - GOATUSDT
+    - LQTYUSDT
+    - INITUSDT
+    - JOEUSDT
+    - RDNTUSDT
+    - 1000SATSUSDT
+    - GALAUSDT
+    - MOODENGUSDT
+    - XVSUSDT
+    - SANTOSUSDT
+    - ACEUSDT
+    - BERAUSDT
+    - SSVUSDT
+    - ARPAUSDT
+    - NFPUSDT
+    - AIUSDT
+    - MANTAUSDT
+    - OGUSDT
+    - PEOPLEUSDT
+    - ONDOUSDT
+    - IPUSDT
+    - CETUSUSDT
+    - TLMUSDT
+    - 1000000MOGUSDT
+    - ACTUSDT
+    - HIPPOUSDT
+    - DEGENUSDT
+    - STOUSDT
+    - SCRTUSDT
+    - MORPHOUSDT
+    - TUSDT
+    - ALTUSDT
+    - ARKMUSDT
+    - JUPUSDT
+    - ACHUSDT
+    - ARKUSDT
+    - STRKUSDT
+    - GLMUSDT
+    - USDCUSDT
+    - IDUSDT
+    - POLUSDT
+    - ARBUSDT
+    - HFTUSDT
+    - GASUSDT
+    - PORTALUSDT
+    - CAKEUSDT
+    - ORDIUSDT
+    - BLURUSDT
+    - SAFEUSDT
+    - SUIUSDT
+    - TONUSDT
+    - AXLUSDT
+    - COWUSDT
+    - UMAUSDT
+    - GRASSUSDT
+    - MAVUSDT
+    - JSTUSDT
+    - WLDUSDT
+    - METISUSDT
+    - PENDLEUSDT
     - AEVOUSDT
     - AGLDUSDT
-    - AIXBTUSDT
-    - AKTUSDT
-    - ALGOUSDT
-    - ALICEUSDT
-    - ALPINEUSDT
-    - ANIMEUSDT
-    - APEUSDT
-    - API3USDT
-    - APTUSDT
-    - ARBUSDT
-    - ARKMUSDT
-    - ARPAUSDT
-    - ARUSDT
-    - ASTERUSDT
-    - ASTRUSDT
-    - ATAUSDT
-    - ATHUSDT
-    - ATOMUSDT
-    - AUCTIONUSDT
-    - AUSDT
-    - AVAUSDT
-    - AVAXUSDT
-    - AVNTUSDT
-    - AWEUSDT
-    - AXSUSDT
-    - BABYUSDT
-    - BANANAUSDT
-    - BANDUSDT
-    - BANUSDT
-    - BARDUSDT
-    - BATUSDT
-    - BBUSDT
-    - BCHUSDT
-    - BERAUSDT
-    - BICOUSDT
-    - BIGTIMEUSDT
-    - BIOUSDT
-    - BLURUSDT
-    - BMTUSDT
-    - BNBUSDT
-    - BOMEUSDT
-    - BRETTUSDT
-    - BSVUSDT
-    - BTCUSDT
-    - C98USDT
-    - CAKEUSDT
-    - CATIUSDT
-    - CELOUSDT
-    - CETUSUSDT
-    - CFXUSDT
-    - CGPTUSDT
-    - CHILLGUYUSDT
-    - CHRUSDT
-    - CHZUSDT
-    - CKBUSDT
-    - COMPUSDT
-    - COOKIEUSDT
-    - COTIUSDT
-    - COWUSDT
-    - CRVUSDT
-    - CTSIUSDT
-    - CUSDT
-    - CYBERUSDT
-    - DASHUSDT
-    - DEGENUSDT
-    - DENTUSDT
     - DEXEUSDT
-    - DIAUSDT
-    - DOGEUSDT
-    - DOGSUSDT
-    - DOTUSDT
-    - DRIFTUSDT
-    - DUSKUSDT
-    - DYDXUSDT
-    - DYMUSDT
-    - EDUUSDT
-    - EGLDUSDT
-    - EIGENUSDT
-    - ENAUSDT
-    - ENJUSDT
-    - ENSUSDT
-    - EPICUSDT
-    - ERAUSDT
-    - ETCUSDT
-    - ETHFIUSDT
-    - ETHUSDT
-    - EULUSDT
-    - FARTCOINUSDT
-    - FETUSDT
-    - FFUSDT
-    - FIDAUSDT
-    - FILUSDT
-    - FLOWUSDT
-    - FLUXUSDT
-    - FXSUSDT
-    - GASUSDT
-    - GLMUSDT
-    - GMTUSDT
-    - GMXUSDT
-    - GOATUSDT
-    - GRASSUSDT
-    - GRIFFAINUSDT
-    - GRTUSDT
-    - GTCUSDT
-    - GUSDT
-    - HAEDALUSDT
-    - HBARUSDT
-    - HEIUSDT
-    - HEMIUSDT
-    - HFTUSDT
-    - HIGHUSDT
-    - HIPPOUSDT
-    - HMSTRUSDT
-    - HOLOUSDT
-    - HOMEUSDT
-    - HUMAUSDT
-    - HYPERUSDT
-    - HYPEUSDT
-    - ICPUSDT
-    - ICXUSDT
-    - IDUSDT
-    - ILVUSDT
-    - IMXUSDT
-    - INITUSDT
-    - INJUSDT
-    - IOSTUSDT
-    - IOTAUSDT
-    - IOTXUSDT
-    - IOUSDT
-    - IPUSDT
-    - JASMYUSDT
-    - JSTUSDT
-    - JTOUSDT
-    - JUPUSDT
-    - KAIAUSDT
-    - KAITOUSDT
-    - KASUSDT
-    - KAVAUSDT
-    - KERNELUSDT
-    - KNCUSDT
-    - KSMUSDT
-    - LAUSDT
-    - LAYERUSDT
-    - LDOUSDT
-    - LINEAUSDT
-    - LINKUSDT
-    - LISTAUSDT
-    - LPTUSDT
-    - LQTYUSDT
-    - LRCUSDT
-    - LSKUSDT
-    - LTCUSDT
-    - LUMIAUSDT
-    - MAGICUSDT
-    - MANAUSDT
-    - MANTAUSDT
-    - MASKUSDT
-    - MAVIAUSDT
-    - MAVUSDT
-    - MELANIAUSDT
-    - MEMEUSDT
-    - METISUSDT
-    - MEUSDT
-    - MEWUSDT
-    - MINAUSDT
-    - MIRAUSDT
-    - MOCAUSDT
-    - MONUSDT
-    - MOODENGUSDT
-    - MORPHOUSDT
-    - MOVEUSDT
-    - MOVRUSDT
-    - MUBARAKUSDT
-    - NEARUSDT
-    - NEOUSDT
-    - NEWTUSDT
-    - NILUSDT
-    - NKNUSDT
-    - NMRUSDT
-    - NOMUSDT
-    - NOTUSDT
-    - NTRNUSDT
-    - NXPCUSDT
-    - OGNUSDT
-    - OMUSDT
-    - ONDOUSDT
-    - ONEUSDT
-    - ONTUSDT
-    - OPUSDT
-    - ORCAUSDT
-    - ORDIUSDT
-    - OXTUSDT
-    - PARTIUSDT
-    - PAXGUSDT
-    - PENDLEUSDT
-    - PENGUUSDT
-    - PEOPLEUSDT
-    - PHAUSDT
-    - PIXELUSDT
-    - PLUMEUSDT
-    - PNUTUSDT
-    - POLUSDT
-    - POLYXUSDT
-    - POPCATUSDT
-    - PORTALUSDT
-    - PROMUSDT
-    - PROVEUSDT
-    - PUMPUSDT
+    - BNTUSDT
     - PUNDIXUSDT
-    - PYTHUSDT
-    - QNTUSDT
-    - RDNTUSDT
-    - RENDERUSDT
-    - RESOLVUSDT
-    - REZUSDT
-    - RLCUSDT
-    - RONINUSDT
-    - ROSEUSDT
-    - RPLUSDT
-    - RSRUSDT
-    - RUNEUSDT
-    - RVNUSDT
-    - SAFEUSDT
-    - SAHARAUSDT
-    - SANDUSDT
-    - SCRTUSDT
-    - SCRUSDT
-    - SEIUSDT
-    - SFPUSDT
-    - SHELLUSDT
-    - SIGNUSDT
-    - SKLUSDT
-    - SKYUSDT
-    - SNXUSDT
-    - SOLUSDT
-    - SOLVUSDT
-    - SOMIUSDT
-    - SOPHUSDT
-    - SPKUSDT
-    - SPXUSDT
-    - SSVUSDT
-    - STGUSDT
-    - STORJUSDT
-    - STRKUSDT
-    - STXUSDT
-    - SUIUSDT
-    - SUNUSDT
-    - SUPERUSDT
-    - SUSDT
-    - SUSHIUSDT
-    - SXTUSDT
-    - SYNUSDT
-    - SYRUPUSDT
-    - SYSUSDT
-    - TAOUSDT
-    - THETAUSDT
-    - TIAUSDT
-    - TLMUSDT
-    - TNSRUSDT
-    - TONUSDT
-    - TOWNSUSDT
-    - TRBUSDT
-    - TREEUSDT
-    - TRUMPUSDT
-    - TRUUSDT
-    - TRXUSDT
-    - TUSDT
-    - TUTUSDT
-    - TWTUSDT
-    - UMAUSDT
-    - UNIUSDT
-    - USDCUSDT
-    - USTCUSDT
-    - USUALUSDT
-    - VANAUSDT
-    - VANRYUSDT
-    - VETUSDT
-    - VINEUSDT
-    - VIRTUALUSDT
-    - VTHOUSDT
-    - VVVUSDT
-    - WCTUSDT
-    - WIFUSDT
-    - WLDUSDT
-    - WLFIUSDT
-    - WOOUSDT
+    - ENAUSDT
     - WUSDT
-    - XAIUSDT
-    - XLMUSDT
-    - XMRUSDT
-    - XPLUSDT
-    - XRPUSDT
-    - XTZUSDT
-    - YFIUSDT
-    - YGGUSDT
-    - ZECUSDT
-    - ZENUSDT
-    - ZEREBROUSDT
-    - ZETAUSDT
-    - ZKUSDT
+    - TAOUSDT
+    - PYTHUSDT
+    - BBUSDT
+    - HOTUSDT
+    - NOTUSDT
+    - IOUSDT
+    - PHAUSDT
+    - MEWUSDT
+    - LISTAUSDT
+    - JTOUSDT
+    - GRIFFAINUSDT
+    - NXPCUSDT
+    - AUCTIONUSDT
     - ZROUSDT
-    - ZRXUSDT
-  # - '# ACSUSDT'
-  # - '# ADXUSDT'
-  # - '# AERGOUSDT'
-  # - '# AIOZUSDT'
-  # - '# AIPADUSDT'
-  # - '# ALEXUSDT'
-  # - '# ALIUSDT'
-  # - '# ALKIMIUSDT'
-  # - '# ALPHAUSDT'
-  # - '# AMPUSDT'
-  # - '# ANKRUSDT'
-  # - '# AQTUSDT'
-  # - '# ARTFIUSDT'
-  # - '# AUDIOUSDT'
-  # - '# AVAILUSDT'
-  # - '# AZEROUSDT'
-  # - '# BAXUSDT'
-  # - '# BCUTUSDT'
-  # - '# BDXUSDT'
-  # - '# BIFIUSDT'
-  # - '# BLASTUSDT'
-  # - '# BLUEUSDT'
-  # - '# BOBAUSDT'
-  # - '# BONEUSDT'
-  # - '# BONKUSDT'
-  # - '# BOSONUSDT'
-  # - '# BRISEUSDT'
-  # - '# BSWUSDT'
-  # - '# CARVUSDT'
-  # - '# CATUSDT'
-  # - '# CBKUSDT'
-  # - '# CCDUSDT'
-  # - '# CELRUSDT'
-  # - '# CFGUSDT'
-  # - '# COREUSDT'
-  # - '# CROUSDT'
-  # - '# CRTSUSDT'
-  # - '# CSIXUSDT'
-  # - '# CSPRUSDT'
-  # - '# CTCUSDT'
-  # - '# CVCUSDT'
-  # - '# CVXUSDT'
-  # - '# CWEBUSDT'
-  # - '# CXTUSDT'
-  # - '# DAOUSDT'
-  # - '# DATAUSDT'
-  # - '# DCRUSDT'
-  # - '# DCUSDT'
-  # - '# DEFIUSDT'
-  # - '# DEGOUSDT'
-  # - '# DEPUSDT'
-  # - '# DGBUSDT'
-  # - '# DMTRUSDT'
-  # - '# DODOUSDT'
-  # - '# DUSDT'
-  # - '# DYPUSDT'
-  # - '# E4CUSDT'
-  # - '# EGOUSDT'
-  # - '# ELAUSDT'
-  # - '# ELIZAOSUSDT'
-  # - '# ELONUSDT'
-  # - '# EMYCUSDT'
-  # - '# EQTYUSDT'
-  # - '# ERGUSDT'
-  # - '# ETNUSDT'
-  # - '# EVERUSDT'
-  # - '# EWTUSDT'
-  # - '# FITFIUSDT'
-  # - '# FLAMEUSDT'
-  # - '# FLOKIUSDT'
-  # - '# FLRUSDT'
-  # - '# FORTHUSDT'
-  # - '# FORTUSDT'
-  # - '# FTTUSDT'
-  # - '# GARIUSDT'
-  # - '# GIGAUSDT'
-  # - '# GLMRUSDT'
-  # - '# GMEEUSDT'
-  # - '# GNSUSDT'
-  # - '# HEARTUSDT'
-  # - '# HIFIUSDT'
-  # - '# HNTUSDT'
-  # - '# HONEYUSDT'
-  # - '# HOUSEUSDT'
-  # - '# HTXUSDT'
-  # - '# HUSDT'
-  # - '# HYDRAUSDT'
-  # - '# ISLMUSDT'
-  # - '# KCSUSDT'
-  # - '# LIGHTUSDT'
-  # - '# LIKEUSDT'
-  # - '# LMWRUSDT'
-  # - '# LUNAUSDT'
-  # - '# LUNCUSDT'
-  # - '# LVVAUSDT'
-  # - '# LWAUSDT'
-  # - '# LYXUSDT'
-  # - '# MAHAUSDT'
-  # - '# MAJORUSDT'
-  # - '# MAPOUSDT'
-  # - '# MASAUSDT'
-  # - '# MBLUSDT'
-  # - '# MBXUSDT'
-  # - '# MCRTUSDT'
-  # - '# MEMEFIUSDT'
-  # - '# MERLUSDT'
-  # - '# MIGGLESUSDT'
-  # - '# MLKUSDT'
-  # - '# MNTUSDT'
-  # - '# MOGUSDT'
-  # - '# MPLXUSDT'
-  # - '# MUBIUSDT'
-  # - '# MYRIAUSDT'
-  # - '# MYROUSDT'
-  # - '# NAKAUSDT'
-  # - '# NFTUSDT'
-  # - '# NIBIUSDT'
-  # - '# NPCUSDT'
-  # - '# NXRAUSDT'
-  # - '# NYMUSDT'
-  # - '# OASUSDT'
-  # - '# OPULUSDT'
-  # - '# ORAIUSDT'
-  # - '# ORBSUSDT'
-  # - '# OSMOUSDT'
-  # - '# OTKUSDT'
-  # - '# OVRUSDT'
-  # - '# PENUSDT'
-  # - '# PEPEUSDT'
-  # - '# PERPUSDT'
-  # - '# PHILUSDT'
-  # - '# PONDUSDT'
-  # - '# PONKEUSDT'
-  # - '# PRCLUSDT'
-  # - '# PSTAKEUSDT'
-  # - '# PUSHUSDT'
-  # - '# PYRUSDT'
-  # - '# PYUSDUSDT'
-  # - '# PZPUSDT'
-  # - '# QIUSDT'
-  # - '# QKCUSDT'
-  # - '# QUICKUSDT'
-  # - '# RACAUSDT'
-  # - '# RAYUSDT'
-  # - '# REACTUSDT'
-  # - '# RENUSDT'
-  # - '# REQUSDT'
-  # - '# ROOTUSDT'
-  # - '# ROUTEUSDT'
-  # - '# RSS3USDT'
-  # - '# SDUSDT'
-  # - '# SFIUSDT'
-  # - '# SFUNDUSDT'
-  # - '# SHIBUSDT'
-  # - '# SHRAPUSDT'
-  # - '# SIDUSUSDT'
-  # - '# SIRENUSDT'
-  # - '# SISUSDT'
-  # - '# SLPUSDT'
-  # - '# SOLOUSDT'
-  # - '# SPAUSDT'
-  # - '# STBLUSDT'
-  # - '# STRAXUSDT'
-  # - '# SUPRAUSDT'
-  # - '# SWAPUSDT'
-  # - '# SWEATUSDT'
-  # - '# SXPUSDT'
-  # - '# SYLOUSDT'
-  # - '# TELUSDT'
-  # - '# TFUELUSDT'
-  # - '# TLOSUSDT'
-  # - '# TOKENUSDT'
-  # - '# TOSHIUSDT'
-  # - '# TRACUSDT'
-  # - '# TRADEUSDT'
-  # - '# TSTUSDT'
-  # - '# TURBOUSDT'
-  # - '# TUSDUSDT'
-  # - '# UOSUSDT'
-  # - '# UPOUSDT'
-  # - '# USD1USDT'
-  # - '# USDDUSDT'
-  # - '# USDEUSDT'
-  # - '# USDPUSDT'
-  # - '# USELESSUSDT'
-  # - '# VAIUSDT'
-  # - '# VELOUSDT'
-  # - '# VENOMUSDT'
-  # - '# VINUUSDT'
-  # - '# VOXELUSDT'
-  # - '# VRAUSDT'
-  # - '# VRUSDT'
-  # - '# WANUSDT'
-  # - '# WAVESUSDT'
-  # - '# WAXLUSDT'
-  # - '# WBTCUSDT'
-  # - '# WELLUSDT'
-  # - '# WEMIXUSDT'
-  # - '# WENUSDT'
-  # - '# WINUSDT'
-  # - '# WMTXUSDT'
-  # - '# XANUSDT'
-  # - '# XAUTUSDT'
-  # - '# XCADUSDT'
-  # - '# XCNUSDT'
-  # - '# XDBUSDT'
-  # - '# XDCUSDT'
-  # - '# XECUSDT'
-  # - '# XEMUSDT'
-  # - '# XENUSDT'
-  # - '# XNOUSDT'
-  # - '# XPRTUSDT'
-  # - '# XRDUSDT'
-  # - '# XRUSDT'
-  # - '# XTMUSDT'
-  # - '# XUSDT'
-  # - '# XYOUSDT'
-  # - '# YZYUSDT'
-  # - '# ZBCNUSDT'
-  # - '# ZCXUSDT'
-  # - '# ZENTUSDT'
-  # - '# ZIGUSDT'
-  # - '# ZORAUSDT'
-  # - '# ZPAYUSDT'
+    # - CELOUSDT
+    - 1000RATSUSDT
+    - BANANAUSDT
+    - MOVRUSDT
+    - SYNUSDT
+    - BRETTUSDT
+    - XAIUSDT
+    - ZETAUSDT
+    - OMUSDT
+    - TNSRUSDT
+    - LSKUSDT
+    - ZKCUSDT
+    - DYMUSDT
+    # - IOTAUSDT
+    - IOSTUSDT
+    - DOGEUSDT
+    - RUNEUSDT
+    - EGLDUSDT
+    - BMTUSDT
+    - KITEUSDT
+    - ALLOUSDT
+    - ENSOUSDT
+    - MONUSDT
+    - NILUSDT
+    - SIGNUSDT
+    - MIRAUSDT
+    - ZBTUSDT
+    - GIGGLEUSDT
+    - FLOWUSDT
+    - EULUSDT
+    - INJUSDT
+    - MEMEUSDT
+    - BOMEUSDT
+    - VINEUSDT
+    - KAITOUSDT
+    - ZECUSDT
+    - OPUSDT
+    - CHESSUSDT
+    - SONICUSDT
+    - CLANKERUSDT
+    - IRYSUSDT
     
-  min_trade_size: 5  # Minimum trade size in USDT
+  min_trade_size: 6.0  # Minimum trade size in USDT (CoinDCX requirement)
 
 strategy:
-  aggressive_scalping:
+  smart_money_execution:
+    # SMC Execution Service Parameters (Service C)
     enabled: true
-    min_confidence: 0.8  # Minimum confidence threshold (0-1)
-    analysis_timeframe: "5m"  # Timeframe for breakout detection
-    execution_timeframe: "1m"  # Timeframe for entry timing
-    profile_timeframe: "5m"  # Timeframe for volume profile computation (configurable)
-    profile_window: 240  # Volume profile window (candles)
-    profile_bins: 24  # Number of price bins for volume profile
-    historical_candles: 240  # Number of historical candles to fetch for analysis
-    incremental_candles: 5  # Number of latest candles to fetch in subsequent cycles
-    max_concurrent_fetches: 10  # Maximum concurrent API calls per symbol (to avoid rate limits)
-    volume_expansion_multiplier: 1.2  # Volume expansion threshold for breakout detection (relaxed from 1.2)
-    breakout_size_multiplier: 1.2  # Range expansion threshold for breakout detection (relaxed from 1.2)
-    min_balance_duration: 1  # Minimum candles in balance before allowing breakout (reduced from 2) (reduced from 5)
-    allow_weak_breakouts: true  # Allow breakouts with minimal initiative (set to true for testing)
-    value_area_ratio: 0.65  # Volume profile value area ratio (balanced: wide enough for balance duration, narrow enough for imbalance detection)
-    entry_zone_buffer_pct: 0.001  # Entry zone buffer as percentage (0.1%)
-    small_candle_threshold: 0.7  # Small candle threshold vs average range (70%)
-    require_micro_conditions: false  # Require micro-conditions for entry
-    fabian_mode: "strict"  # "lightweight" or "strict" - strict enables advanced Fabian logic
-    london_filter: 20  # Minimum contract size for London session - Lowered from 20 to get more trades
-    new_york_filter: 30  # Minimum contract size for New York session - Lowered from 30 to get more trades
-    breakout_volume_multiplier: 1.2  # Volume multiplier for breakout detection - Lowered from 1.2 to get more trades
-    out_of_balance_buffer: 0.0015  # Buffer for breakout detection (0.05% instead of 0.15%) - Reduced for wider VA
-    vwap_min_distance_percent: 0.02  # Minimum percentage distance between VWAP and current price (1% = 0.01)
 
-    # Fabian Scalping: Direct entry after market analysis - no confirmation needed
+    # Data requirements
+    candles_required: 10  # Total candles to fetch (includes current forming candle)
+    analysis_candles: 8   # Candles to use for pattern analysis (excluding current forming candle)
+
+    # Pattern detection
+    pattern_detection_lookback: 3  # Candles to scan for reversal patterns (ONLY most recent 3 candles)
+
+# Wick validation applied to previous 5 candles + failed auction check
+    min_wick_ratio: 0.0  # Minimum wick ratio for valid swing points (0.0 = 0%)
+
+    # Confirmation parameters
+    confirmation_margin_percent: 0.0015  # 0.15% above wick level for Candle B confirmation
+    wick_respect_tolerance: 0.0  # 0.00% tolerance for wick respect validation
+
+    # Execution timeframe
+    execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
+
+  smart_money_strategy:
+    enabled: true  # Enable High Frequency VWAP strategy
+
+    # =========================
+    # HIGH FREQUENCY ANCHORED VWAP SETTINGS
+    # =========================
+    timeframe: "1m"                 # High frequency 1-minute candles
+    analysis_timeframe: "1m"        # Used by main.py for analysis
+    execution_timeframe: "1m"       # Used by main.py for execution
+    profile_timeframe: "1m"         # Used by main.py
+
+    # =========================
+    # VWAP CALCULATION
+    # =========================
+    vwap_window: 200                # Candles for swing detection (anchored VWAP)
+    candles_required: 200           # Minimum candles needed
+
+    # =========================
+    # SWING POINT DETECTION
+    # =========================
+    swing_lookback: 5               # Candles to check for swing confirmation
+    swing_min_move_percent: 0.002   # 0.2% minimum move for swing significance
+
+    # =========================
+    # TRADING PARAMETERS
+    # =========================
+    vwap_threshold_percent: 0.6     # 60% of candle body size for VWAP crossing signals
+    min_volume_threshold: 100       # Minimum volume for valid candles
+
+    # =========================
+    # RISK MANAGEMENT
+    # =========================
+    # Note: SL placed behind previous candle, TP at 1:1 RR ratio
+    # Fixed percentages no longer used - using candle-based stops
+    stop_loss_percent: 0.003        # Minimum SL distance fallback (0.3%)
+    take_profit_percent: 0.005      # Not used - TP calculated for 1:1 RR
+    max_spread_percent: 0.002       # Maximum bid-ask spread (0.2%)
+
+
+    # =========================
+    # MEAN REVERSION STRATEGY PARAMETERS
+    # =========================
+    # Accumulation zone detection
+    accumulation_boundary_percent: 0.02  # 2% boundary for accumulation detection (legacy, kept for compatibility)
+    accumulation_overlap_percent: 0.90  # 90% of consecutive bar pairs must overlap (configurable)
+    accumulation_min_bars: 20  # Minimum number of bars required for accumulation zone (configurable)
+    accumulation_max_range_percent: 0.01  # Price range must be within 1% (no clear trend, consolidation only) (configurable)
+    
+    # Trend detection
+    trend_min_move_from_val_vah_percent: 0.005  # 0.5% minimum move from VAL/VAH to qualify as trend (from VAH for uptrend, from VAL for downtrend) - reduced from 0.8% as actual moves are 0.3-0.76%
+    
+    # Price movement requirements
+    min_price_move_from_poc_percent: 0.02  # 2% minimum move from POC before returning to VAL/VAH (configurable)
+    
+    # Entry conditions
+    entry_tolerance_below_val_percent: 0.01  # 1.0% tolerance around VAL for short orders (increased from 0.3%)
+    entry_tolerance_above_vah_percent: 0.01  # 1.0% tolerance around VAH for long orders (increased from 0.3%)
+    
+    
+    # Professional accumulation detection parameters
+    poc_variation_threshold: 0.005  # POC variation < 0.5% for horizontal structure (increased from 0.4%)
+    volume_balance_threshold: 0.20  # Buy/sell volume difference < 20%
+    containment_threshold: 0.70  # 70%+ bars inside VAL-VAH (reduced from 75% - many zones at 65-70%)
+    
+    # Trend establishment parameters
+    consecutive_bars_outside_value: 6  # Must stay outside value area for 6+ bars (reduced from 8 - most rejections here)
+    
+    # Controlled return filter
+    return_momentum_atr_multiplier: 1.2  # Return speed < 1.2x ATR
+    
+    # Market regime filter
+    adx_threshold: 25.0  # ADX < 25 for balanced market (not used yet, ATR-based used instead)
+    atr_expansion_multiplier: 1.6  # Current ATR < 1.6x moving ATR
+    
+    # Multi-timeframe confirmation
+    use_mtf_confirmation: true  # Enable multi-timeframe confirmation
+    
+    # Pattern detection parameters
+    consolidation_distance_tolerance: 0.01  # 1.0% tolerance for consolidation detection at VAL/VAH (relaxed from 0.5% for better signal generation)
+
+  # Legacy section (kept for compatibility)
+  aggressive_scalping:
+    enabled: false  # Disabled since we're using volume_profile_strategy
+
+    # =========================
+    # SIGNAL QUALITY CONTROL
+    # =========================
+    min_confidence: 0.8           # Good confidence for touch-based signals
+    analysis_timeframe: "1m"      # ALL analysis on 1m
+    execution_timeframe: "1m"     # ALL execution on 1m
+
+    # =========================
+    # DATA FETCHING (CANDLE DEPTH)
+    # =========================
+    analysis_candles: 100         # 1m candles for trend analysis
+    profile_candles: 100          # Trend analysis window
+    execution_candles: 50         # Recent candles for execution
+
+    # =========================
+    # TREND DETECTION
+    # =========================
+    trend_lookback_candles: 20    # Candles to analyze for trend
+    trend_threshold_percent: 0.005 # 0.5% minimum trend movement
+    volume_profile_window: 50     # Window for volume profile per trend
+
+    # =========================
+    # TOUCH DETECTION
+    # =========================
+    touch_tolerance_percent: 0.001  # 0.1% touch tolerance
+    min_approach_distance: 0.003    # 0.3% minimum approach distance
+
+    # =========================
+    # RISK MANAGEMENT
+    # =========================
+    stop_loss_buffer_percent: 0.002  # 0.2% buffer for stops
+    take_profit_buffer_percent: 0.004 # 0.4% buffer for targets
+    max_risk_reward_ratio: 2.0        # Maximum risk-reward ratio
+
+    # =========================
+    # SESSION ORDER FLOW FILTERS
+    # =========================
+    london_filter: 18             # Crypto ≠ futures; slightly lower
+    new_york_filter: 28
+    bid_defense_multiplier: 2.5   # Strong bid defense threshold
+    ask_defense_multiplier: 2.5   # Strong ask defense threshold
+
 
 execution:
   execute_orders: true  # Set to false to disable order execution (testing)
@@ -628,11 +675,11 @@ exchange:
 
 websocket:
   enabled: true  # Enable real-time websocket price feeds
-  batch_size: 100  # Number of websocket connections to start per batch
-  max_concurrent_connections: 250  # Maximum concurrent websocket connections
+  batch_size: 400  # Number of websocket connections to start per batch
+  max_concurrent_connections: 400  # Maximum concurrent websocket connections
   connection_timeout: 30  # Timeout for websocket connections (seconds)
   ping_interval: 25  # Interval to ping websocket connections (seconds)
-  cache_timeout: 30.0  # How long to cache websocket price data (seconds)
+  cache_timeout: 90.0  # How long to cache websocket price data (seconds)
 
 logging:
   level: "DEBUG"  # DEBUG, INFO, WARNING, ERROR
