@@ -19,6 +19,7 @@ project_root = Path(__file__).parent.parent.parent.parent.parent
 load_dotenv(dotenv_path=project_root / ".env")
 
 from bot.exchange.coindcx_api import CoinDCXAPI
+from bot.core.mongodb_storage import get_mongodb_storage
 
 
 class ExecutionService:
@@ -81,6 +82,10 @@ class ExecutionService:
         self.timeframe = smc_config.get(
             "execution_timeframe", "15m"
         )  # Execution timeframe
+
+        # MongoDB storage for trade data persistence
+        self.mongodb_storage = None
+        self.mongodb_enabled = self.config.get("mongodb", {}).get("enabled", False)
 
         # Pattern detection parameters
         self.wick_ratio_threshold = 0.3  # Wick must be >30% of candle range
@@ -630,7 +635,7 @@ class ExecutionService:
             return None
 
     async def _execute_trade(
-        self, symbol: str, trade_data: Dict, poi_low: float, poi_high: float
+        self, symbol: str, trade_data: Dict, zone_data: Dict
     ) -> bool:
         """
         Execute market order with SL and TP.
@@ -822,6 +827,20 @@ class ExecutionService:
                     redis_key, self.execution_ttl, json.dumps(execution_data)
                 )
 
+                # Save comprehensive trade data to MongoDB
+                await self._save_trade_to_mongodb(
+                    symbol=symbol,
+                    direction=direction,
+                    trade_data=trade_data,
+                    execution_data=execution_data,
+                    zone_data=zone_data,
+                    order_result=order_result,
+                    market_price=current_market_price,
+                    risk_reward=risk_reward,
+                    sl_distance=sl_distance,
+                    tp_distance=abs(tp_price - entry_price)
+                )
+
                 return True
             else:
                 self.logger.error(f"❌ [{symbol}] Order execution failed")
@@ -830,6 +849,186 @@ class ExecutionService:
         except Exception as e:
             self.logger.error(f"[{symbol}] Error executing trade: {e}")
             return False
+
+    async def _save_trade_to_mongodb(
+        self,
+        symbol: str,
+        direction: str,
+        trade_data: Dict,
+        execution_data: Dict,
+        zone_data: Dict,
+        order_result: Dict,
+        market_price: Optional[float],
+        risk_reward: float,
+        sl_distance: float,
+        tp_distance: float,
+        exit_order_result: Optional[Dict] = None,
+        exit_reason: Optional[str] = None
+    ) -> None:
+        """
+        Save comprehensive trade data to MongoDB for analysis and record-keeping.
+
+        Args:
+            symbol: Trading symbol
+            direction: Trade direction (long/short)
+            trade_data: Pattern detection data
+            execution_data: Order execution details
+            poi_low: Lower boundary of POI zone
+            poi_high: Upper boundary of POI zone
+            order_result: API order response
+            market_price: Current market price at execution
+            risk_reward: Risk-reward ratio
+            sl_distance: Distance from entry to stop loss
+            tp_distance: Distance from entry to take profit
+        """
+        try:
+            # Initialize MongoDB storage if not already done
+            if self.mongodb_storage is None and self.mongodb_enabled:
+                mongodb_config = self.config.get("mongodb", {})
+                self.mongodb_storage = await get_mongodb_storage(
+                    host=mongodb_config.get("host", "localhost"),
+                    port=mongodb_config.get("port", 27017),
+                    database=mongodb_config.get("database", "smart_money_trading"),
+                    username=mongodb_config.get("username"),
+                    password=mongodb_config.get("password"),
+                    logger=self.logger
+                )
+                if self.mongodb_storage is None:
+                    self.logger.warning("⚠️ MongoDB not available - trade data not saved")
+                    return
+
+            # Get market structure data from Redis (direction data from Service A)
+            direction_data = await self._get_direction_data(symbol)
+
+            # Extract order ID from CoinDCX API response format
+            # CoinDCX returns an array of orders, each with an "id" field
+            if isinstance(order_result, list) and len(order_result) > 0:
+                order_data = order_result[0]  # Get first order from array
+                order_id = order_data.get("id")
+            else:
+                # Fallback for single order response format
+                order_id = order_result.get("order_id") or order_result.get("id")
+
+            # Build comprehensive trade record
+            trade_record = {
+                # Basic trade information
+                "symbol": symbol,
+                "direction": direction,
+                "order_type": "MARKET",
+                "timestamp": datetime.now().isoformat(),
+                "execution_timestamp": datetime.now().isoformat(),
+
+                # Entry details
+                "entry_price": execution_data["entry_price"],
+                "quantity": execution_data["quantity"],
+                "trade_value_usdt": execution_data["quantity"] * execution_data["entry_price"],
+
+                # Risk management
+                "stop_loss_price": execution_data["sl_price"],
+                "take_profit_price": execution_data["tp_price"],
+                "sl_distance": sl_distance,
+                "tp_distance": tp_distance,
+                "risk_reward_ratio": risk_reward,
+
+                # POI Zone information (comprehensive)
+                "poi_zone": {
+                    "low": zone_data.get("low", 0),
+                    "high": zone_data.get("high", 0),
+                    "type": zone_data.get("type", "unknown"),
+                    "confidence": zone_data.get("confidence", 0),
+                    "size_percent": ((zone_data.get("high", 0) - zone_data.get("low", 0)) / execution_data["entry_price"]) * 100,
+                    "origin_candle": zone_data.get("origin_candle", {}),
+                    "raw_low": zone_data.get("raw_low", zone_data.get("low", 0)),
+                    "raw_high": zone_data.get("raw_high", zone_data.get("high", 0))
+                },
+                # Legacy fields for backward compatibility
+                "poi_zone_low": zone_data.get("low", 0),
+                "poi_zone_high": zone_data.get("high", 0),
+                "poi_zone_size_percent": ((zone_data.get("high", 0) - zone_data.get("low", 0)) / execution_data["entry_price"]) * 100,
+                "poi_zone_type": zone_data.get("type", "unknown"),
+
+                # Market structure from Service A
+                "market_structure": direction_data.get("direction", "unknown") if direction_data else "unknown",
+                "swing_highs": direction_data.get("filtered_highs", []) if direction_data else [],
+                "swing_lows": direction_data.get("filtered_lows", []) if direction_data else [],
+                "candles_analyzed": direction_data.get("candles_analyzed", 0) if direction_data else 0,
+
+                # Pattern details
+                "pattern_candle": trade_data["pattern_candle"],
+                "pattern_sl_price": trade_data["pattern_sl_price"],
+                "pattern_timestamp": trade_data["pattern_candle"]["timestamp"],
+
+                # Market conditions
+                "market_price_at_execution": market_price,
+                "slippage_percent": (
+                    abs(market_price - execution_data["entry_price"]) / execution_data["entry_price"] * 100
+                    if market_price else None
+                ),
+
+                "order_id": order_id,
+                "exchange": "CoinDCX Futures",
+
+                # Service metadata
+                "service": "smart_money_execution",
+                "service_version": "C_v1.0",
+                "config": {
+                    "timeframe": self.timeframe,
+                    "candles_required": self.candles_required,
+                    "pattern_detection_lookback": self.pattern_detection_lookback,
+                    "confirmation_margin_percent": self.confirmation_margin_percent,
+                    "wick_respect_tolerance": self.wick_respect_tolerance,
+                    "tp_multiplier": self.tp_multiplier
+                },
+
+                # Additional context
+                "trend_direction": "bullish" if direction == "long" else "bearish",
+                "pattern_type": "reversal",
+                "zone_touch_type": "A(in_zone) B(in_zone)",  # Both candles in zone
+
+                # Performance tracking
+                "unrealized_pnl": 0.0,
+                "realized_pnl": 0.0,
+                "status": "open",  # open, closed, cancelled
+                "exit_reason": None,
+
+                # Audit trail
+                "created_at": datetime.now().isoformat(),
+                "last_updated": datetime.now().isoformat(),
+            }
+
+            # Save to MongoDB (storage is guaranteed to be initialized at this point)
+            assert self.mongodb_storage is not None, "MongoDB storage should be initialized"
+            success = await self.mongodb_storage.save_order_execution(trade_record)
+
+            if success:
+                self.logger.info(f"💾 [{symbol}] Trade data saved to MongoDB: {order_result.get('order_id', 'unknown')}")
+            else:
+                self.logger.warning(f"⚠️ [{symbol}] Failed to save trade data to MongoDB")
+
+        except Exception as e:
+            self.logger.error(f"❌ [{symbol}] Error saving trade to MongoDB: {e}")
+
+    async def _get_direction_data(self, symbol: str) -> Optional[Dict]:
+        """
+        Retrieve direction data from Redis for the given symbol.
+
+        Args:
+            symbol: Trading symbol
+
+        Returns:
+            Direction data dictionary or None if not found
+        """
+        try:
+            redis_key = f"{self.key_prefix}:direction:{symbol}"
+            data = await self.redis_client.get(redis_key)
+
+            if data:
+                return json.loads(data)
+            return None
+
+        except Exception as e:
+            self.logger.debug(f"Could not retrieve direction data for {symbol}: {e}")
+            return None
 
     async def _analyze_symbol(self, symbol: str) -> None:
         """
@@ -921,10 +1120,14 @@ class ExecutionService:
                 )
 
                 for i, zone in enumerate(liquidation_zones):
+                    # Initialize zone variables to ensure they're always defined
                     poi_low = zone.get("low", 0)
                     poi_high = zone.get("high", 0)
                     zone_type = zone.get("type", "unknown")
                     confidence = zone.get("confidence", 0)
+                    zone_size_percent = 0.0  # Initialize to ensure it's always defined
+
+                    # Calculate zone size percentage
                     zone_size_percent = (
                         ((poi_high - poi_low) / poi_low * 100) if poi_low > 0 else 0
                     )
@@ -1018,6 +1221,20 @@ class ExecutionService:
                 )
 
                 if pattern and pattern.get("direction") is not None:
+                    # Add comprehensive zone information to pattern
+                    pattern["zone_index"] = i
+                    pattern["poi_zone"] = {
+                        "low": poi_low,
+                        "high": poi_high,
+                        "type": zone_type,
+                        "confidence": confidence,  # type: ignore[possibly-unbound]
+                        "size_percent": zone_size_percent,  # type: ignore[possibly-unbound]
+                        "origin_candle": zone.get("origin_candle", {}),
+                        "raw_low": zone.get("raw_low", poi_low),
+                        "raw_high": zone.get("raw_high", poi_high)
+                    }
+
+                if pattern and pattern.get("direction") is not None:
                     # Add zone information to pattern
                     pattern["zone_index"] = i
                     pattern["poi_low"] = poi_low
@@ -1050,7 +1267,7 @@ class ExecutionService:
 
                     # Execute trade
                     success = await self._execute_trade(
-                        symbol, pattern, poi_low, poi_high
+                        symbol, pattern, zone
                     )
 
                     if success:

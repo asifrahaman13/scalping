@@ -86,6 +86,15 @@ cp .env.example .env
 nano .env
 ```
 
+### MongoDB Setup (Optional)
+```bash
+# Install MongoDB for trade data storage
+sudo apt install mongodb  # Ubuntu/Debian
+sudo systemctl start mongod
+
+# Trade data is automatically saved to MongoDB if enabled
+```
+
 ### Configuration
 Edit `config.yaml` to customize:
 - Trading symbols and timeframes
@@ -96,12 +105,12 @@ Edit `config.yaml` to customize:
 ### Running the System
 ```bash
 # From project root - run all services together
-python src/run_all_services.py
+uv run python src/run_all_services.py
 
 # Or run individual services
-PYTHONPATH=src python src/bot/services/smart_money/service_a_direction.py
-PYTHONPATH=src python src/bot/services/smart_money/service_b_liquidation.py
-PYTHONPATH=src python src/bot/services/smart_money/service_c_execution.py
+uv run python src/bot/services/smart_money/service_a_direction.py
+uv run python src/bot/services/smart_money/service_b_liquidation.py
+uv run python src/bot/services/smart_money/service_c_execution.py
 ```
 
 ## 📊 Smart Money Concept Methodology
@@ -166,13 +175,13 @@ redis:
 ### Validation Scripts
 ```bash
 # Validate Service A (Direction Analysis)
-python scripts/validate_step1_direction.py --symbol BTCUSDT
+uv run python scripts/validate_step1_direction.py --symbol BTCUSDT
 
 # Validate Service B (POI Zone Detection)
-python scripts/validate_step2_liquidation.py --symbol ETHUSDT
+uv run python scripts/validate_step2_liquidation.py --symbol ETHUSDT
 
 # Validate Service C (Pattern Execution)
-python scripts/validate_step3_execution.py --symbol ADAUSDT
+uv run python scripts/validate_step3_execution.py --symbol ADAUSDT
 ```
 
 ### Testing Tools

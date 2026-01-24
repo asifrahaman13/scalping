@@ -25,6 +25,15 @@ redis:
   # Liquidity filtering mode - balance quality vs quantity
   liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)
 
+# MongoDB configuration for trade data persistence
+mongodb:
+  enabled: true  # Enable MongoDB storage for trade data
+  host: "localhost"
+  port: 27017
+  database: "smart_money_trading"
+  username: null  # Set if MongoDB requires authentication
+  password: null  # Set if MongoDB requires authentication
+
 
 risk_management:
   # ============================================================================

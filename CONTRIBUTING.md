@@ -24,7 +24,18 @@ This guide provides comprehensive instructions for setting up the development en
    uv sync
    ```
 
-3. **Set up environment variables**
+3. **Set up MongoDB** (for trade data storage)
+   ```bash
+   # Install MongoDB
+   sudo apt install mongodb  # Ubuntu/Debian
+   # brew install mongodb/brew/mongodb-community  # macOS
+
+   # Start MongoDB service
+   sudo systemctl start mongod  # Linux systemd
+   # brew services start mongodb/brew/mongodb-community  # macOS
+   ```
+
+4. **Set up environment variables**
    ```bash
    cp .env.example .env
    # Edit .env with your CoinDCX API credentials
@@ -91,7 +102,7 @@ The system includes comprehensive validation scripts to test each service indepe
 #### 1. Direction Validation (Service A)
 ```bash
 # Validate direction analysis for specific symbols
-python scripts/validate_step1_direction.py --symbol BTCUSDT
+uv run python scripts/validate_step1_direction.py --symbol BTCUSDT
 python scripts/validate_step1_direction.py --symbol ETHUSDT --timeframe 30m
 
 # Validate multiple symbols
@@ -110,7 +121,7 @@ python scripts/validate_step1_direction.py --symbol BTCUSDT --test-redis
 #### 2. POI Zone Validation (Service B)
 ```bash
 # Validate POI zone detection
-python scripts/validate_step2_liquidation.py --symbol BTCUSDT
+uv run python scripts/validate_step2_liquidation.py --symbol BTCUSDT
 python scripts/validate_step2_liquidation.py --symbol ETHUSDT --timeframe 30m
 
 # Test FVG detection specifically
