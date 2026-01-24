@@ -161,21 +161,15 @@ class LiquidationService:
         else:
             return 0.01
 
-    def _find_swing_points(self, df: pd.DataFrame, direction: str, lookback: int = 3) -> tuple:
-        """Find swing highs and swing lows in the dataframe for market structure analysis.
-        Filters out noise swings using ATR-based minimum swing size."""
+    def _find_swing_points(self, df: pd.DataFrame, direction: str = "bullish", lookback: int = 3) -> tuple:
+        """Find raw swing highs and swing lows in the dataframe.
+        Note: Filtering is now done by Service A and passed via Redis."""
         swing_highs = []
         swing_lows = []
 
         # Need at least lookback*2 + 1 candles for swing detection
         if len(df) < lookback * 2 + 1:
             return swing_highs, swing_lows
-
-        # Calculate ATR for noise filtering
-        atr_value = self._calculate_atr(df, period=14)
-        min_swing_size = atr_value * 1  # Minimum swing size = 1 * ATR
-
-        self.logger.debug(f"[{df.attrs.get('symbol', 'unknown')}] ATR: {atr_value:.6f}, Min Swing Size: {min_swing_size:.6f}")
 
         for i in range(lookback, len(df) - lookback):
             # Check for swing high (higher than candles on both sides)
@@ -196,67 +190,9 @@ class LiquidationService:
             if is_swing_low:
                 swing_lows.append((i, df.iloc[i]["low"]))
 
-        # Filter swings based on minimum size (remove noise)
-        filtered_highs = []
-        filtered_lows = []
+        return swing_highs, swing_lows
 
-        # Filter swings based on "unbroken" logic (SMC principle)
-        if direction == "bullish":
-            # For bullish structure: Valid highs have no previous highs higher, valid lows have no subsequent lows lower
-
-            # Filter swing highs: each high should have no previous highs higher than it
-            for i, (idx, high_price) in enumerate(swing_highs):
-                is_valid = True
-                # Check all previous swing highs
-                for j in range(i):
-                    if swing_highs[j][1] > high_price:
-                        is_valid = False
-                        break
-                if is_valid:
-                    filtered_highs.append((idx, high_price))
-
-            # Filter swing lows: lows that were never broken (no candle closed below them after formation)
-            for idx, low_price in swing_lows:
-                # Check if any subsequent candle closed below this low
-                unbroken = True
-                for check_idx in range(idx + 1, len(df)):
-                    if df.iloc[check_idx]["close"] < low_price:
-                        unbroken = False
-                        break
-                if unbroken:
-                    filtered_lows.append((idx, low_price))
-
-        elif direction == "bearish":
-            # For bearish structure: Valid highs have no subsequent highs higher, valid lows have no previous lows lower
-
-            # Filter swing highs: unbroken highs (no subsequent swing high higher)
-            for i, (idx, high_price) in enumerate(swing_highs):
-                # Check if any subsequent swing high is higher than this one
-                is_unbroken = True
-                for j in range(i + 1, len(swing_highs)):
-                    if swing_highs[j][1] > high_price:
-                        is_unbroken = False
-                        break
-                if is_unbroken:
-                    filtered_highs.append((idx, high_price))
-
-            # Filter swing lows: each low should have no previous lows lower than it
-            for i, (idx, low_price) in enumerate(swing_lows):
-                is_valid = True
-                # Check all previous swing lows
-                for j in range(i):
-                    if swing_lows[j][1] < low_price:
-                        is_valid = False
-                        break
-                if is_valid:
-                    filtered_lows.append((idx, low_price))
-
-        self.logger.debug(f"[{df.attrs.get('symbol', 'unknown')}] Raw swings: {len(swing_highs)} highs, {len(swing_lows)} lows")
-        self.logger.debug(f"[{df.attrs.get('symbol', 'unknown')}] Filtered swings: {len(filtered_highs)} highs, {len(filtered_lows)} lows")
-
-        return filtered_highs, filtered_lows
-
-    def _find_impulse_origin_candle(self, df: pd.DataFrame, direction: str, symbol: str) -> list | None:
+    def _find_impulse_origin_candle(self, df: pd.DataFrame, direction: str, symbol: str, direction_data: dict) -> list | None:
         """Find ALL POI zones as candles before Break of Structure events.
 
         Algorithm:
@@ -282,10 +218,16 @@ class LiquidationService:
             # Set symbol attribute on dataframe for logging
             df.attrs['symbol'] = symbol
 
-            # Find swing points across available data (not just recent candles)
-            swing_highs, swing_lows = self._find_swing_points(df, direction)
+            # Get filtered swings from direction data (passed as parameter)
+            filtered_highs_raw = direction_data.get('filtered_highs', [])
+            filtered_lows_raw = direction_data.get('filtered_lows', [])
+
+            # Convert back to (index, price) tuples
+            swing_highs = [(h['index'], h['price']) for h in filtered_highs_raw]
+            swing_lows = [(l['index'], l['price']) for l in filtered_lows_raw]
 
             if not swing_highs or not swing_lows:
+                self.logger.debug(f"[{symbol}] No filtered swings available from Service A")
                 return None
 
             poi_zones = []
@@ -361,7 +303,7 @@ class LiquidationService:
             self.logger.debug(f"Error finding BOS-based POI: {e}")
             return None
 
-    def _find_liquidation_zone(self, df: pd.DataFrame, direction: str, symbol: str,
+    def _find_liquidation_zone(self, df: pd.DataFrame, direction: str, symbol: str, direction_data: dict,
                               min_zone_percent: float = 0.001, max_zone_percent: float = 0.05) -> Optional[List]:
         """
         Find liquidation zone based on direction and recent price action.
@@ -383,7 +325,7 @@ class LiquidationService:
 
         try:
             # Find ALL impulse origin candles (POI zones)
-            all_poi_zones = self._find_impulse_origin_candle(df, direction, symbol)
+            all_poi_zones = self._find_impulse_origin_candle(df, direction, symbol, direction_data)
 
             if all_poi_zones is None or len(all_poi_zones) == 0:
                 self.logger.debug(f"[{symbol}] No impulse origin candles found for {direction} direction")
@@ -570,6 +512,15 @@ class LiquidationService:
                 self.logger.debug(f"[{symbol}] Ranged direction, skipping liquidation analysis")
                 return False
 
+            # Get filtered swings from Service A
+            filtered_highs_raw = direction_data.get('filtered_highs', [])
+            filtered_lows_raw = direction_data.get('filtered_lows', [])
+
+            # Convert back to (index, price) tuples
+            swing_highs = [(h['index'], h['price']) for h in filtered_highs_raw]
+            swing_lows = [(l['index'], l['price']) for l in filtered_lows_raw]
+
+            self.logger.debug(f"[{symbol}] Using filtered swings from Service A: {len(swing_highs)} highs, {len(swing_lows)} lows")
             self.logger.debug(f"[{symbol}] Analyzing {direction} direction for liquidation zones")
 
             # Fetch candle data - use only latest 70 candles for liquidation analysis
@@ -584,7 +535,7 @@ class LiquidationService:
                 return False
 
             # Find liquidation zones
-            liquidation_zones = self._find_liquidation_zone(df, direction, symbol,
+            liquidation_zones = self._find_liquidation_zone(df, direction, symbol, direction_data,
                                                           self.min_zone_size_percent, self.max_zone_size_percent)
             if not liquidation_zones:
                 self.logger.debug(f"[{symbol}] No liquidation zones found")

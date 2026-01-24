@@ -1796,8 +1796,6 @@ class TradingBot:
 
 
             self.logger.info(f"🔍 Positions mange position main: {positions}")
-            for pos in positions:
-                self.logger.info(f"🔍 Position: {pos}")
 
             if not positions:
                 return

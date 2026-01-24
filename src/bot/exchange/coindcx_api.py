@@ -987,8 +987,8 @@ class CoinDCXAPI:
                     raise ValueError(f"Could not convert symbol to pair format: {pair}")
                 instrument_pair = converted_pair
 
-            # Get leverage from config (default 15)
-            leverage = self.config.get("market", {}).get("leverage", 15)
+            # Get leverage from config (default 1 for safety)
+            leverage = self.config.get("market", {}).get("leverage", 1)
 
             # Convert order_type to CoinDCX format
             if order_type.upper() == "LIMIT":

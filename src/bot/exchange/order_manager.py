@@ -266,10 +266,6 @@ class OrderManager:
             # Fetch latest positions from API
             api_positions = await self.api.get_open_positions()
 
-            self.logger.info(f"🔍 API Positions: {api_positions}")
-            for pos in api_positions:
-                self.logger.info(f"🔍 Position: {pos}")
-
             # Convert symbol to pair format if needed (for matching with API response)
             # API returns pairs like "B-BTC_USDT", we need to match with our symbol format
             for pos in api_positions:

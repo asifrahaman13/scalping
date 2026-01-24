@@ -20,6 +20,7 @@ redis:
   direction_ttl: 3000  # 5 minutes TTL for direction data
   liquidation_ttl: 1800  # 30 minutes TTL for liquidation zone data
   analysis_interval_seconds: 600  # How often Service A analyzes market structure (10 minutes)
+  validation_candles: 70  # Number of candles to use for validation scripts
 
   # Liquidity filtering mode - balance quality vs quantity
   liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)
@@ -55,7 +56,7 @@ risk_management:
   # =========================
   # SMART MONEY CONCEPT TP MULTIPLIER
   # =========================
-  tp_multiplier: 1.5            # TP at 1.5x SL distance for SMC trades
+  tp_multiplier: 1.0            # TP at 1.5x SL distance for SMC trades
 
   # =========================
   # STRATEGY (RR-FOCUSED SCALPING)
@@ -103,6 +104,7 @@ market:
   timeframe: "15m"  # Base timeframe (1 minute for scalping)
   leverage: 1  # Leverage for futures trading
   symbols:
+
     - BTCUSDT
     - ETHUSDT
     - BCHUSDT
@@ -415,7 +417,6 @@ market:
     - JUPUSDT
     - ACHUSDT
     - ARKUSDT
-    - RONINUSDT
     - STRKUSDT
     - GLMUSDT
     - USDCUSDT

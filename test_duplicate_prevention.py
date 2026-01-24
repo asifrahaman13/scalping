@@ -34,10 +34,10 @@ async def test_duplicate_prevention():
     service.config = {"risk_management": {"tp_multiplier": 1.5}}
     service.tp_multiplier = 1.5  # Add the tp_multiplier attribute
 
-    # Mock trade data (new structure with sl_distance)
+    # Mock trade data (pattern SL price from Candle A)
     trade_data = {
         "direction": "long",
-        "sl_distance": 5.0,  # Risk distance from pattern
+        "pattern_sl_price": 95.0,  # SL at Candle A low
         "pattern_candle": {
             "open": 100.0,
             "high": 105.0,
