@@ -231,9 +231,7 @@ class DirectionChecker:
                 df, valid_highs, valid_lows, direction
             )
 
-        # Count valid points
-        num_valid_highs = len(valid_highs)
-        num_valid_lows = len(valid_lows)
+        # Valid points will be counted in display below
 
         # Show pattern results
         if direction == "bullish":

@@ -18,8 +18,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 project_root = Path(__file__).parent.parent.parent.parent.parent
 load_dotenv(dotenv_path=project_root / ".env")
 
-from bot.exchange.coindcx_api import CoinDCXAPI
-from bot.core.mongodb_storage import get_mongodb_storage
+from bot.exchange.coindcx_api import CoinDCXAPI  # noqa: E402
+from bot.core.mongodb_storage import get_mongodb_storage  # noqa: E402
 
 
 class ExecutionService:
@@ -368,7 +368,6 @@ class ExecutionService:
 
             # Pattern detected - LONG entry (bullish reversal confirmed)
             # Calculate risk distance from pattern, will apply to live price later
-            pattern_entry = candle_b["close"]
             pattern_sl = poi_low  # SL at lower boundary of support zone
 
             result = {
@@ -504,7 +503,6 @@ class ExecutionService:
 
             # Pattern detected - SHORT entry (bearish reversal confirmed)
             # Calculate risk distance from pattern, will apply to live price later
-            pattern_entry = candle_b["close"]
             pattern_sl = poi_high  # SL at upper boundary of resistance zone
 
             result = {

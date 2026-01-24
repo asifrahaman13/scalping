@@ -36,8 +36,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 project_root = Path(__file__).parent.parent.parent.parent.parent
 load_dotenv(dotenv_path=project_root / ".env")
 
-from bot.core.logger import setup_logger
-from bot.exchange.coindcx_api import CoinDCXAPI
+# Import after path setup
+from bot.core.logger import setup_logger  # noqa: E402
+from bot.exchange.coindcx_api import CoinDCXAPI  # noqa: E402
 
 
 class LiquidationService:
@@ -246,7 +247,7 @@ class LiquidationService:
 
             # Convert back to (index, price) tuples
             swing_highs = [(h["index"], h["price"]) for h in filtered_highs_raw]
-            swing_lows = [(l["index"], l["price"]) for l in filtered_lows_raw]
+            swing_lows = [(low_item["index"], low_item["price"]) for low_item in filtered_lows_raw]
 
             if not swing_highs or not swing_lows:
                 self.logger.debug(
@@ -433,7 +434,7 @@ class LiquidationService:
 
                 for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
                     c3 = df.iloc[i]  # Current candle
-                    c2 = df.iloc[i - 1]  # Displacement candle
+                    # c2 = df.iloc[i - 1]  # Displacement candle (not used)
                     c1 = df.iloc[i - 2]  # Previous candle
 
                     # Check if C3 is a bullish candle
@@ -475,7 +476,7 @@ class LiquidationService:
 
                 for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
                     c3 = df.iloc[i]  # Current candle
-                    c2 = df.iloc[i - 1]  # Displacement candle
+                    # c2 = df.iloc[i - 1]  # Displacement candle (not used)
                     c1 = df.iloc[i - 2]  # Previous candle
 
                     # Check if C3 is a bearish candle
@@ -766,7 +767,7 @@ class LiquidationService:
 
             # Convert back to (index, price) tuples
             swing_highs = [(h["index"], h["price"]) for h in filtered_highs_raw]
-            swing_lows = [(l["index"], l["price"]) for l in filtered_lows_raw]
+            swing_lows = [(low_item["index"], low_item["price"]) for low_item in filtered_lows_raw]
 
             self.logger.debug(
                 f"[{symbol}] Using filtered swings from Service A: {len(swing_highs)} highs, {len(swing_lows)} lows"

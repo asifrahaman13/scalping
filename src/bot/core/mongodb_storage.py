@@ -156,7 +156,7 @@ class MongoDBStorage:
                     order_data["timestamp"] = datetime.fromisoformat(
                         order_data["timestamp"].replace("Z", "+00:00")
                     )
-                except:
+                except (ValueError, TypeError):
                     pass  # Keep as string if conversion fails
 
             # Add metadata
