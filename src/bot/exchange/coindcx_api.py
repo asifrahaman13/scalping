@@ -1,5 +1,5 @@
 """
-CoinDCX API integration for REST and WebSocket (Async).
+CoinDCX API integration for REST API (Async).
 
 NOTE: The API endpoints in this module are based on standard REST API patterns.
 Please review the official CoinDCX API documentation at https://docs.coindcx.com/
@@ -9,7 +9,6 @@ Key areas that may need adjustment:
 - Market data endpoints (/exchange/v1/markets_details, /exchange/v1/kline)
 - Order endpoints (/exchange/v1/orders)
 - Account endpoints (/exchange/v1/users/balances)
-- WebSocket connection URL and message format
 """
 
 import httpx
@@ -18,11 +17,9 @@ import hmac
 import hashlib
 import time
 import json
-import websockets
 import os
 from typing import List, Optional, Callable, Dict, Any
 import pandas as pd
-from ..core.price_cache import get_price_cache
 
 
 class CoinDCXAPI:
@@ -48,10 +45,6 @@ class CoinDCXAPI:
         self.public_client: Optional[httpx.AsyncClient] = (
             None  # Separate client for public API (no auth)
         )
-        self.ws = None
-        self.ws_task = None
-        self.ws_callbacks = {}
-        self.is_connected = False
 
     async def _get_client(self) -> httpx.AsyncClient:
         """Get or create httpx async client for authenticated requests."""
@@ -415,31 +408,12 @@ class CoinDCXAPI:
             if "@" in symbol:
                 symbol = symbol.split("@")[0]
 
-            # Get price from websocket cache only
-            price_cache = get_price_cache()
-            cached_price = await price_cache.get_price(symbol)
+            # Use REST API directly (no websocket caching)
+            self.logger.debug(f"Fetching price for {symbol} via REST API")
 
-            if cached_price is not None:
-                self.logger.debug(
-                    f"Using cached price for {symbol}: {cached_price:.6f} (from websocket)"
-                )
-                return {
-                    "last_price": cached_price,
-                    "pair": pair,
-                    "source": "websocket_cache",
-                }
-            else:
-                self.logger.debug(
-                    f"No cached price available for {symbol} - websocket not connected or no data"
-                )
-                # Fallback to REST API
-                self.logger.warning(
-                    f"No cached price available for {symbol} - falling back to REST API"
-                )
-
-                # Format the symbol for the REST API. The _get_ticker_rest takes raw symbol format like BTCUSDT
-                symbol = symbol.replace("_USDT", "USDT")
-                return await self._get_ticker_rest(symbol)
+            # Format the symbol for the REST API. The _get_ticker_rest takes raw symbol format like BTCUSDT
+            symbol = symbol.replace("_USDT", "USDT")
+            return await self._get_ticker_rest(symbol)
 
         except Exception as e:
             self.logger.warning(f"Error fetching ticker for {pair}: {e}")
@@ -1538,72 +1512,3 @@ class CoinDCXAPI:
             self.logger.error(f"Error fetching order status: {e}")
             return {}
 
-    # WebSocket methods (async)
-    async def connect_websocket(
-        self,
-        on_message: Optional[Callable] = None,
-        on_error: Optional[Callable] = None,
-        on_close: Optional[Callable] = None,
-    ):
-        """Connect to CoinDCX WebSocket for real-time data (async)."""
-        ws_url = "wss://api.coindcx.com/ws"
-
-        async def websocket_handler():
-            try:
-                async with websockets.connect(ws_url) as ws:
-                    self.ws = ws
-                    self.is_connected = True
-                    self.logger.info("WebSocket connected")
-
-                    # Subscribe to ticker updates (adjust based on actual API)
-                    # await ws.send(json.dumps({"event": "subscribe", "channel": "ticker"}))
-
-                    while True:
-                        try:
-                            message = await ws.recv()
-                            data = json.loads(message)
-                            if on_message:
-                                await on_message(data) if asyncio.iscoroutinefunction(
-                                    on_message
-                                ) else on_message(data)
-                        except websockets.exceptions.ConnectionClosed:
-                            self.is_connected = False
-                            self.logger.warning("WebSocket connection closed")
-                            if on_close:
-                                await on_close() if asyncio.iscoroutinefunction(
-                                    on_close
-                                ) else on_close()
-                            break
-                        except Exception as e:
-                            self.logger.error(
-                                f"Error processing WebSocket message: {e}"
-                            )
-                            if on_error:
-                                await on_error(e) if asyncio.iscoroutinefunction(
-                                    on_error
-                                ) else on_error(e)
-            except Exception as e:
-                self.is_connected = False
-                self.logger.error(f"WebSocket connection error: {e}")
-                if on_error:
-                    await on_error(e) if asyncio.iscoroutinefunction(
-                        on_error
-                    ) else on_error(e)
-
-        self.ws_task = asyncio.create_task(websocket_handler())
-
-    async def subscribe_ticker(self, pairs: List[str]):
-        """Subscribe to ticker updates for pairs."""
-        if not self.is_connected or not self.ws:
-            self.logger.warning("WebSocket not connected")
-            return
-
-        subscribe_msg = {"event": "subscribe", "channel": "ticker", "pairs": pairs}
-        await self.ws.send(json.dumps(subscribe_msg))  # pyright: ignore[reportGeneralTypeIssues]
-
-    async def disconnect_websocket(self):
-        """Disconnect WebSocket."""
-        if self.ws:
-            await self.ws.close()  # pyright: ignore[reportGeneralTypeIssues]
-            self.is_connected = False
-            self.logger.info("WebSocket disconnected")

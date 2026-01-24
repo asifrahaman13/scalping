@@ -1,7 +1,7 @@
 """
-Volume Profile Trading Strategies
+Trading Strategies
 """
 
-from .volume_profile_strategy import VolumeProfileStrategy
+from .smart_money_strategy import SmartMoneyStrategy
 
-__all__ = ["VolumeProfileStrategy"]
+__all__ = ["SmartMoneyStrategy"]

@@ -20,9 +20,15 @@ from typing import Optional
 import pandas as pd
 import redis.asyncio as redis
 import yaml
+from dotenv import load_dotenv
 
 # Add src to path
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
+
+# Load environment variables from project root .env file
+# When running from src/, project root is two levels up from the script
+project_root = Path(__file__).parent.parent.parent.parent.parent
+load_dotenv(dotenv_path=project_root / ".env")
 
 from bot.core.logger import setup_logger
 from bot.exchange.coindcx_api import CoinDCXAPI
@@ -38,7 +44,7 @@ class DirectionService:
     - ranged: Mixed structure, no clear trend
     """
 
-    def __init__(self, config_path: str = "config.yaml"):
+    def __init__(self, config_path: str = "../config.yaml"):
         """Initialize the Direction Service."""
         self.config_path = config_path
         self.config = self._load_config()

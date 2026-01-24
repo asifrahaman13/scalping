@@ -1,11 +1,22 @@
 import asyncio
 import json
 import logging
+import os
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 import pandas as pd
 import redis.asyncio as redis
+from dotenv import load_dotenv
+
+# Add src to path
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
+
+# Load environment variables from project root .env file
+# When running from src/, project root is two levels up from the script
+project_root = Path(__file__).parent.parent.parent.parent.parent
+load_dotenv(dotenv_path=project_root / ".env")
 
 from bot.exchange.coindcx_api import CoinDCXAPI
 
@@ -24,7 +35,7 @@ class ExecutionService:
     - Runs every 1 minute for high-frequency execution
     """
 
-    def __init__(self, config_path: str = "config.yaml"):
+    def __init__(self, config_path: str = "../config.yaml"):
         self.config_path = config_path
         self.config = self._load_config()
         self.logger = self._setup_logger()
@@ -216,7 +227,7 @@ class ExecutionService:
             return []
 
     def _detect_reversal_pattern(
-        self, df: pd.DataFrame, direction: str
+        self, df: pd.DataFrame, direction: str, symbol: str
     ) -> Optional[Dict]:
         """
         Detect 2-candle reversal pattern in 5-minute candles at POI zones.
@@ -273,7 +284,7 @@ class ExecutionService:
                 )
 
                 pattern_found = self._check_reversal_pattern(
-                    candle_a, candle_b, direction, df
+                    candle_a, candle_b, direction, df, symbol
                 )
                 if pattern_found:
                     return pattern_found
@@ -285,7 +296,7 @@ class ExecutionService:
             self.logger.debug(f"Error detecting reversal pattern in lookback: {e}")
             return None
 
-    def _check_reversal_pattern(self, candle_a, candle_b, direction, df):
+    def _check_reversal_pattern(self, candle_a, candle_b, direction, df, symbol: str):
         """Check if two specific candles form a valid reversal pattern with wick validation
 
         Bullish reversal (LONG): Candle A is swing low with previous 5 candles respecting
@@ -294,12 +305,6 @@ class ExecutionService:
         Bearish reversal (SHORT): Candle A is swing high with previous 5 candles respecting
         wick top - 0.2% tolerance, Candle B bearish closing 0.15% below Candle A low.
         """
-
-        symbol = (
-            getattr(df.attrs, "symbol", "UNKNOWN")
-            if hasattr(df, "attrs")
-            else "UNKNOWN"
-        )
 
         if direction == "bullish":
             self.logger.debug(
@@ -574,6 +579,13 @@ class ExecutionService:
                 f"[{symbol}] Scanning {len(lookback_candles)} candles for pattern candidates"
             )
 
+            # Debug: Show all candles in lookback (most recent first)
+            self.logger.debug(f"[{symbol}] Pattern detection lookback candles (most recent first):")
+            for idx, candle in lookback_candles.iterrows():
+                self.logger.debug(
+                    f"[{symbol}] Lookback candle {idx}: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}"
+                )
+
             # Check for pattern in sliding windows within the lookback period
             candidates_found = 0
             for i in range(len(lookback_candles) - 1):
@@ -603,7 +615,7 @@ class ExecutionService:
                     )
                     # Check if this forms a valid reversal pattern
                     pattern_result = self._check_reversal_pattern(
-                        candle_a, candle_b, direction, df
+                        candle_a, candle_b, direction, df, symbol
                     )
                     if pattern_result:
                         self.logger.debug(
@@ -956,10 +968,10 @@ class ExecutionService:
             )
 
             if (
-                df is None or len(df) < self.analysis_candles + 1
-            ):  # Need analysis_candles + 1 current candle
+                df is None or len(df) < self.analysis_candles
+            ):  # Need analysis_candles for analysis
                 self.logger.debug(
-                    f"[{symbol}] Insufficient 5m candle data: got {len(df) if df is not None else 0}, need {self.analysis_candles + 1}"
+                    f"[{symbol}] Insufficient 5m candle data: got {len(df) if df is not None else 0}, need {self.analysis_candles}"
                 )
                 return
 
@@ -971,8 +983,8 @@ class ExecutionService:
                 f"[{symbol}] Set symbol attribute on main dataframe: {df.attrs}"
             )
 
-            # Use only complete candles for analysis (exclude the current forming candle)
-            df_analysis = df.iloc[:-1]  # Exclude last candle (current/forming)
+            # Use all candles for analysis (include the latest complete candle)
+            df_analysis = df  # Include all candles including the latest
             # Copy symbol attribute to analysis dataframe
             if not hasattr(df_analysis, "attrs"):
                 df_analysis.attrs = {}
@@ -1135,7 +1147,7 @@ async def main():
     parser = argparse.ArgumentParser(
         description="Smart Money Concept - Execution Service"
     )
-    parser.add_argument("--config", default="config.yaml", help="Path to config file")
+    parser.add_argument("--config", default="../config.yaml", help="Path to config file")
     parser.add_argument(
         "--interval", type=int, default=60, help="Analysis interval in seconds"
     )

@@ -1,83 +1,59 @@
+"""
+ATR (Average True Range) Indicator
+"""
+
 import pandas as pd
-import numpy as np
 from typing import Optional
 
 
 class ATR:
-    """ATR indicator for measuring volatility."""
+    """Average True Range indicator for volatility measurement."""
 
     def __init__(self, config: dict):
-        self.config = config.get("indicators", {}).get("atr", {})
-        self.period = self.config.get("period", 14)
+        """Initialize ATR indicator."""
+        self.config = config
+        self.period = 14  # Standard ATR period
 
-    def calculate_series(self, df: pd.DataFrame) -> Optional[pd.Series]:
+    def get_atr_percentage(self, df: pd.DataFrame, symbol: str = "") -> Optional[float]:
         """
-        Calculate full ATR series (Average True Range).
+        Calculate ATR as percentage of current price.
 
         Args:
-            df: DataFrame with OHLCV data
+            df: DataFrame with OHLC data
+            symbol: Symbol name for logging
 
         Returns:
-            ATR series or None
+            ATR as percentage (0.01 = 1%) or None if insufficient data
         """
-        if len(df) < self.period + 1:
+        if df is None or len(df) < self.period + 1:
             return None
 
-        # Calculate True Range
-        high_low = df["high"] - df["low"]
-        high_close = np.abs(df["high"] - df["close"].shift())
-        low_close = np.abs(df["low"] - df["close"].shift())
+        try:
+            # Calculate True Range
+            high = df['high']
+            low = df['low']
+            close = df['close'].shift(1)  # Previous close
 
-        ranges = pd.concat([high_low, high_close, low_close], axis=1)
-        true_range = np.max(ranges, axis=1)
+            # True Range = max(high - low, |high - prev_close|, |low - prev_close|)
+            tr1 = high - low
+            tr2 = (high - close).abs()
+            tr3 = (low - close).abs()
 
-        # Calculate ATR as SMA of True Range
-        atr = true_range.rolling(window=self.period).mean()
-        return atr
+            true_range = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
 
-    def calculate(self, df: pd.DataFrame) -> Optional[float]:
-        """
-        Calculate latest ATR (Average True Range) value.
+            # Calculate ATR (simple moving average of True Range)
+            atr = true_range.rolling(window=self.period).mean()
 
-        Args:
-            df: DataFrame with OHLCV data
+            # Get latest ATR value
+            latest_atr = atr.iloc[-1]  # pyright: ignore[reportAttributeAccessIssue]
+            current_price = df['close'].iloc[-1]
 
-        Returns:
-            Current ATR value or None
-        """
-        atr_series = self.calculate_series(df)
-        if atr_series is None or atr_series.empty:
+            if pd.isna(latest_atr) or pd.isna(current_price) or current_price == 0:
+                return None
+
+            # Return ATR as percentage of current price
+            return latest_atr / current_price
+
+        except Exception as e:
+            print(f"Error calculating ATR: {e}")
             return None
-
-        # Return latest ATR value
-        latest_atr = atr_series.iloc[-1]
-
-        if pd.isna(latest_atr):
-            return None
-
-        return float(latest_atr)
-
-    def get_atr_percentage(self, df: pd.DataFrame, price: float) -> Optional[float]:
-        """
-        Get ATR as percentage of price.
-
-        Returns:
-            ATR as percentage (e.g., 0.01 for 1%)
-        """
-        atr = self.calculate(df)
-        if atr is None or price == 0:
-            return None
-        return atr / price
-
-    def get_recent_average(self, df: pd.DataFrame, lookback: int) -> Optional[float]:
-        """
-        Get recent average ATR over a specified lookback.
-        """
-        atr_series = self.calculate_series(df)
-        if atr_series is None or atr_series.empty:
-            return None
-
-        recent = atr_series.tail(lookback).dropna()
-        if recent.empty:
-            return None
-        return float(recent.mean())
