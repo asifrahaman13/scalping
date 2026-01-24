@@ -201,7 +201,7 @@ class SmartMoneyStrategy:
         latest_candle = df.iloc[-1]
         close_price = latest_candle["close"]
         open_price = latest_candle["open"]
-        volume = latest_candle["volume"]
+        # volume = latest_candle["volume"]  # Not used
 
         # Volume filter removed - no minimum volume requirement
 

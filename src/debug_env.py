@@ -18,7 +18,7 @@ print(f"Exists: {env_path.exists()}")
 print(f"Absolute path: {env_path.absolute()}")
 
 # Test loading
-from dotenv import load_dotenv
+from dotenv import load_dotenv  # noqa: E402
 
 loaded = load_dotenv(dotenv_path=env_path)
 print(f"load_dotenv result: {loaded}")

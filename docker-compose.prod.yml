@@ -1,0 +1,108 @@
+services:
+  # MongoDB Database
+  mongodb:
+    image: mongo:7.0
+    container_name: smart_money_mongodb_prod
+    restart: always
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-password}
+      MONGO_INITDB_DATABASE: smart_money_trading
+    volumes:
+      - mongodb_prod_data:/data/db
+    networks:
+      - smart_money_network
+    # Security: Don't expose MongoDB port in production
+    # ports:
+    #   - "27017:27017"
+
+  # Redis Cache
+  redis:
+    image: redis:7.2-alpine
+    container_name: smart_money_redis_prod
+    restart: always
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-}
+    volumes:
+      - redis_prod_data:/data
+    networks:
+      - smart_money_network
+    # Security: Don't expose Redis port in production
+    # ports:
+    #   - "6379:6379"
+
+  # Backend Service (Python)
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: smart_money_backend_prod
+    restart: always
+    environment:
+      - MONGODB_URI=mongodb://${MONGO_ROOT_USERNAME:-admin}:${MONGO_ROOT_PASSWORD:-password}@mongodb:27017/smart_money_trading?authSource=admin
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - DATABASE_NAME=smart_money_trading
+      - ENVIRONMENT=production
+    env_file:
+      - .env.prod
+    depends_on:
+      - mongodb
+      - redis
+    networks:
+      - smart_money_network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import redis; redis.Redis(host='redis', password=os.getenv('REDIS_PASSWORD')).ping()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Frontend Service (Next.js)
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: smart_money_frontend_prod
+    restart: always
+    environment:
+      - MONGODB_URI=mongodb://${MONGO_ROOT_USERNAME:-admin}:${MONGO_ROOT_PASSWORD:-password}@mongodb:27017/smart_money_trading?authSource=admin
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-https://yourdomain.com/api}
+      - NODE_ENV=production
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      - backend
+    networks:
+      - smart_money_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Nginx Reverse Proxy (Optional - for production deployment)
+  nginx:
+    image: nginx:alpine
+    container_name: smart_money_nginx_prod
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/ssl/certs:ro
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - smart_money_network
+
+volumes:
+  mongodb_prod_data:
+    driver: local
+  redis_prod_data:
+    driver: local
+
+networks:
+  smart_money_network:
+    driver: bridge

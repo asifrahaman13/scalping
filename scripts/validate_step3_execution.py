@@ -397,10 +397,9 @@ class ExecutionValidator:
                 zone_type = zone.get("type", "unknown")
                 print(".4f")
 
-            # Use first zone for current price reference
-            current_price = (
-                liquidation_zones[0].get("last_price", 0) if liquidation_zones else 0
-            )
+            # Current price from first zone (for reference only)
+            if liquidation_zones:
+                liquidation_zones[0].get("last_price", 0)
             print(".4f")
             print(".4f")
             print(f"   Direction: {direction.upper()}")
@@ -426,7 +425,6 @@ class ExecutionValidator:
                     print(
                         f"    ✅ PATTERN DETECTED: {manual_result['direction'].upper()}"
                     )
-                    trade_setup = manual_result["details"]["trade_setup"]
                     print("    📊 Trade Setup:")
                     print(".4f")
                     print(".4f")
@@ -444,7 +442,6 @@ class ExecutionValidator:
             # Show recent candles
             print("\n📊 Recent 5-minute candles (last 3):")
             for i in range(max(0, len(df) - 3), len(df)):
-                candle = df.iloc[i]
                 print(".4f")
             # Test Service C logic (if available)
             try:
@@ -464,7 +461,7 @@ class ExecutionValidator:
                     poi_high = zone.get("high", 0)
 
                     service_pattern = service._detect_reversal_pattern_in_zone(
-                        df, direction, poi_low, poi_high
+                        df, direction, poi_low, poi_high, symbol
                     )
 
                     if service_pattern:

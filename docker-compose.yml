@@ -1,0 +1,79 @@
+services:
+  # MongoDB Database
+  mongodb:
+    image: mongo:7.0
+    container_name: smart_money_mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: password
+      MONGO_INITDB_DATABASE: smart_money_trading
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+      - ./docker-entrypoint-initdb.d:/docker-entrypoint-initdb.d:ro
+    networks:
+      - smart_money_network
+
+  # Redis Cache
+  redis:
+    image: redis:7.2-alpine
+    container_name: smart_money_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - smart_money_network
+
+  # Backend Service (Python)
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: smart_money_backend
+    restart: unless-stopped
+    environment:
+      - MONGODB_URI=mongodb://admin:password@mongodb:27017/smart_money_trading?authSource=admin
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - DATABASE_NAME=smart_money_trading
+    env_file:
+      - .env
+    depends_on:
+      - mongodb
+      - redis
+    networks:
+      - smart_money_network
+    # Uncomment the following lines if you want to run the services manually
+    # command: ["tail", "-f", "/dev/null"]  # Keep container running
+
+  # Frontend Service (Next.js)
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: smart_money_frontend
+    restart: unless-stopped
+    environment:
+      - MONGODB_URI=mongodb://admin:password@mongodb:27017/smart_money_trading?authSource=admin
+      - NEXT_PUBLIC_API_URL=http://localhost:3000/api
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - smart_money_network
+
+volumes:
+  mongodb_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  smart_money_network:
+    driver: bridge

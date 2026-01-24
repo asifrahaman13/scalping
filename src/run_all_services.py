@@ -25,9 +25,9 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 # Import all service main functions
-from bot.services.smart_money.service_a_direction import main as direction_main
-from bot.services.smart_money.service_b_liquidation import main as liquidation_main
-from bot.services.smart_money.service_c_execution import main as execution_main
+from bot.services.smart_money.service_a_direction import main as direction_main  # noqa: E402
+from bot.services.smart_money.service_b_liquidation import main as liquidation_main  # noqa: E402
+from bot.services.smart_money.service_c_execution import main as execution_main  # noqa: E402
 
 
 async def run_all_services():

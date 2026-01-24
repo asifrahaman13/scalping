@@ -349,19 +349,42 @@ export default function TradeDashboard() {
                             </div>
                           </td>
                           <td className="px-4 py-4">
-                            <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full capitalize ${
-                              (trade.market_structure === 'bullish' || trade.trend_direction === 'bullish')
-                                ? 'bg-green-100 text-green-800'
-                                : (trade.market_structure === 'bearish' || trade.trend_direction === 'bearish')
-                                ? 'bg-red-100 text-red-800'
-                                : (trade.market_structure === 'ranged' || trade.market_structure === 'range')
-                                ? 'bg-blue-100 text-blue-800'
-                                : 'bg-gray-100 text-gray-800'
-                            }`}>
-                              {trade.market_structure === 'futures' ? 'Unknown' :
-                               trade.market_structure === 'range' ? 'Ranged' :
-                               (trade.market_structure || trade.trend_direction || 'Unknown')}
-                            </span>
+                            {(() => {
+                              // Determine display text
+                              let displayText = 'Unknown';
+                              let isRanged = false;
+
+                              if (trade.market_structure === 'futures' || trade.market_structure === 'unknown') {
+                                displayText = 'Unknown';
+                              } else if (trade.market_structure === 'range' || trade.market_structure === 'ranged' ||
+                                        trade.trend_direction === 'ranged' || trade.trend_direction === 'range') {
+                                displayText = 'Ranged';
+                                isRanged = true;
+                              } else if (trade.market_structure === 'bullish' || trade.trend_direction === 'bullish') {
+                                displayText = 'Bullish';
+                              } else if (trade.market_structure === 'bearish' || trade.trend_direction === 'bearish') {
+                                displayText = 'Bearish';
+                              } else {
+                                displayText = (trade.market_structure || trade.trend_direction || 'Unknown');
+                                isRanged = displayText.toLowerCase() === 'ranged' || displayText.toLowerCase() === 'range';
+                              }
+
+                              // Determine color class
+                              let colorClass = 'bg-gray-100 text-gray-800';
+                              if (displayText === 'Bullish') {
+                                colorClass = 'bg-green-100 text-green-800';
+                              } else if (displayText === 'Bearish') {
+                                colorClass = 'bg-red-100 text-red-800';
+                              } else if (displayText === 'Ranged' || isRanged) {
+                                colorClass = 'bg-blue-100 text-blue-800';
+                              }
+
+                              return (
+                                <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full capitalize ${colorClass}`}>
+                                  {displayText}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="px-4 py-4">
                             <div className="flex flex-col space-y-2">

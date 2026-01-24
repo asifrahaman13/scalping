@@ -30,8 +30,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 project_root = Path(__file__).parent.parent.parent.parent.parent
 load_dotenv(dotenv_path=project_root / ".env")
 
-from bot.core.logger import setup_logger
-from bot.exchange.coindcx_api import CoinDCXAPI
+# Import after path setup
+from bot.core.logger import setup_logger  # noqa: E402
+from bot.exchange.coindcx_api import CoinDCXAPI  # noqa: E402
 
 
 class DirectionService:
@@ -460,7 +461,7 @@ class DirectionService:
         df: pd.DataFrame,
         filtered_highs: list,
         filtered_lows: list,
-        call_id: str = None,
+        call_id: str | None = None,
     ) -> None:
         """
         Publish direction data and filtered swings to Redis for Service B to consume.
@@ -596,7 +597,7 @@ class DirectionService:
                 return
 
             # Analyze market structure (this already publishes to Redis)
-            direction = await self._analyze_market_structure(df, symbol)
+            _ = await self._analyze_market_structure(df, symbol)
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error in symbol analysis: {e}")

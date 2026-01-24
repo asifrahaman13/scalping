@@ -113,7 +113,7 @@ class ServiceMonitor:
                                     services.append(("Liquidation Service (B)", pid))
                                 elif "execution" in line.lower():
                                     services.append(("Execution Service (C)", pid))
-                        except:
+                        except (OSError, ValueError):
                             pass
         except Exception as e:
             print(f"Error checking running services: {e}")
@@ -159,7 +159,7 @@ class ServiceMonitor:
                             direction = data.get("direction", "unknown").upper()
                             entry = data.get("entry_price", 0)
                             timestamp = data.get("timestamp", "unknown")
-                            print(".4f")
+                            print(f"    📊 {symbol}: {direction} @ ${entry:.4f} ({timestamp})")
                         except json.JSONDecodeError:
                             pass
 

@@ -25,7 +25,7 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(script_dir)
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from get_symbol_direction import DirectionChecker
+from get_symbol_direction import DirectionChecker  # noqa: E402
 
 
 class DirectionPOITester:
@@ -68,7 +68,7 @@ class DirectionPOITester:
             }
 
     async def test_multiple_symbols(
-        self, symbols: list = None, max_count: int = None
+        self, symbols: list[str]  | None= None, max_count: int | None = None
     ) -> dict:
         """Test multiple symbols and provide summary."""
         if symbols is None:

@@ -44,11 +44,12 @@ export async function GET(request: NextRequest) {
     let usdtBalance = null;
     if (Array.isArray(data)) {
       const usdtWallet = data.find(wallet => wallet.currency_short_name === 'USDT');
+      console.log("The ")
       if (usdtWallet) {
         usdtBalance = {
           id: usdtWallet.id,
           currency: usdtWallet.currency_short_name,
-          balance: parseFloat(usdtWallet.balance),
+          balance: parseFloat(usdtWallet.balance) + parseFloat(usdtWallet.locked_balance),
           locked_balance: parseFloat(usdtWallet.locked_balance),
           available_balance: parseFloat(usdtWallet.balance) - parseFloat(usdtWallet.locked_balance),
           cross_order_margin: parseFloat(usdtWallet.cross_order_margin || 0),
