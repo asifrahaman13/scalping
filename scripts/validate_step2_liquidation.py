@@ -28,14 +28,15 @@ import pandas as pd
 import redis.asyncio as redis
 import yaml
 from dotenv import load_dotenv
+# Add src to path
+sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+
+# Import after path setup (required for dynamic imports)
+from bot.exchange.coindcx_api import CoinDCXAPI
 
 # Load environment variables
 load_dotenv()
 
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
-from bot.exchange.coindcx_api import CoinDCXAPI
 
 
 def get_symbol_precision(symbol: str) -> int:
@@ -299,7 +300,6 @@ def _find_fair_value_gaps(df: pd.DataFrame, direction: str, symbol: str) -> list
             positive_gaps_found = 0
             for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
                 c3 = df.iloc[i]  # Current candle
-                c2 = df.iloc[i - 1]  # Displacement candle
                 c1 = df.iloc[i - 2]  # Previous candle
 
                 # Check if C3 is a bullish candle
@@ -355,7 +355,6 @@ def _find_fair_value_gaps(df: pd.DataFrame, direction: str, symbol: str) -> list
             positive_gaps_found = 0
             for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
                 c3 = df.iloc[i]  # Current candle
-                c2 = df.iloc[i - 1]  # Displacement candle
                 c1 = df.iloc[i - 2]  # Previous candle
 
                 # Check if C3 is a bearish candle
@@ -1152,7 +1151,7 @@ class LiquidationValidator:
 
             # Convert back to (index, price) tuples
             swing_highs = [(h["index"], h["price"]) for h in filtered_highs_raw]
-            swing_lows = [(l["index"], l["price"]) for l in filtered_lows_raw]
+            swing_lows = [(low["index"], low["price"]) for low in filtered_lows_raw]
 
             print(
                 f"📊 Using filtered swings from Service A: {len(swing_highs)} highs, {len(swing_lows)} lows"

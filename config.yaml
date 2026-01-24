@@ -507,103 +507,6 @@ market:
   min_trade_size: 6.0  # Minimum trade size in USDT (CoinDCX requirement)
 
 strategy:
-  # VWAP Strategy (Anchored VWAP from Swing Points)
-  vwap_strategy:
-    enabled: true  # Set to true to use VWAP strategy, false to use volume_profile_strategy
-    
-    # Timeframe and data
-    analysis_timeframe: "30m"  # 30-minute candles for swing point detection and VWAP calculation
-    execution_timeframe: "5m"  # 5-minute candles for execution and price touch detection
-    lookback_candles: 240  # Last 240 candles (for 30m analysis timeframe)
-    
-    # Swing point detection
-    swing_lookback: 20  # Candles to look back for swing detection
-    swing_min_move_percent: 0.01  # 1% minimum move to qualify as swing
-    swing_confirmation_bars: 3  # Bars to confirm swing reversal
-    
-    # Trend detection (to filter range markets) - uses VWAP slope
-    trend_lookback: 50  # Candles to analyze for trend (not used, VWAP slope is used instead)
-    trend_min_move_percent: 0.02  # 2% minimum total move over VWAP period to qualify as trend (used to calculate minimum slope)
-    trend_adx_threshold: 20.0  # ADX threshold for trend (not used yet)
-    use_adx: false  # Use ADX for trend detection (future enhancement)
-    
-    # VWAP touch detection
-    vwap_touch_tolerance_percent: 0.001  # 0.1% tolerance for VWAP touch
-    min_approach_distance_percent: 0.005  # 0.5% minimum distance price must move from VWAP before touching
-    opposite_break_rejection_threshold: 0.003  # 0.3% - reject signal if price previously broke VWAP in opposite direction by more than this
-    
-    # Entry conditions
-    entry_tolerance_percent: 0.002  # 0.2% tolerance around VWAP for entry
-
-  volume_profile_strategy:
-    enabled: false  # Set to false when using VWAP strategy
-
-    # =========================
-    # TIMEFRAMES (used by main.py)
-    # =========================
-    analysis_timeframe: "15m"     # ALL analysis on 15m for volume profile
-    execution_timeframe: "15m"    # ALL execution on 15m
-    profile_timeframe: "15m"      # Volume profile timeframe
-
-    # =========================
-    # DATA FETCHING (CANDLE DEPTH - used by main.py)
-    # =========================
-    analysis_candles: 240         # 15m candles for volume profile analysis (always 240)
-    profile_candles: 240          # Volume profile window (always 240)
-    execution_candles: 240        # Recent candles for execution (always 240)
-    incremental_candles: 1        # Incremental candles to fetch
-
-    # =========================
-    # VOLUME PROFILE SETTINGS
-    # =========================
-    volume_profile_window: 240    # Always use 240 candles for volume profile
-    accumulation_lookback: 50     # Look back for accumulation periods
-    trend_lookback: 20           # Look back for trend detection
-    use_most_recent_poc: true     # Use most recent POC (recency-weighted) instead of highest volume POC
-
-    # =========================
-    # MEAN REVERSION STRATEGY PARAMETERS
-    # =========================
-    # Accumulation zone detection
-    accumulation_boundary_percent: 0.02  # 2% boundary for accumulation detection (legacy, kept for compatibility)
-    accumulation_overlap_percent: 0.90  # 90% of consecutive bar pairs must overlap (configurable)
-    accumulation_min_bars: 20  # Minimum number of bars required for accumulation zone (configurable)
-    accumulation_max_range_percent: 0.01  # Price range must be within 1% (no clear trend, consolidation only) (configurable)
-
-    # Trend detection
-    trend_min_move_from_val_vah_percent: 0.005  # 0.5% minimum move from VAL/VAH to qualify as trend (from VAH for uptrend, from VAL for downtrend) - reduced from 0.8% as actual moves are 0.3-0.76%
-
-    # Price movement requirements
-    min_price_move_from_poc_percent: 0.02  # 2% minimum move from POC before returning to VAL/VAH (configurable)
-
-    # Entry conditions
-    entry_tolerance_below_val_percent: 0.01  # 1.0% tolerance around VAL for short orders (increased from 0.3%)
-    entry_tolerance_above_vah_percent: 0.01  # 1.0% tolerance around VAH for long orders (increased from 0.3%)
-
-    # Risk management
-    take_profit_multiplier: 2.0  # TP = 2x stop loss (configurable)
-
-    # Professional accumulation detection parameters
-    poc_variation_threshold: 0.005  # POC variation < 0.5% for horizontal structure (increased from 0.4%)
-    volume_balance_threshold: 0.20  # Buy/sell volume difference < 20%
-    containment_threshold: 0.70  # 70%+ bars inside VAL-VAH (reduced from 75% - many zones at 65-70%)
-
-    # Trend establishment parameters
-    consecutive_bars_outside_value: 6  # Must stay outside value area for 6+ bars (reduced from 8 - most rejections here)
-
-    # Controlled return filter
-    return_momentum_atr_multiplier: 1.2  # Return speed < 1.2x ATR
-
-    # Market regime filter
-    adx_threshold: 25.0  # ADX < 25 for balanced market (not used yet, ATR-based used instead)
-    atr_expansion_multiplier: 1.6  # Current ATR < 1.6x moving ATR
-
-    # Multi-timeframe confirmation
-    use_mtf_confirmation: true  # Enable multi-timeframe confirmation
-
-    # Pattern detection parameters
-    consolidation_distance_tolerance: 0.01  # 1.0% tolerance for consolidation detection at VAL/VAH (relaxed from 0.5% for better signal generation)
-
   smart_money_execution:
     # SMC Execution Service Parameters (Service C)
     enabled: true
@@ -613,7 +516,7 @@ strategy:
     analysis_candles: 8   # Candles to use for pattern analysis (excluding current forming candle)
 
     # Pattern detection
-    pattern_detection_lookback: 2  # Candles to scan for reversal patterns (ONLY most recent 3 candles)
+    pattern_detection_lookback: 3  # Candles to scan for reversal patterns (ONLY most recent 3 candles)
 
 # Wick validation applied to previous 5 candles + failed auction check
     min_wick_ratio: 0.0  # Minimum wick ratio for valid swing points (0.0 = 0%)
