@@ -747,11 +747,17 @@ class ExecutionService:
             self.logger.info(f"   Risk-Reward: {risk_reward:.2f}:1")
 
             # 💰 Service C: Position Sizing & Execution
-            trade_value_usdt = self.config.get("strategy", {}).get("smart_money_execution", {}).get("trade_amount_usdt", 10.0)
+            trade_value_usdt = (
+                self.config.get("strategy", {})
+                .get("smart_money_execution", {})
+                .get("trade_amount_usdt", 10.0)
+            )
             quantity = trade_value_usdt / entry_price  # Quantity needed for $10 value
 
             self.logger.info(f"💰 [{symbol}] POSITION SIZING - SERVICE C:")
-            self.logger.info(f"   Configured Trade Amount: ${trade_value_usdt:.2f} USDT")
+            self.logger.info(
+                f"   Configured Trade Amount: ${trade_value_usdt:.2f} USDT"
+            )
             self.logger.info(f"   Entry Price: ${entry_price:.6f}")
             self.logger.info(f"   Calculated Quantity: {quantity:.6f} units")
             self.logger.info(
@@ -1056,7 +1062,20 @@ class ExecutionService:
             symbol: Trading symbol to analyze
         """
         try:
-            # Get direction from Service A via liquidation zone data
+            # Get fresh direction data from Service A
+            direction_data = await self._get_direction_data(symbol)
+            if not direction_data:
+                self.logger.debug(f"[{symbol}] No direction data available")
+                return
+
+            direction = direction_data.get("direction")
+            self.logger.debug(f"[{symbol}] Direction from Service A: {direction}")
+
+            if not direction:
+                self.logger.debug(f"[{symbol}] No direction data available")
+                return
+
+            # Get liquidation zone data from Service B
             liquidation_key = self._get_liquidation_key(symbol)
             zone_data = await self.redis_client.get(liquidation_key)
 
@@ -1074,19 +1093,6 @@ class ExecutionService:
                     f"[{symbol}] Zone data keys: {list(zone_info.keys())}"
                 )
 
-                # Extract direction data from Service A (stored in zone data by Service B)
-                direction_data = zone_info.get("direction", {})
-                if isinstance(direction_data, dict):
-                    direction = direction_data.get("direction")
-                else:
-                    direction = direction_data
-
-                self.logger.debug(f"[{symbol}] Direction from zone data: {direction}")
-
-                if not direction or direction == "ranged":
-                    self.logger.debug(f"[{symbol}] No clear direction ({direction})")
-                    return
-
                 # Extract liquidation zones
                 liquidation_zones = zone_info.get("liquidation_zones", [])
                 self.logger.debug(
@@ -1097,8 +1103,8 @@ class ExecutionService:
                     self.logger.debug(f"[{symbol}] No liquidation zones found")
                     return
 
-                if not direction or direction == "ranged":
-                    self.logger.debug(f"[{symbol}] No clear direction ({direction})")
+                if not direction:
+                    self.logger.debug(f"[{symbol}] No direction data available")
                     return
 
                 # 🔍 Service A: Direction Analysis Details (from zone data)

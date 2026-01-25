@@ -22,7 +22,6 @@ The script automatically loads API keys from .env file in the project root.
 
 import argparse
 import asyncio
-import json
 import os
 import sys
 from pathlib import Path
@@ -37,6 +36,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from bot.core.logger import setup_logger
 from bot.exchange.coindcx_api import CoinDCXAPI
 from bot.services.smart_money.service_a_direction import DirectionService
+
+# Import core analysis modules (shared logic)
+from bot.core.swing_analysis import (
+    find_swing_points,
+    analyze_market_structure,
+    apply_bullish_criteria,
+    apply_bearish_criteria,
+)
 
 
 class DirectionValidator:
@@ -159,61 +166,68 @@ class DirectionValidator:
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
                 print(f"  Low #{i}: {price:.4f} at candle index {idx}")
 
-        # Apply both bullish and bearish criteria to determine which fits better
-        print("\n🔍 TESTING BULLISH CRITERIA:")
-        bullish_highs, bullish_lows = self._apply_bullish_criteria(
-            df, raw_highs, raw_lows
+        # Use Directional Trend Delta (DTD) algorithm
+        print("\n🔍 DIRECTIONAL TREND DELTA (DTD) ANALYSIS:")
+        # Get DTD parameters from config
+        candle_time_hours = self.config["redis"].get("candle_time_hours", 0.5)
+        dtd_threshold = self.config["redis"].get("dtd_threshold_per_hour", 0.05)
+        result = analyze_market_structure(
+            df, candle_time_hours=candle_time_hours, threshold_per_hour=dtd_threshold
         )
 
-        print("\n🔍 TESTING BEARISH CRITERIA:")
-        bearish_highs, bearish_lows = self._apply_bearish_criteria(
-            df, raw_highs, raw_lows
-        )
+        direction = result["direction"]
+        delta_per_candle = result["delta_per_candle"]
+        delta_per_hour = result["delta_per_hour"]
+        start_price = result["start_price"]
+        end_price = result["end_price"]
+        start_index = result["start_index"]
+        end_index = result["end_index"]
 
-        # Compare which direction has more valid swings
-        bullish_score = len(bullish_highs) + len(bullish_lows)
-        bearish_score = len(bearish_highs) + len(bearish_lows)
+        print(f"   Start: {start_price:.6f} (candle {start_index})")
+        print(f"   End: {end_price:.6f} (candle {end_index})")
+        print(f"   Delta per candle: {delta_per_candle:.4f}%")
+        print(f"   Delta per hour: {delta_per_hour:.4f}%")
+        print(f"   Threshold: ±{dtd_threshold}% per hour")
 
-        print("\n📊 CRITERIA COMPARISON:")
-        print(
-            f"  Bullish criteria: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total"
-        )
-        print(
-            f"  Bearish criteria: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total"
-        )
+        print("\n📊 MARKET CLASSIFICATION:")
 
-        if bullish_score > bearish_score:
-            direction = "bullish"
-            filtered_highs = bullish_highs
-            filtered_lows = bullish_lows
+        # Log classification reason and filter swings based on direction
+        if direction == "bullish":
+            print(f"   ✅ BULLISH (DTD={delta_per_hour:.4f}% >= {dtd_threshold}%)")
             criteria_type = "bullish"
-            print(
-                f"  ✅ BULLISH criteria fit better ({bullish_score} vs {bearish_score})"
+            # Filter using bullish criteria: HH + unbroken lows (HL)
+            filtered_highs, filtered_lows = apply_bullish_criteria(
+                df, raw_highs, raw_lows
             )
-        elif bearish_score > bullish_score:
-            direction = "bearish"
-            filtered_highs = bearish_highs
-            filtered_lows = bearish_lows
+            print("\n📊 Filtered swings (bullish criteria):")
+            print(f"   Higher Highs: {len(filtered_highs)}")
+            print(f"   Higher Lows (unbroken): {len(filtered_lows)}")
+        elif direction == "bearish":
+            print(f"   ✅ BEARISH (DTD={delta_per_hour:.4f}% <= -{dtd_threshold}%)")
             criteria_type = "bearish"
-            print(
-                f"  ✅ BEARISH criteria fit better ({bearish_score} vs {bullish_score})"
+            # Filter using bearish criteria: unbroken highs (LH) + LL
+            filtered_highs, filtered_lows = apply_bearish_criteria(
+                df, raw_highs, raw_lows
             )
-        else:
-            direction = "ranged"
-            filtered_highs = []
-            filtered_lows = []
-            criteria_type = "none"
-            print(f"  🟡 Both criteria equal ({bullish_score}) - RANGED")
-
-        print(
-            f"\n📊 Selected {criteria_type} criteria: {len(filtered_highs)} highs, {len(filtered_lows)} lows"
-        )
+            print("\n📊 Filtered swings (bearish criteria):")
+            print(f"   Lower Highs (unbroken): {len(filtered_highs)}")
+            print(f"   Lower Lows: {len(filtered_lows)}")
+        else:  # ranged
+            print(f"   ⚠️ RANGED (DTD={delta_per_hour:.4f}% within ±{dtd_threshold}%)")
+            criteria_type = "ranged"
+            # For ranged markets, use raw swings
+            filtered_highs = raw_highs
+            filtered_lows = raw_lows
+            print(
+                f"\n📊 Using raw swings (ranged): {len(filtered_highs)} highs, {len(filtered_lows)} lows"
+            )
 
         # Print valid swing highs and lows based on selected criteria
         if filtered_highs:
             criteria_desc = {
                 "bullish": "no previous higher (higher highs)",
                 "bearish": "no subsequent higher (unbroken resistance)",
+                "ranged": "valid swing points (ranged market)",
             }.get(criteria_type, "selected criteria")
             print(f"\n✅ VALID SWING HIGHS ({criteria_desc}):")
             for i, (idx, price) in enumerate(filtered_highs, 1):
@@ -224,6 +238,7 @@ class DirectionValidator:
             criteria_desc = {
                 "bullish": "no subsequent lower (unbroken support)",
                 "bearish": "no previous lower (lower lows)",
+                "ranged": "valid swing points (ranged market)",
             }.get(criteria_type, "selected criteria")
             print(f"\n✅ VALID SWING LOWS ({criteria_desc}):")
             for i, (idx, price) in enumerate(filtered_lows, 1):
@@ -379,34 +394,8 @@ class DirectionValidator:
         return filtered_highs, filtered_lows
 
     def _find_swing_points(self, df: pd.DataFrame, lookback: int = 3) -> tuple:
-        """Find swing highs and swing lows in the dataframe for market structure analysis."""
-        swing_highs = []
-        swing_lows = []
-
-        # Need at least lookback*2 + 1 candles for swing detection
-        if len(df) < lookback * 2 + 1:
-            return swing_highs, swing_lows
-
-        for i in range(lookback, len(df) - lookback):
-            # Check for swing high (higher than candles on both sides)
-            is_swing_high = True
-            for j in range(-lookback, lookback + 1):
-                if j != 0 and df.iloc[i]["high"] < df.iloc[i + j]["high"]:
-                    is_swing_high = False
-                    break
-            if is_swing_high:
-                swing_highs.append((i, df.iloc[i]["high"]))
-
-            # Check for swing low (lower than candles on both sides)
-            is_swing_low = True
-            for j in range(-lookback, lookback + 1):
-                if j != 0 and df.iloc[i]["low"] > df.iloc[i + j]["low"]:
-                    is_swing_low = False
-                    break
-            if is_swing_low:
-                swing_lows.append((i, df.iloc[i]["low"]))
-
-        return swing_highs, swing_lows
+        """Find swing highs and swing lows (uses core module)."""
+        return find_swing_points(df, lookback)
 
     async def validate_symbol(
         self,
@@ -466,17 +455,35 @@ class DirectionValidator:
             )
             bearish_score = len(bearish_highs) + len(bearish_lows)
 
-            # Select the direction with more valid swings
-            if bullish_score > bearish_score:
-                service_direction = "bullish"
+            # Read actual service result from Redis
+            try:
+                direction_key = f"smc:direction:{symbol}"
+                redis_data = await self.redis_client.get(direction_key)
+                if redis_data:
+                    import json
+
+                    service_data = json.loads(redis_data)
+                    service_direction = service_data.get("direction", "unknown")
+                    print(f"   Redis data found: direction={service_direction}")
+                else:
+                    service_direction = "no_data"
+                    print("   No Redis data found for service analysis")
+            except Exception as e:
+                service_direction = "error"
+                print(f"   Error reading Redis: {e}")
+
+            # For compatibility, still set filtered_highs/lows based on manual logic
+            # (this is used for Redis testing if enabled)
+            bullish_valid = len(bullish_highs) >= 2 and len(bullish_lows) >= 2
+            bearish_valid = len(bearish_highs) >= 2 and len(bearish_lows) >= 2
+
+            if bullish_valid and (not bearish_valid or bullish_score > bearish_score):
                 filtered_highs = bullish_highs
                 filtered_lows = bullish_lows
-            elif bearish_score > bullish_score:
-                service_direction = "bearish"
+            elif bearish_valid and (not bullish_valid or bearish_score > bullish_score):
                 filtered_highs = bearish_highs
                 filtered_lows = bearish_lows
             else:
-                service_direction = "ranged"
                 filtered_highs = []
                 filtered_lows = []
 
@@ -502,6 +509,8 @@ class DirectionValidator:
                 stored_data = await self.redis_client.get(redis_key)
 
                 if stored_data:
+                    import json
+
                     data = json.loads(stored_data)
                     print("✅ Redis data stored successfully")
                     print(f"   Key: {redis_key}")

@@ -34,6 +34,15 @@ load_dotenv(dotenv_path=project_root / ".env")
 from bot.core.logger import setup_logger  # noqa: E402
 from bot.exchange.coindcx_api import CoinDCXAPI  # noqa: E402
 
+# Import core analysis modules (shared logic)
+from bot.core.swing_analysis import (  # noqa: E402
+    find_swing_points,
+    analyze_market_structure,
+    apply_bullish_criteria,
+    apply_bearish_criteria,
+)
+from bot.core.redis_keys import get_direction_key  # noqa: E402
+
 
 class DirectionService:
     """
@@ -82,7 +91,12 @@ class DirectionService:
 
         # Direction determination parameters
         self.candles_required = self.config["redis"]["validation_candles"]
+        self.logger.info(f"    Candles required: {self.candles_required}")
         self.structure_lookback = 20  # Candles to check for structure breaks
+
+        # DTD (Directional Trend Delta) algorithm parameters
+        self.candle_time_hours = redis_config.get("candle_time_hours", 0.5)
+        self.dtd_threshold_per_hour = redis_config.get("dtd_threshold_per_hour", 0.05)
 
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
@@ -121,37 +135,7 @@ class DirectionService:
 
     def _get_redis_key(self, symbol: str) -> str:
         """Generate Redis key for direction data."""
-        return f"{self.key_prefix}:direction:{symbol}"
-
-    def _find_swing_points(self, df: pd.DataFrame, lookback: int = 3) -> tuple:
-        """Find swing highs and swing lows in the dataframe for market structure analysis."""
-        swing_highs = []
-        swing_lows = []
-
-        # Need at least lookback*2 + 1 candles for swing detection
-        if len(df) < lookback * 2 + 1:
-            return swing_highs, swing_lows
-
-        for i in range(lookback, len(df) - lookback):
-            # Check for swing high (higher than candles on both sides)
-            is_swing_high = True
-            for j in range(-lookback, lookback + 1):
-                if j != 0 and df.iloc[i]["high"] < df.iloc[i + j]["high"]:
-                    is_swing_high = False
-                    break
-            if is_swing_high:
-                swing_highs.append((i, df.iloc[i]["high"]))
-
-            # Check for swing low (lower than candles on both sides)
-            is_swing_low = True
-            for j in range(-lookback, lookback + 1):
-                if j != 0 and df.iloc[i]["low"] > df.iloc[i + j]["low"]:
-                    is_swing_low = False
-                    break
-            if is_swing_low:
-                swing_lows.append((i, df.iloc[i]["low"]))
-
-        return swing_highs, swing_lows
+        return get_direction_key(symbol, self.key_prefix)
 
     async def _analyze_market_structure(self, df: pd.DataFrame, symbol: str) -> str:
         """
@@ -179,7 +163,7 @@ class DirectionService:
 
         try:
             # Find swing highs and swing lows for proper market structure analysis
-            swing_highs, swing_lows = self._find_swing_points(df)
+            swing_highs, swing_lows = find_swing_points(df)
 
             if len(swing_highs) < 2 or len(swing_lows) < 2:
                 self.logger.debug(
@@ -232,227 +216,113 @@ class DirectionService:
     def _filter_swings_by_structure(
         self, df: pd.DataFrame, symbol: str, direction: str = "bullish"
     ) -> tuple:
-        """Filter swings using direction-specific logic like Service B."""
-        swing_highs, swing_lows = self._find_swing_points(df)
-
-        filtered_highs = []
-        filtered_lows = []
+        """Filter swings using direction-specific logic (uses core modules)."""
+        swing_highs, swing_lows = find_swing_points(df)
 
         if direction == "bullish":
-            # For bullish structure: Valid highs have no previous highs higher, valid lows have no subsequent lows lower
-
-            # Filter swing highs: each high should have no previous highs higher than it (higher highs)
-            for i, (idx, high_price) in enumerate(swing_highs):
-                is_valid = True
-                # Check all previous swing highs
-                for j in range(i):
-                    if swing_highs[j][1] > high_price:
-                        is_valid = False
-                        break
-                if is_valid:
-                    filtered_highs.append((idx, high_price))
-
-            # Filter swing lows: lows that were never broken (no candle went below them after formation)
-            for idx, low_price in swing_lows:
-                unbroken = True
-                for check_idx in range(idx + 1, len(df)):
-                    if df.iloc[check_idx]["low"] < low_price:
-                        unbroken = False
-                        break
-                if unbroken:
-                    filtered_lows.append((idx, low_price))
-
+            filtered_highs, filtered_lows = apply_bullish_criteria(
+                df, swing_highs, swing_lows
+            )
         elif direction == "bearish":
-            # For bearish structure: Valid highs have no subsequent highs higher, valid lows have no previous lows lower
-
-            # Filter swing highs: highs that were never broken (no candle went above them after formation)
-            for idx, high_price in swing_highs:
-                unbroken = True
-                for check_idx in range(idx + 1, len(df)):
-                    if df.iloc[check_idx]["high"] > high_price:
-                        unbroken = False
-                        break
-                if unbroken:
-                    filtered_highs.append((idx, high_price))
-
-            # Filter swing lows: each low should have no previous lows lower than it (lower lows)
-            for i, (idx, low_price) in enumerate(swing_lows):
-                is_valid = True
-                # Check all previous swing lows
-                for j in range(i):
-                    if swing_lows[j][1] < low_price:
-                        is_valid = False
-                        break
-                if is_valid:
-                    filtered_lows.append((idx, low_price))
+            filtered_highs, filtered_lows = apply_bearish_criteria(
+                df, swing_highs, swing_lows
+            )
+        else:
+            filtered_highs, filtered_lows = swing_highs, swing_lows
 
         self.logger.debug(
-            f"[{symbol}] Filtered swings ({direction}): {len(filtered_highs)} highs, {len(filtered_lows)} lows"
+            f"[{symbol}] Filtered swings ({direction}): "
+            f"{len(filtered_highs)} highs, {len(filtered_lows)} lows"
         )
         return filtered_highs, filtered_lows
 
     def _analyze_market_direction_from_filtered_swings(
         self, df: pd.DataFrame, symbol: str
     ) -> tuple:
-        """Analyze market direction using bullish/bearish criteria comparison."""
-        # Find raw swing points
-        swing_highs, swing_lows = self._find_swing_points(df)
+        """
+        Analyze market direction using Directional Trend Delta (DTD) algorithm.
 
-        self.logger.debug(
-            f"[{symbol}] Found raw swings: {len(swing_highs)} highs, {len(swing_lows)} lows"
+        Algorithm:
+        1. Detect raw swing highs and lows
+        2. Define start (first swing low) and end (last swing high) of structure
+        3. Calculate DTD (Directional Trend Delta) per candle
+        4. Convert to per-hour rate
+        5. Compare to threshold (0.05% per hour):
+           - delta_per_hour >= threshold → BULLISH
+           - delta_per_hour <= -threshold → BEARISH
+           - else → RANGED
+        """
+        # Use core module for market structure analysis with DTD algorithm
+        result = analyze_market_structure(
+            df,
+            candle_time_hours=self.candle_time_hours,
+            threshold_per_hour=self.dtd_threshold_per_hour,
         )
-        if swing_highs:
-            self.logger.debug(f"[{symbol}] Sample swing high: {swing_highs[0]}")
-        if swing_lows:
-            self.logger.debug(f"[{symbol}] Sample swing low: {swing_lows[0]}")
 
-        # Apply bullish criteria
-        bullish_highs, bullish_lows = self._apply_bullish_criteria(
-            df, swing_highs, swing_lows
-        )
-        bullish_score = len(bullish_highs) + len(bullish_lows)
+        swing_highs = result["swing_highs"]
+        swing_lows = result["swing_lows"]
+        direction = result["direction"]
+        delta_per_candle = result["delta_per_candle"]
+        delta_per_hour = result["delta_per_hour"]
+        start_price = result["start_price"]
+        end_price = result["end_price"]
+        start_index = result["start_index"]
+        end_index = result["end_index"]
 
-        # Apply bearish criteria
-        bearish_highs, bearish_lows = self._apply_bearish_criteria(
-            df, swing_highs, swing_lows
-        )
-        bearish_score = len(bearish_highs) + len(bearish_lows)
-
+        # Log swing detection
         self.logger.info(
             f"[{symbol}] Swing counts - Total highs: {len(swing_highs)}, Total lows: {len(swing_lows)}"
         )
-        self.logger.info(
-            f"[{symbol}] Bullish criteria - {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total"
-        )
-        self.logger.info(
-            f"[{symbol}] Bearish criteria - {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total"
-        )
-        self.logger.debug(
-            f"[{symbol}] Criteria comparison: bullish={bullish_score}, bearish={bearish_score}"
-        )
 
-        # Select the direction with more valid swings
-        if bullish_score > bearish_score:
-            direction = "bullish"
-            filtered_highs = bullish_highs
-            filtered_lows = bullish_lows
+        # Log DTD calculation
+        self.logger.info(f"[{symbol}] DIRECTIONAL TREND DELTA (DTD):")
+        self.logger.info(f"   Start: {start_price:.6f} (candle {start_index})")
+        self.logger.info(f"   End: {end_price:.6f} (candle {end_index})")
+        self.logger.info(f"   Delta per candle: {delta_per_candle:.4f}%")
+        self.logger.info(f"   Delta per hour: {delta_per_hour:.4f}%")
+        self.logger.info(f"   Threshold: ±{self.dtd_threshold_per_hour}% per hour")
+
+        # Log classification and filter swings based on direction
+        if direction == "bullish":
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: BULLISH (bullish criteria fit better: {bullish_score} vs {bearish_score})"
+                f"[{symbol}] MARKET CLASSIFICATION: BULLISH ✅ "
+                f"(DTD={delta_per_hour:.4f}% >= {self.dtd_threshold_per_hour}%)"
             )
-            self.logger.debug(
-                f"[{symbol}] Selected bullish swings: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score}"
+            # Filter swings using bullish criteria
+            filtered_highs, filtered_lows = apply_bullish_criteria(
+                df, swing_highs, swing_lows
             )
-            self.logger.debug(f"[{symbol}] Bullish filtered_highs: {bullish_highs}")
-            self.logger.debug(f"[{symbol}] Bullish filtered_lows: {bullish_lows}")
-        elif bearish_score > bullish_score:
-            direction = "bearish"
-            filtered_highs = bearish_highs
-            filtered_lows = bearish_lows
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: BEARISH (bearish criteria fit better: {bearish_score} vs {bullish_score})"
+                f"[{symbol}] Filtered swings (bullish): "
+                f"{len(filtered_highs)} HH, {len(filtered_lows)} HL"
             )
-            self.logger.debug(
-                f"[{symbol}] Selected bearish swings: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score}"
-            )
-            self.logger.debug(f"[{symbol}] Bearish filtered_highs: {bearish_highs}")
-            self.logger.debug(f"[{symbol}] Bearish filtered_lows: {bearish_lows}")
-        else:
-            direction = "ranged"
-            filtered_highs = []
-            filtered_lows = []
+        elif direction == "bearish":
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: RANGED (criteria equal: {bullish_score} vs {bearish_score})"
+                f"[{symbol}] MARKET CLASSIFICATION: BEARISH ✅ "
+                f"(DTD={delta_per_hour:.4f}% <= -{self.dtd_threshold_per_hour}%)"
             )
-            self.logger.debug(
-                f"[{symbol}] No clear direction - scores tied at {bullish_score}"
+            # Filter swings using bearish criteria
+            filtered_highs, filtered_lows = apply_bearish_criteria(
+                df, swing_highs, swing_lows
             )
-            self.logger.debug(
-                f"[{symbol}] Bullish would have: {len(bullish_highs)} highs, {len(bullish_lows)} lows"
+            self.logger.info(
+                f"[{symbol}] Filtered swings (bearish): "
+                f"{len(filtered_highs)} LH, {len(filtered_lows)} LL"
             )
-            self.logger.debug(
-                f"[{symbol}] Bearish would have: {len(bearish_highs)} highs, {len(bearish_lows)} lows"
+        else:  # ranged
+            self.logger.info(
+                f"[{symbol}] MARKET CLASSIFICATION: RANGED ⚠️ "
+                f"(DTD={delta_per_hour:.4f}% within ±{self.dtd_threshold_per_hour}%)"
             )
+            # For ranged markets, use raw swings
+            filtered_highs = swing_highs
+            filtered_lows = swing_lows
 
         self.logger.debug(
-            f"[{symbol}] Returning direction={direction}, highs={len(filtered_highs)}, lows={len(filtered_lows)}"
+            f"[{symbol}] Returning direction={direction}, "
+            f"highs={len(filtered_highs)}, lows={len(filtered_lows)}"
         )
         return direction, filtered_highs, filtered_lows
-
-    def _apply_bullish_criteria(
-        self, df: pd.DataFrame, swing_highs: list, swing_lows: list
-    ) -> tuple:
-        """Apply bullish market criteria for swing filtering."""
-        bullish_highs = []
-        bullish_lows = []
-
-        self.logger.debug(
-            f"Bullish criteria input: {len(swing_highs)} highs, {len(swing_lows)} lows"
-        )
-
-        # Filter swing highs: each high should have no previous highs higher than it (higher highs)
-        for i, (idx, high_price) in enumerate(swing_highs, 1):
-            is_valid = True
-            # Convert to float to avoid numpy comparison issues
-            current_price = float(high_price)
-            # Check all previous swing highs
-            for j in range(i):
-                prev_price = float(swing_highs[j][1])
-                if prev_price > current_price:
-                    is_valid = False
-                    break
-            if is_valid:
-                bullish_highs.append((idx, high_price))
-
-        # Filter swing lows: lows that were never broken (no candle went below them after formation)
-        for idx, low_price in swing_lows:
-            unbroken = True
-            current_low = float(low_price)
-            for check_idx in range(idx + 1, len(df)):
-                check_low = float(df.iloc[check_idx]["low"])
-                if check_low < current_low:
-                    unbroken = False
-                    break
-            if unbroken:
-                bullish_lows.append((idx, low_price))
-
-        self.logger.debug(
-            f"Bullish criteria output: {len(bullish_highs)} highs, {len(bullish_lows)} lows"
-        )
-        return bullish_highs, bullish_lows
-
-    def _apply_bearish_criteria(
-        self, df: pd.DataFrame, swing_highs: list, swing_lows: list
-    ) -> tuple:
-        """Apply bearish market criteria for swing filtering."""
-        bearish_highs = []
-        bearish_lows = []
-
-        # Filter swing highs: highs that were never broken (no candle went above them after formation)
-        for idx, high_price in swing_highs:
-            unbroken = True
-            current_high = float(high_price)
-            for check_idx in range(idx + 1, len(df)):
-                check_high = float(df.iloc[check_idx]["high"])
-                if check_high > current_high:
-                    unbroken = False
-                    break
-            if unbroken:
-                bearish_highs.append((idx, high_price))
-
-        # Filter swing lows: each low should have no previous lows lower than it (lower lows)
-        for i, (idx, low_price) in enumerate(swing_lows, 1):
-            is_valid = True
-            current_low = float(low_price)
-            # Check all previous swing lows
-            for j in range(i):
-                prev_low = float(swing_lows[j][1])
-                if prev_low < current_low:
-                    is_valid = False
-                    break
-            if is_valid:
-                bearish_lows.append((idx, low_price))
-
-        return bearish_highs, bearish_lows
 
     async def _publish_direction_data(
         self,
@@ -532,34 +402,14 @@ class DirectionService:
             new_highs = len(direction_data["filtered_highs"])
             new_lows = len(direction_data["filtered_lows"])
 
+            # Always update with latest direction data - no comparison logic
             should_update = True
-            try:
-                existing_data = await self.redis_client.get(redis_key)
-                if existing_data:
-                    existing = json.loads(existing_data)
-                    existing_highs = len(existing.get("filtered_highs", []))
-                    existing_lows = len(existing.get("filtered_lows", []))
-                    existing_total = existing_highs + existing_lows
-                    new_total = new_highs + new_lows
-
-                    # Only update if new data has more swings, or if existing has none
-                    if new_total < existing_total and existing_total > 0:
-                        should_update = False
-                        self.logger.info(
-                            f"[{symbol}] Keeping existing data ({existing_highs}h {existing_lows}l) instead of new data ({new_highs}h {new_lows}l)"
-                        )
-                    elif new_total == existing_total and existing_total > 0:
-                        should_update = False
-                        self.logger.debug(
-                            f"[{symbol}] Keeping existing data (same swing count: {new_total})"
-                        )
-            except Exception as e:
-                self.logger.debug(f"[{symbol}] Error checking existing data: {e}")
+            self.logger.debug(f"[{symbol}] Updating Redis with latest direction data")
 
             if should_update:
                 json_data = json.dumps(direction_data)
                 self.logger.debug(
-                    f"[{symbol}] Storing JSON data: filtered_highs={new_highs}, json_length={len(json_data)}"
+                    f"[{symbol}] Storing JSON data: filtered_highs={new_highs}, json_length={len(json_data)}, call_id={call_id} and new lows={new_lows}"
                 )
                 await self.redis_client.setex(redis_key, self.direction_ttl, json_data)
             else:
