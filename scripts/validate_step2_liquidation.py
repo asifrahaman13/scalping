@@ -217,8 +217,12 @@ class LiquidationValidator:
 
         # Use shared utility function for consistent POI zone creation
         # For ranged markets, use wick-based zones (tighter precision)
+        # Only 1 support and 1 resistance zone for ranged markets
         poi_zones = create_poi_zones_from_swings(
-            df, swing_highs, swing_lows, direction="ranged"
+            df, swing_highs, swing_lows,
+            max_resistance_zones=1,
+            max_support_zones=1,
+            direction="ranged"
         )
 
         # Print results for validation
