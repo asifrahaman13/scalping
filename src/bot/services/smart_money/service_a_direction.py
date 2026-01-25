@@ -97,6 +97,8 @@ class DirectionService:
         # DTD (Directional Trend Delta) algorithm parameters
         self.candle_time_hours = redis_config.get("candle_time_hours", 0.5)
         self.dtd_threshold_per_hour = redis_config.get("dtd_threshold_per_hour", 0.05)
+        self.min_swing_count = redis_config.get("min_swing_count", 2)  # Min valid swings for trend
+        self.trend_exhaustion_threshold = redis_config.get("trend_exhaustion_threshold", 0.4)  # 40% retracement = exhausted
 
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
@@ -296,6 +298,37 @@ class DirectionService:
                 f"[{symbol}] Filtered swings (bullish): "
                 f"{len(filtered_highs)} HH, {len(filtered_lows)} HL"
             )
+            
+            # Validate minimum swing count
+            if len(filtered_highs) < self.min_swing_count or len(filtered_lows) < self.min_swing_count:
+                self.logger.warning(
+                    f"[{symbol}] DOWNGRADED TO RANGED: Not enough valid swings "
+                    f"(need {self.min_swing_count} highs AND {self.min_swing_count} lows, "
+                    f"got {len(filtered_highs)} highs, {len(filtered_lows)} lows)"
+                )
+                direction = "ranged"
+            
+            # Check for trend exhaustion (only if still bullish)
+            if direction == "bullish" and len(filtered_highs) >= 2:
+                first_high_price = filtered_highs[0][1]
+                last_high_idx = filtered_highs[-1][0]
+                last_high_price = filtered_highs[-1][1]
+                trend_range = last_high_price - first_high_price
+                
+                # Check candles after last high for exhaustion
+                exhaustion_level = last_high_price - (trend_range * self.trend_exhaustion_threshold)
+                
+                for check_idx in range(last_high_idx + 1, len(df)):
+                    candle_low = df.iloc[check_idx]["low"]
+                    if candle_low < exhaustion_level:
+                        self.logger.warning(
+                            f"[{symbol}] DOWNGRADED TO RANGED: Trend exhaustion detected "
+                            f"(candle {check_idx} low {candle_low:.8f} < exhaustion level {exhaustion_level:.8f}, "
+                            f"range: {first_high_price:.8f} to {last_high_price:.8f}, threshold: {self.trend_exhaustion_threshold * 100:.0f}%)"
+                        )
+                        direction = "ranged"
+                        break
+                
         elif direction == "bearish":
             self.logger.info(
                 f"[{symbol}] MARKET CLASSIFICATION: BEARISH ✅ "
@@ -309,6 +342,37 @@ class DirectionService:
                 f"[{symbol}] Filtered swings (bearish): "
                 f"{len(filtered_highs)} LH, {len(filtered_lows)} LL"
             )
+            
+            # Validate minimum swing count
+            if len(filtered_highs) < self.min_swing_count or len(filtered_lows) < self.min_swing_count:
+                self.logger.warning(
+                    f"[{symbol}] DOWNGRADED TO RANGED: Not enough valid swings "
+                    f"(need {self.min_swing_count} highs AND {self.min_swing_count} lows, "
+                    f"got {len(filtered_highs)} highs, {len(filtered_lows)} lows)"
+                )
+                direction = "ranged"
+            
+            # Check for trend exhaustion (only if still bearish)
+            if direction == "bearish" and len(filtered_lows) >= 2:
+                first_low_price = filtered_lows[0][1]
+                last_low_idx = filtered_lows[-1][0]
+                last_low_price = filtered_lows[-1][1]
+                trend_range = first_low_price - last_low_price
+                
+                # Check candles after last low for exhaustion
+                exhaustion_level = last_low_price + (trend_range * self.trend_exhaustion_threshold)
+                
+                for check_idx in range(last_low_idx + 1, len(df)):
+                    candle_high = df.iloc[check_idx]["high"]
+                    if candle_high > exhaustion_level:
+                        self.logger.warning(
+                            f"[{symbol}] DOWNGRADED TO RANGED: Trend exhaustion detected "
+                            f"(candle {check_idx} high {candle_high:.8f} > exhaustion level {exhaustion_level:.8f}, "
+                            f"range: {first_low_price:.8f} to {last_low_price:.8f}, threshold: {self.trend_exhaustion_threshold * 100:.0f}%)"
+                        )
+                        direction = "ranged"
+                        break
+                
         else:  # ranged
             self.logger.info(
                 f"[{symbol}] MARKET CLASSIFICATION: RANGED ⚠️ "

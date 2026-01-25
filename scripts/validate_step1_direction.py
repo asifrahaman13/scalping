@@ -128,7 +128,7 @@ class DirectionValidator:
         print("📊 Recent 1-hour candles (last 5):")
         recent_df = df.tail(5)
         for idx, row in recent_df.iterrows():
-            print(f".4fClose: {row['close']:.4f}, Volume: {row['volume']:.2f}")
+            print(f"  Close: {row['close']:.8f}, Volume: {row['volume']:.2f}")
 
         # Find swing points for proper market structure analysis
         swing_highs, swing_lows = self._find_swing_points(df)
@@ -157,14 +157,14 @@ class DirectionValidator:
             print("\n📈 ALL RAW SWING HIGHS:")
             for i, (idx, price) in enumerate(raw_highs, 1):
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
-                print(f"  High #{i}: {price:.4f} at candle index {idx}")
+                print(f"  High #{i}: {price:.8f} at candle index {idx}")
 
         # Print all raw swing lows
         if raw_lows:
             print("\n📉 ALL RAW SWING LOWS:")
             for i, (idx, price) in enumerate(raw_lows, 1):
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
-                print(f"  Low #{i}: {price:.4f} at candle index {idx}")
+                print(f"  Low #{i}: {price:.8f} at candle index {idx}")
 
         # Use Directional Trend Delta (DTD) algorithm
         print("\n🔍 DIRECTIONAL TREND DELTA (DTD) ANALYSIS:")
@@ -191,6 +191,10 @@ class DirectionValidator:
 
         print("\n📊 MARKET CLASSIFICATION:")
 
+        # Get minimum swing count and exhaustion threshold from config
+        min_swing_count = self.config["redis"].get("min_swing_count", 2)
+        trend_exhaustion_threshold = self.config["redis"].get("trend_exhaustion_threshold", 0.4)
+
         # Log classification reason and filter swings based on direction
         if direction == "bullish":
             print(f"   ✅ BULLISH (DTD={delta_per_hour:.4f}% >= {dtd_threshold}%)")
@@ -202,6 +206,47 @@ class DirectionValidator:
             print("\n📊 Filtered swings (bullish criteria):")
             print(f"   Higher Highs: {len(filtered_highs)}")
             print(f"   Higher Lows (unbroken): {len(filtered_lows)}")
+            
+            # Validate minimum swing count
+            if len(filtered_highs) < min_swing_count or len(filtered_lows) < min_swing_count:
+                print(
+                    f"\n⚠️ DOWNGRADED TO RANGED: Not enough valid swings "
+                    f"(need {min_swing_count} highs AND {min_swing_count} lows, "
+                    f"got {len(filtered_highs)} highs, {len(filtered_lows)} lows)"
+                )
+                direction = "ranged"
+                criteria_type = "ranged (downgraded - insufficient swings)"
+            
+            # Check for trend exhaustion (only if still bullish)
+            if direction == "bullish" and len(filtered_highs) >= 2:
+                first_high_price = filtered_highs[0][1]
+                last_high_idx = filtered_highs[-1][0]
+                last_high_price = filtered_highs[-1][1]
+                trend_range = last_high_price - first_high_price
+                exhaustion_level = last_high_price - (trend_range * trend_exhaustion_threshold)
+                
+                print(f"\n🔍 TREND EXHAUSTION CHECK:")
+                print(f"   First High: {first_high_price:.8f}")
+                print(f"   Last High: {last_high_price:.8f} (candle {last_high_idx})")
+                print(f"   Trend Range: {trend_range:.8f}")
+                print(f"   Exhaustion Level: {exhaustion_level:.8f} ({trend_exhaustion_threshold * 100:.0f}% retracement)")
+                
+                exhaustion_found = False
+                for check_idx in range(last_high_idx + 1, len(df)):
+                    candle_low = df.iloc[check_idx]["low"]
+                    if candle_low < exhaustion_level:
+                        print(
+                            f"\n⚠️ DOWNGRADED TO RANGED: Trend exhaustion detected "
+                            f"(candle {check_idx} low {candle_low:.8f} < exhaustion level {exhaustion_level:.8f})"
+                        )
+                        direction = "ranged"
+                        criteria_type = "ranged (downgraded - trend exhausted)"
+                        exhaustion_found = True
+                        break
+                
+                if not exhaustion_found:
+                    print(f"   ✅ No exhaustion - trend still valid")
+                
         elif direction == "bearish":
             print(f"   ✅ BEARISH (DTD={delta_per_hour:.4f}% <= -{dtd_threshold}%)")
             criteria_type = "bearish"
@@ -212,6 +257,47 @@ class DirectionValidator:
             print("\n📊 Filtered swings (bearish criteria):")
             print(f"   Lower Highs (unbroken): {len(filtered_highs)}")
             print(f"   Lower Lows: {len(filtered_lows)}")
+            
+            # Validate minimum swing count
+            if len(filtered_highs) < min_swing_count or len(filtered_lows) < min_swing_count:
+                print(
+                    f"\n⚠️ DOWNGRADED TO RANGED: Not enough valid swings "
+                    f"(need {min_swing_count} highs AND {min_swing_count} lows, "
+                    f"got {len(filtered_highs)} highs, {len(filtered_lows)} lows)"
+                )
+                direction = "ranged"
+                criteria_type = "ranged (downgraded - insufficient swings)"
+            
+            # Check for trend exhaustion (only if still bearish)
+            if direction == "bearish" and len(filtered_lows) >= 2:
+                first_low_price = filtered_lows[0][1]
+                last_low_idx = filtered_lows[-1][0]
+                last_low_price = filtered_lows[-1][1]
+                trend_range = first_low_price - last_low_price
+                exhaustion_level = last_low_price + (trend_range * trend_exhaustion_threshold)
+                
+                print(f"\n🔍 TREND EXHAUSTION CHECK:")
+                print(f"   First Low: {first_low_price:.8f}")
+                print(f"   Last Low: {last_low_price:.8f} (candle {last_low_idx})")
+                print(f"   Trend Range: {trend_range:.8f}")
+                print(f"   Exhaustion Level: {exhaustion_level:.8f} ({trend_exhaustion_threshold * 100:.0f}% retracement)")
+                
+                exhaustion_found = False
+                for check_idx in range(last_low_idx + 1, len(df)):
+                    candle_high = df.iloc[check_idx]["high"]
+                    if candle_high > exhaustion_level:
+                        print(
+                            f"\n⚠️ DOWNGRADED TO RANGED: Trend exhaustion detected "
+                            f"(candle {check_idx} high {candle_high:.8f} > exhaustion level {exhaustion_level:.8f})"
+                        )
+                        direction = "ranged"
+                        criteria_type = "ranged (downgraded - trend exhausted)"
+                        exhaustion_found = True
+                        break
+                
+                if not exhaustion_found:
+                    print(f"   ✅ No exhaustion - trend still valid")
+                
         else:  # ranged
             print(f"   ⚠️ RANGED (DTD={delta_per_hour:.4f}% within ±{dtd_threshold}%)")
             criteria_type = "ranged"
@@ -232,7 +318,7 @@ class DirectionValidator:
             print(f"\n✅ VALID SWING HIGHS ({criteria_desc}):")
             for i, (idx, price) in enumerate(filtered_highs, 1):
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
-                print(f"  #{i}:   {price:.4f}  (candle {idx}, {hours_ago:.1f}h ago)")
+                print(f"  #{i}:   {price:.8f}  (candle {idx}, {hours_ago:.1f}h ago)")
 
         if filtered_lows:
             criteria_desc = {
@@ -243,7 +329,7 @@ class DirectionValidator:
             print(f"\n✅ VALID SWING LOWS ({criteria_desc}):")
             for i, (idx, price) in enumerate(filtered_lows, 1):
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
-                print(f"  #{i}:   {price:.4f}  (candle {idx}, {hours_ago:.1f}h ago)")
+                print(f"  #{i}:   {price:.8f}  (candle {idx}, {hours_ago:.1f}h ago)")
 
         print(
             f"\n🟡 RESULT: {direction.upper()} (selected {criteria_type} criteria: {len(filtered_highs)} highs, {len(filtered_lows)} lows)"
@@ -265,13 +351,13 @@ class DirectionValidator:
                 if raw_highs[j][1] > high_price:
                     is_valid = False
                     print(
-                        f"    High #{i} ({high_price:.4f}): FAILED - previous high #{j + 1} ({raw_highs[j][1]:.4f}) > current"
+                        f"    High #{i} ({high_price:.8f}): FAILED - previous high #{j + 1} ({raw_highs[j][1]:.8f}) > current"
                     )
                     break
             if is_valid:
                 bullish_highs.append((idx, high_price))
                 print(
-                    f"    High #{i} ({high_price:.4f}): PASSED - higher than all previous highs"
+                    f"    High #{i} ({high_price:.8f}): PASSED - higher than all previous highs"
                 )
 
         print("  📉 BULLISH LOWS: No subsequent lower (unbroken support)")
@@ -281,13 +367,13 @@ class DirectionValidator:
                 if df.iloc[check_idx]["low"] < low_price:
                     unbroken = False
                     print(
-                        f"    Low #{i} ({low_price:.4f}): FAILED - candle {check_idx} low ({df.iloc[check_idx]['low']:.4f}) < current"
+                        f"    Low #{i} ({low_price:.8f}): FAILED - candle {check_idx} low ({df.iloc[check_idx]['low']:.8f}) < current"
                     )
                     break
             if unbroken:
                 bullish_lows.append((idx, low_price))
                 print(
-                    f"    Low #{i} ({low_price:.4f}): PASSED - no subsequent lower low"
+                    f"    Low #{i} ({low_price:.8f}): PASSED - no subsequent lower low"
                 )
 
         return bullish_highs, bullish_lows
@@ -306,13 +392,13 @@ class DirectionValidator:
                 if df.iloc[check_idx]["high"] > high_price:
                     unbroken = False
                     print(
-                        f"    High #{i} ({high_price:.4f}): FAILED - candle {check_idx} high ({df.iloc[check_idx]['high']:.4f}) > current"
+                        f"    High #{i} ({high_price:.8f}): FAILED - candle {check_idx} high ({df.iloc[check_idx]['high']:.8f}) > current"
                     )
                     break
             if unbroken:
                 bearish_highs.append((idx, high_price))
                 print(
-                    f"    High #{i} ({high_price:.4f}): PASSED - no subsequent higher high"
+                    f"    High #{i} ({high_price:.8f}): PASSED - no subsequent higher high"
                 )
 
         print("  📉 BEARISH LOWS: No previous lower (lower lows pattern)")
@@ -323,13 +409,13 @@ class DirectionValidator:
                 if raw_lows[j][1] < low_price:
                     is_valid = False
                     print(
-                        f"    Low #{i} ({low_price:.4f}): FAILED - previous low #{j + 1} ({raw_lows[j][1]:.4f}) < current"
+                        f"    Low #{i} ({low_price:.8f}): FAILED - previous low #{j + 1} ({raw_lows[j][1]:.8f}) < current"
                     )
                     break
             if is_valid:
                 bearish_lows.append((idx, low_price))
                 print(
-                    f"    Low #{i} ({low_price:.4f}): PASSED - lower than all previous lows"
+                    f"    Low #{i} ({low_price:.8f}): PASSED - lower than all previous lows"
                 )
 
         return bearish_highs, bearish_lows
