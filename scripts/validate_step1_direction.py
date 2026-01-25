@@ -174,36 +174,81 @@ class DirectionValidator:
         bullish_score = len(bullish_highs) + len(bullish_lows)
         bearish_score = len(bearish_highs) + len(bearish_lows)
 
-        print("\n📊 CRITERIA COMPARISON:")
-        print(
-            f"  Bullish criteria: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total"
-        )
-        print(
-            f"  Bearish criteria: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total"
-        )
+        # First, log the valid swings that were found
+        print("\n📊 VALID SWINGS FOUND:")
+        print(f"   📈 Bullish criteria: {len(bullish_highs)} highs, {len(bullish_lows)} lows")
+        print(f"   📉 Bearish criteria: {len(bearish_highs)} highs, {len(bearish_lows)} lows")
 
-        if bullish_score > bearish_score:
+        # Check minimum requirements for valid trend classification
+        # Need at least 2 highs AND 2 lows for bullish/bearish classification
+        bullish_valid = len(bullish_highs) >= 2 and len(bullish_lows) >= 2
+        bearish_valid = len(bearish_highs) >= 2 and len(bearish_lows) >= 2
+
+        # Check for swing clustering - if swings are too close, force ranged classification
+        def _detect_swing_clustering(swings: list, threshold_percent: float = 0.5) -> bool:
+            """Detect if swings are clustered too close together."""
+            if len(swings) < 2:
+                return False
+
+            prices = [price for _, price in swings]
+            # Check for any two consecutive swings that are too close
+            for i in range(len(prices) - 1):
+                price1, price2 = prices[i], prices[i + 1]
+                avg_price = (price1 + price2) / 2
+                diff_percent = abs(price2 - price1) / avg_price * 100
+                if diff_percent < threshold_percent:
+                    return True
+            return False
+
+        bullish_clustered = _detect_swing_clustering(bullish_highs) or _detect_swing_clustering(bullish_lows)
+        bearish_clustered = _detect_swing_clustering(bearish_highs) or _detect_swing_clustering(bearish_lows)
+
+        if bullish_clustered:
+            print("  ⚠️ BULLISH SWINGS CLUSTERED - too close together for trend classification")
+        if bearish_clustered:
+            print("  ⚠️ BEARISH SWINGS CLUSTERED - too close together for trend classification")
+
+        # Select the direction with more valid swings, but only if it meets minimum requirements
+        # and swings are not clustered too close together
+        if bullish_valid and (not bearish_valid or bullish_score > bearish_score) and not bullish_clustered:
             direction = "bullish"
             filtered_highs = bullish_highs
             filtered_lows = bullish_lows
             criteria_type = "bullish"
-            print(
-                f"  ✅ BULLISH criteria fit better ({bullish_score} vs {bearish_score})"
-            )
-        elif bearish_score > bullish_score:
+            print(f"  ✅ BULLISH criteria selected ({bullish_score} vs {bearish_score}) - meets requirements")
+        elif bearish_valid and (not bullish_valid or bearish_score > bullish_score) and not bearish_clustered:
             direction = "bearish"
             filtered_highs = bearish_highs
             filtered_lows = bearish_lows
             criteria_type = "bearish"
-            print(
-                f"  ✅ BEARISH criteria fit better ({bearish_score} vs {bullish_score})"
-            )
+            print(f"  ✅ BEARISH criteria selected ({bearish_score} vs {bearish_score}) - meets requirements")
         else:
+            # Neither meets minimum requirements, scores are equal, or swings are clustered
             direction = "ranged"
-            filtered_highs = []
-            filtered_lows = []
-            criteria_type = "none"
-            print(f"  🟡 Both criteria equal ({bullish_score}) - RANGED")
+            criteria_type = "ranged"
+
+            # For ranged markets, still publish the valid swing points that were found
+            # Use whichever criteria had more points
+            if bullish_score >= bearish_score:
+                filtered_highs = bullish_highs
+                filtered_lows = bullish_lows
+            else:
+                filtered_highs = bearish_highs
+                filtered_lows = bearish_lows
+
+            if bullish_clustered or bearish_clustered:
+                print("  ⚠️ SWING CLUSTERING DETECTED - forcing ranged classification")
+                print(f"     • Bullish clustered: {bullish_clustered}")
+                print(f"     • Bearish clustered: {bearish_clustered}")
+            elif not bullish_valid and not bearish_valid:
+                print("  ⚠️ INSUFFICIENT SWING POINTS for trend classification:")
+                print(f"     • Bullish needs ≥2 highs AND ≥2 lows (has {len(bullish_highs)} highs, {len(bullish_lows)} lows)")
+                print(f"     • Bearish needs ≥2 highs AND ≥2 lows (has {len(bearish_highs)} highs, {len(bearish_lows)} lows)")
+            else:
+                print(f"  🟡 SCORES EQUAL - cannot determine clear direction ({bullish_score} vs {bearish_score})")
+
+            print("  📊 MARKET CLASSIFICATION: RANGED ⚠️ (insufficient evidence)")
+            print(f"  📊 STILL PUBLISHING SWING POINTS: {len(filtered_highs)} highs, {len(filtered_lows)} lows from ranged criteria")
 
         print(
             f"\n📊 Selected {criteria_type} criteria: {len(filtered_highs)} highs, {len(filtered_lows)} lows"
@@ -214,6 +259,7 @@ class DirectionValidator:
             criteria_desc = {
                 "bullish": "no previous higher (higher highs)",
                 "bearish": "no subsequent higher (unbroken resistance)",
+                "ranged": "valid swing points (ranged market)",
             }.get(criteria_type, "selected criteria")
             print(f"\n✅ VALID SWING HIGHS ({criteria_desc}):")
             for i, (idx, price) in enumerate(filtered_highs, 1):
@@ -224,6 +270,7 @@ class DirectionValidator:
             criteria_desc = {
                 "bullish": "no subsequent lower (unbroken support)",
                 "bearish": "no previous lower (lower lows)",
+                "ranged": "valid swing points (ranged market)",
             }.get(criteria_type, "selected criteria")
             print(f"\n✅ VALID SWING LOWS ({criteria_desc}):")
             for i, (idx, price) in enumerate(filtered_lows, 1):
@@ -466,17 +513,34 @@ class DirectionValidator:
             )
             bearish_score = len(bearish_highs) + len(bearish_lows)
 
-            # Select the direction with more valid swings
-            if bullish_score > bearish_score:
-                service_direction = "bullish"
+            # Read actual service result from Redis
+            try:
+                direction_key = f"smc:direction:{symbol}"
+                redis_data = await self.redis_client.get(direction_key)
+                if redis_data:
+                    import json
+                    service_data = json.loads(redis_data)
+                    service_direction = service_data.get('direction', 'unknown')
+                    print(f"   Redis data found: direction={service_direction}")
+                else:
+                    service_direction = "no_data"
+                    print("   No Redis data found for service analysis")
+            except Exception as e:
+                service_direction = "error"
+                print(f"   Error reading Redis: {e}")
+
+            # For compatibility, still set filtered_highs/lows based on manual logic
+            # (this is used for Redis testing if enabled)
+            bullish_valid = len(bullish_highs) >= 2 and len(bullish_lows) >= 2
+            bearish_valid = len(bearish_highs) >= 2 and len(bearish_lows) >= 2
+
+            if bullish_valid and (not bearish_valid or bullish_score > bearish_score):
                 filtered_highs = bullish_highs
                 filtered_lows = bullish_lows
-            elif bearish_score > bullish_score:
-                service_direction = "bearish"
+            elif bearish_valid and (not bullish_valid or bearish_score > bullish_score):
                 filtered_highs = bearish_highs
                 filtered_lows = bearish_lows
             else:
-                service_direction = "ranged"
                 filtered_highs = []
                 filtered_lows = []
 
@@ -502,6 +566,7 @@ class DirectionValidator:
                 stored_data = await self.redis_client.get(redis_key)
 
                 if stored_data:
+                    import json
                     data = json.loads(stored_data)
                     print("✅ Redis data stored successfully")
                     print(f"   Key: {redis_key}")

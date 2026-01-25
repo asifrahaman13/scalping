@@ -331,25 +331,60 @@ class DirectionService:
             f"[{symbol}] Criteria comparison: bullish={bullish_score}, bearish={bearish_score}"
         )
 
-        # Select the direction with more valid swings
-        if bullish_score > bearish_score:
+        # First, log the valid swings that were found
+        self.logger.info(f"[{symbol}] VALID SWINGS FOUND:")
+        self.logger.info(f"   📈 Bullish criteria: {len(bullish_highs)} highs, {len(bullish_lows)} lows")
+        self.logger.info(f"   📉 Bearish criteria: {len(bearish_highs)} highs, {len(bearish_lows)} lows")
+
+        # Check minimum requirements for valid trend classification
+        # Need at least 2 highs AND 2 lows for bullish/bearish classification
+        bullish_valid = len(bullish_highs) >= 2 and len(bullish_lows) >= 2
+        bearish_valid = len(bearish_highs) >= 2 and len(bearish_lows) >= 2
+
+        # Check for swing clustering - if swings are too close, force ranged classification
+        def _detect_swing_clustering(swings: list, threshold_percent: float = 0.5) -> bool:
+            """Detect if swings are clustered too close together."""
+            if len(swings) < 2:
+                return False
+
+            prices = [price for _, price in swings]
+            # Check for any two consecutive swings that are too close
+            for i in range(len(prices) - 1):
+                price1, price2 = prices[i], prices[i + 1]
+                avg_price = (price1 + price2) / 2
+                diff_percent = abs(price2 - price1) / avg_price * 100
+                if diff_percent < threshold_percent:
+                    return True
+            return False
+
+        bullish_clustered = _detect_swing_clustering(bullish_highs) or _detect_swing_clustering(bullish_lows)
+        bearish_clustered = _detect_swing_clustering(bearish_highs) or _detect_swing_clustering(bearish_lows)
+
+        if bullish_clustered:
+            self.logger.warning(f"[{symbol}] BULLISH SWINGS CLUSTERED - too close together for trend classification")
+        if bearish_clustered:
+            self.logger.warning(f"[{symbol}] BEARISH SWINGS CLUSTERED - too close together for trend classification")
+
+        # Select the direction with more valid swings, but only if it meets minimum requirements
+        # and swings are not clustered too close together
+        if bullish_valid and (not bearish_valid or bullish_score > bearish_score) and not bullish_clustered:
             direction = "bullish"
             filtered_highs = bullish_highs
             filtered_lows = bullish_lows
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: BULLISH (bullish criteria fit better: {bullish_score} vs {bearish_score})"
+                f"[{symbol}] MARKET CLASSIFICATION: BULLISH ✅ (meets requirements: {bullish_score} vs {bearish_score})"
             )
             self.logger.debug(
                 f"[{symbol}] Selected bullish swings: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score}"
             )
             self.logger.debug(f"[{symbol}] Bullish filtered_highs: {bullish_highs}")
             self.logger.debug(f"[{symbol}] Bullish filtered_lows: {bullish_lows}")
-        elif bearish_score > bullish_score:
+        elif bearish_valid and (not bullish_valid or bearish_score > bullish_score) and not bearish_clustered:
             direction = "bearish"
             filtered_highs = bearish_highs
             filtered_lows = bearish_lows
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: BEARISH (bearish criteria fit better: {bearish_score} vs {bullish_score})"
+                f"[{symbol}] MARKET CLASSIFICATION: BEARISH ✅ (meets requirements: {bearish_score} vs {bullish_score})"
             )
             self.logger.debug(
                 f"[{symbol}] Selected bearish swings: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score}"
@@ -357,20 +392,41 @@ class DirectionService:
             self.logger.debug(f"[{symbol}] Bearish filtered_highs: {bearish_highs}")
             self.logger.debug(f"[{symbol}] Bearish filtered_lows: {bearish_lows}")
         else:
+            # Neither meets minimum requirements, scores are equal, or swings are clustered
             direction = "ranged"
-            filtered_highs = []
-            filtered_lows = []
-            self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: RANGED (criteria equal: {bullish_score} vs {bearish_score})"
+
+            # For ranged markets, still publish the valid swing points that were found
+            # Use whichever criteria had more points, or combine if similar
+            if bullish_score >= bearish_score:
+                filtered_highs = bullish_highs
+                filtered_lows = bullish_lows
+            else:
+                filtered_highs = bearish_highs
+                filtered_lows = bearish_lows
+
+            # Log the reason for ranged classification
+            if bullish_clustered or bearish_clustered:
+                self.logger.warning(f"[{symbol}] SWING CLUSTERING DETECTED - forcing ranged classification")
+                self.logger.warning(f"   • Bullish clustered: {bullish_clustered}")
+                self.logger.warning(f"   • Bearish clustered: {bearish_clustered}")
+            elif not bullish_valid and not bearish_valid:
+                self.logger.info(f"[{symbol}] INSUFFICIENT SWING POINTS for trend classification:")
+                self.logger.info(f"   ⚠️ Bullish needs ≥2 highs AND ≥2 lows (has {len(bullish_highs)} highs, {len(bullish_lows)} lows)")
+                self.logger.info(f"   ⚠️ Bearish needs ≥2 highs AND ≥2 lows (has {len(bearish_highs)} highs, {len(bearish_lows)} lows)")
+            elif bullish_score == bearish_score:
+                self.logger.info(f"[{symbol}] SCORES EQUAL - cannot determine clear direction:")
+                self.logger.info(f"   📊 Both criteria scored {bullish_score} points")
+            else:
+                self.logger.info(f"[{symbol}] REQUIREMENTS NOT MET for trend classification")
+
+            self.logger.info(f"[{symbol}] MARKET CLASSIFICATION: RANGED ⚠️ (insufficient evidence)")
+            self.logger.info(f"[{symbol}] STILL PUBLISHING SWING POINTS: {len(filtered_highs)} highs, {len(filtered_lows)} lows")
+
+            self.logger.debug(
+                f"[{symbol}] Bullish had: {len(bullish_highs)} highs, {len(bullish_lows)} lows (valid: {bullish_valid})"
             )
             self.logger.debug(
-                f"[{symbol}] No clear direction - scores tied at {bullish_score}"
-            )
-            self.logger.debug(
-                f"[{symbol}] Bullish would have: {len(bullish_highs)} highs, {len(bullish_lows)} lows"
-            )
-            self.logger.debug(
-                f"[{symbol}] Bearish would have: {len(bearish_highs)} highs, {len(bearish_lows)} lows"
+                f"[{symbol}] Bearish had: {len(bearish_highs)} highs, {len(bearish_lows)} lows (valid: {bearish_valid})"
             )
 
         self.logger.debug(
@@ -532,29 +588,9 @@ class DirectionService:
             new_highs = len(direction_data["filtered_highs"])
             new_lows = len(direction_data["filtered_lows"])
 
+            # Always update with latest direction data - no comparison logic
             should_update = True
-            try:
-                existing_data = await self.redis_client.get(redis_key)
-                if existing_data:
-                    existing = json.loads(existing_data)
-                    existing_highs = len(existing.get("filtered_highs", []))
-                    existing_lows = len(existing.get("filtered_lows", []))
-                    existing_total = existing_highs + existing_lows
-                    new_total = new_highs + new_lows
-
-                    # Only update if new data has more swings, or if existing has none
-                    if new_total < existing_total and existing_total > 0:
-                        should_update = False
-                        self.logger.info(
-                            f"[{symbol}] Keeping existing data ({existing_highs}h {existing_lows}l) instead of new data ({new_highs}h {new_lows}l)"
-                        )
-                    elif new_total == existing_total and existing_total > 0:
-                        should_update = False
-                        self.logger.debug(
-                            f"[{symbol}] Keeping existing data (same swing count: {new_total})"
-                        )
-            except Exception as e:
-                self.logger.debug(f"[{symbol}] Error checking existing data: {e}")
+            self.logger.debug(f"[{symbol}] Updating Redis with latest direction data")
 
             if should_update:
                 json_data = json.dumps(direction_data)
