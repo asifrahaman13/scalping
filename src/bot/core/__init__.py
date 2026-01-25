@@ -17,6 +17,8 @@ from bot.core.swing_analysis import (
     detect_swing_clustering,
     apply_bullish_criteria,
     apply_bearish_criteria,
+    count_swing_patterns,
+    analyze_market_structure,
 )
 from bot.core.fvg_analysis import find_fair_value_gaps
 from bot.core.technical_indicators import calculate_atr
@@ -30,6 +32,8 @@ __all__ = [
     "detect_swing_clustering",
     "apply_bullish_criteria",
     "apply_bearish_criteria",
+    "count_swing_patterns",
+    "analyze_market_structure",
     # FVG Analysis
     "find_fair_value_gaps",
     # Technical Indicators

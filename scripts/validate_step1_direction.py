@@ -41,9 +41,11 @@ from bot.services.smart_money.service_a_direction import DirectionService
 # Import core analysis modules (shared logic)
 from bot.core.swing_analysis import (
     find_swing_points,
+    analyze_market_structure,
+    count_swing_patterns,
+    detect_swing_clustering,
     apply_bullish_criteria,
     apply_bearish_criteria,
-    detect_swing_clustering,
 )
 from bot.core.redis_keys import get_direction_key
 
@@ -168,89 +170,70 @@ class DirectionValidator:
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
                 print(f"  Low #{i}: {price:.4f} at candle index {idx}")
 
-        # Apply both bullish and bearish criteria to determine which fits better
-        print("\n🔍 TESTING BULLISH CRITERIA:")
-        bullish_highs, bullish_lows = self._apply_bullish_criteria(
-            df, raw_highs, raw_lows
-        )
+        # Use new HH/HL/LL/LH counting algorithm
+        print("\n🔍 COUNTING SWING PATTERNS (HH/HL/LL/LH):")
+        result = analyze_market_structure(df, min_pattern_count=3, clustering_threshold=0.5)
 
-        print("\n🔍 TESTING BEARISH CRITERIA:")
-        bearish_highs, bearish_lows = self._apply_bearish_criteria(
-            df, raw_highs, raw_lows
-        )
+        pattern_counts = result["pattern_counts"]
+        highs_clustered = result["highs_clustered"]
+        lows_clustered = result["lows_clustered"]
+        direction = result["direction"]
 
-        # Compare which direction has more valid swings
-        bullish_score = len(bullish_highs) + len(bullish_lows)
-        bearish_score = len(bearish_highs) + len(bearish_lows)
+        hh = pattern_counts["HH"]
+        hl = pattern_counts["HL"]
+        ll = pattern_counts["LL"]
+        lh = pattern_counts["LH"]
 
-        # First, log the valid swings that were found
-        print("\n📊 VALID SWINGS FOUND:")
-        print(f"   📈 Bullish criteria: {len(bullish_highs)} highs, {len(bullish_lows)} lows")
-        print(f"   📉 Bearish criteria: {len(bearish_highs)} highs, {len(bearish_lows)} lows")
+        print(f"   📈 Higher Highs (HH): {hh}")
+        print(f"   📈 Higher Lows (HL): {hl}")
+        print(f"   📉 Lower Lows (LL): {ll}")
+        print(f"   📉 Lower Highs (LH): {lh}")
 
-        # Check minimum requirements for valid trend classification
-        # Need at least 2 highs AND 2 lows for bullish/bearish classification
-        bullish_valid = len(bullish_highs) >= 2 and len(bullish_lows) >= 2
-        bearish_valid = len(bearish_highs) >= 2 and len(bearish_lows) >= 2
+        # Log clustering status
+        if highs_clustered:
+            print(f"   ⚠️ Highs are clustered (too close together)")
+        if lows_clustered:
+            print(f"   ⚠️ Lows are clustered (too close together)")
 
-        # Check for swing clustering using core module
-        bullish_clustered = (
-            detect_swing_clustering(bullish_highs) or detect_swing_clustering(bullish_lows)
-        )
-        bearish_clustered = (
-            detect_swing_clustering(bearish_highs) or detect_swing_clustering(bearish_lows)
-        )
+        print("\n📊 MARKET CLASSIFICATION:")
 
-        if bullish_clustered:
-            print("  ⚠️ BULLISH SWINGS CLUSTERED - too close together for trend classification")
-        if bearish_clustered:
-            print("  ⚠️ BEARISH SWINGS CLUSTERED - too close together for trend classification")
-
-        # Select the direction with more valid swings, but only if it meets minimum requirements
-        # and swings are not clustered too close together
-        if bullish_valid and (not bearish_valid or bullish_score > bearish_score) and not bullish_clustered:
-            direction = "bullish"
-            filtered_highs = bullish_highs
-            filtered_lows = bullish_lows
+        # Log classification reason and filter swings based on direction
+        if direction == "bullish":
+            print(f"   ✅ BULLISH (HH={hh}≥3 AND HL={hl}≥3)")
             criteria_type = "bullish"
-            print(f"  ✅ BULLISH criteria selected ({bullish_score} vs {bearish_score}) - meets requirements")
-        elif bearish_valid and (not bullish_valid or bearish_score > bullish_score) and not bearish_clustered:
-            direction = "bearish"
-            filtered_highs = bearish_highs
-            filtered_lows = bearish_lows
+            # Filter using bullish criteria: HH + unbroken lows (HL)
+            filtered_highs, filtered_lows = apply_bullish_criteria(
+                df, raw_highs, raw_lows
+            )
+            print(f"\n📊 Filtered swings (bullish criteria):")
+            print(f"   Higher Highs: {len(filtered_highs)}")
+            print(f"   Higher Lows (unbroken): {len(filtered_lows)}")
+        elif direction == "bearish":
+            print(f"   ✅ BEARISH (LL={ll}≥3 AND LH={lh}≥3)")
             criteria_type = "bearish"
-            print(f"  ✅ BEARISH criteria selected ({bearish_score} vs {bearish_score}) - meets requirements")
-        else:
-            # Neither meets minimum requirements, scores are equal, or swings are clustered
-            direction = "ranged"
+            # Filter using bearish criteria: unbroken highs (LH) + LL
+            filtered_highs, filtered_lows = apply_bearish_criteria(
+                df, raw_highs, raw_lows
+            )
+            print(f"\n📊 Filtered swings (bearish criteria):")
+            print(f"   Lower Highs (unbroken): {len(filtered_highs)}")
+            print(f"   Lower Lows: {len(filtered_lows)}")
+        elif direction == "ranged":
+            print(f"   ⚠️ RANGED (highs AND lows both clustered)")
             criteria_type = "ranged"
-
-            # For ranged markets, still publish the valid swing points that were found
-            # Use whichever criteria had more points
-            if bullish_score >= bearish_score:
-                filtered_highs = bullish_highs
-                filtered_lows = bullish_lows
-            else:
-                filtered_highs = bearish_highs
-                filtered_lows = bearish_lows
-
-            if bullish_clustered or bearish_clustered:
-                print("  ⚠️ SWING CLUSTERING DETECTED - forcing ranged classification")
-                print(f"     • Bullish clustered: {bullish_clustered}")
-                print(f"     • Bearish clustered: {bearish_clustered}")
-            elif not bullish_valid and not bearish_valid:
-                print("  ⚠️ INSUFFICIENT SWING POINTS for trend classification:")
-                print(f"     • Bullish needs ≥2 highs AND ≥2 lows (has {len(bullish_highs)} highs, {len(bullish_lows)} lows)")
-                print(f"     • Bearish needs ≥2 highs AND ≥2 lows (has {len(bearish_highs)} highs, {len(bearish_lows)} lows)")
-            else:
-                print(f"  🟡 SCORES EQUAL - cannot determine clear direction ({bullish_score} vs {bearish_score})")
-
-            print("  📊 MARKET CLASSIFICATION: RANGED ⚠️ (insufficient evidence)")
-            print(f"  📊 STILL PUBLISHING SWING POINTS: {len(filtered_highs)} highs, {len(filtered_lows)} lows from ranged criteria")
-
-        print(
-            f"\n📊 Selected {criteria_type} criteria: {len(filtered_highs)} highs, {len(filtered_lows)} lows"
-        )
+            # For ranged markets, use raw swings
+            filtered_highs = raw_highs
+            filtered_lows = raw_lows
+            print(f"\n📊 Using raw swings (ranged): {len(filtered_highs)} highs, {len(filtered_lows)} lows")
+        else:  # undecided
+            print(f"   ⚠️ UNDECIDED (insufficient pattern evidence)")
+            print(f"      Need: HH≥3 AND HL≥3 for bullish, OR LL≥3 AND LH≥3 for bearish")
+            print(f"      Got: HH={hh}, HL={hl}, LL={ll}, LH={lh}")
+            criteria_type = "undecided"
+            # For undecided markets, use raw swings
+            filtered_highs = raw_highs
+            filtered_lows = raw_lows
+            print(f"\n📊 Using raw swings (undecided): {len(filtered_highs)} highs, {len(filtered_lows)} lows")
 
         # Print valid swing highs and lows based on selected criteria
         if filtered_highs:

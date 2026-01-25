@@ -220,3 +220,110 @@ def filter_swings_by_structure(
     else:
         # For ranged or unknown, return raw swings
         return swing_highs, swing_lows
+
+
+def count_swing_patterns(
+    swing_highs: List[Tuple[int, float]],
+    swing_lows: List[Tuple[int, float]],
+) -> dict:
+    """
+    Count Higher Highs (HH), Higher Lows (HL), Lower Lows (LL), Lower Highs (LH).
+
+    Compares consecutive swing points to identify market structure patterns.
+
+    Args:
+        swing_highs: List of (index, price) tuples for swing highs
+        swing_lows: List of (index, price) tuples for swing lows
+
+    Returns:
+        Dictionary with counts: {"HH": int, "LH": int, "HL": int, "LL": int}
+    """
+    hh_count = 0  # Higher Highs
+    lh_count = 0  # Lower Highs
+    hl_count = 0  # Higher Lows
+    ll_count = 0  # Lower Lows
+
+    # Count Higher Highs and Lower Highs
+    for i in range(1, len(swing_highs)):
+        prev_high = float(swing_highs[i - 1][1])
+        curr_high = float(swing_highs[i][1])
+        if curr_high > prev_high:
+            hh_count += 1
+        elif curr_high < prev_high:
+            lh_count += 1
+
+    # Count Higher Lows and Lower Lows
+    for i in range(1, len(swing_lows)):
+        prev_low = float(swing_lows[i - 1][1])
+        curr_low = float(swing_lows[i][1])
+        if curr_low > prev_low:
+            hl_count += 1
+        elif curr_low < prev_low:
+            ll_count += 1
+
+    return {"HH": hh_count, "LH": lh_count, "HL": hl_count, "LL": ll_count}
+
+
+def analyze_market_structure(
+    df: pd.DataFrame,
+    min_pattern_count: int = 3,
+    clustering_threshold: float = 0.5,
+) -> dict:
+    """
+    Analyze market structure using HH/HL/LL/LH pattern counting.
+
+    Algorithm:
+    1. Detect swings
+    2. Count HH / HL / LL / LH
+    3. If HH >= min_count AND HL >= min_count → BULLISH
+    4. Else if LL >= min_count AND LH >= min_count → BEARISH
+    5. Else:
+       - if highs_clustered AND lows_clustered → RANGED
+       - else → UNDECIDED
+
+    Args:
+        df: DataFrame with OHLCV data
+        min_pattern_count: Minimum count required for bullish/bearish (default: 3)
+        clustering_threshold: Percentage threshold for clustering detection (default: 0.5%)
+
+    Returns:
+        Dictionary with:
+        - direction: "bullish", "bearish", "ranged", or "undecided"
+        - swing_highs: List of detected swing highs
+        - swing_lows: List of detected swing lows
+        - pattern_counts: {"HH": int, "LH": int, "HL": int, "LL": int}
+        - highs_clustered: bool
+        - lows_clustered: bool
+    """
+    # Step 1: Detect swings
+    swing_highs, swing_lows = find_swing_points(df)
+
+    # Step 2: Count HH / HL / LL / LH
+    pattern_counts = count_swing_patterns(swing_highs, swing_lows)
+    hh = pattern_counts["HH"]
+    hl = pattern_counts["HL"]
+    ll = pattern_counts["LL"]
+    lh = pattern_counts["LH"]
+
+    # Check clustering
+    highs_clustered = detect_swing_clustering(swing_highs, clustering_threshold)
+    lows_clustered = detect_swing_clustering(swing_lows, clustering_threshold)
+
+    # Step 3-5: Determine direction
+    if hh >= min_pattern_count and hl >= min_pattern_count:
+        direction = "bullish"
+    elif ll >= min_pattern_count and lh >= min_pattern_count:
+        direction = "bearish"
+    elif highs_clustered and lows_clustered:
+        direction = "ranged"
+    else:
+        direction = "undecided"
+
+    return {
+        "direction": direction,
+        "swing_highs": swing_highs,
+        "swing_lows": swing_lows,
+        "pattern_counts": pattern_counts,
+        "highs_clustered": highs_clustered,
+        "lows_clustered": lows_clustered,
+    }
