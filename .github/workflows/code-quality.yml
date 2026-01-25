@@ -1,0 +1,113 @@
+name: Code Quality
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  # Code formatting and linting
+  format-and-lint:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    - name: Install Python code quality tools
+      run: |
+        pip install black isort ruff
+
+    - name: Check Python code formatting with Black
+      run: |
+        black --check --diff src/
+
+    - name: Check Python import sorting with isort
+      run: |
+        isort --check-only --diff src/
+
+    - name: Run Ruff linting
+      run: |
+        ruff check src/
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        cache-dependency-path: src/ui/package-lock.json
+
+    - name: Install Node.js dependencies
+      run: |
+        cd src/ui
+        npm ci
+
+    - name: Check Node.js code formatting
+      run: |
+        cd src/ui
+        npm run format:check
+
+    - name: Run Node.js linting
+      run: |
+        cd src/ui
+        npm run lint
+
+  # Documentation check
+  docs-check:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Check documentation files
+      run: |
+        # Check if README exists
+        if [ ! -f "README.md" ]; then
+          echo "❌ README.md is missing"
+          exit 1
+        fi
+
+        # Check if CONTRIBUTING.md exists
+        if [ ! -f "CONTRIBUTING.md" ]; then
+          echo "❌ CONTRIBUTING.md is missing"
+          exit 1
+        fi
+
+        # Check if Docker documentation exists
+        if [ ! -f "docs/DOCKER_README.md" ]; then
+          echo "❌ Docker documentation is missing"
+          exit 1
+        fi
+
+        echo "✅ All required documentation files are present"
+
+  # License and copyright check
+  license-check:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Check license file
+      run: |
+        if [ ! -f "LICENSE" ]; then
+          echo "❌ LICENSE file is missing"
+          exit 1
+        fi
+
+        echo "✅ LICENSE file exists"
+
+    - name: Check copyright notices
+      run: |
+        # Check main source files for copyright
+        find src/ -name "*.py" -o -name "*.ts" -o -name "*.tsx" -o -name "*.js" | head -5 | xargs grep -l "Copyright\|©" || echo "⚠️  Some files may be missing copyright notices"
+
+        echo "✅ Copyright check completed"

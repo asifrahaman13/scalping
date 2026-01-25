@@ -23,6 +23,7 @@ interface TradeRecord {
   risk_reward_ratio?: number;
   tp_distance?: number;
   sl_distance?: number;
+  ideal_risk_reward_ratio?: number;
   position_status?: string;
   order_id?: string;
   comment?: string;
@@ -160,6 +161,40 @@ export default function TradeDashboard() {
     }
   };
 
+  const updateIdealRR = async (tradeId: string, idealRR: number | undefined) => {
+    try {
+      // Optimistic update - update UI immediately
+      setTrades(prevTrades =>
+        prevTrades.map(trade =>
+          trade._id === tradeId
+            ? { ...trade, ideal_risk_reward_ratio: idealRR }
+            : trade
+        )
+      );
+
+      const response = await fetch(`/api/trades/${tradeId}/ideal-rr`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ideal_risk_reward_ratio: idealRR }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Failed to update ideal R:R: ${response.status} - ${errorText}`);
+      }
+
+      // Success - data is already updated in UI
+      console.log(`Updated ideal R:R for trade ${tradeId}: ${idealRR}`);
+    } catch (err) {
+      console.error('Error updating ideal R:R:', err);
+      // Revert optimistic update on error
+      // Note: In a real app, you'd want to show an error message to the user
+      // and possibly revert the local state
+    }
+  };
+
   const handlePageChange = (page: number) => {
     setCurrentPage(page);
   };
@@ -255,7 +290,10 @@ export default function TradeDashboard() {
                           POI Zone
                         </th>
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-24">
-                          Risk/Reward
+                          Actual R:R
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-20">
+                          Ideal R:R
                         </th>
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-24">
                           Market Structure
@@ -347,6 +385,22 @@ export default function TradeDashboard() {
                                 'N/A'
                               )}
                             </div>
+                          </td>
+                          <td className="px-4 py-4">
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={trade.ideal_risk_reward_ratio || ''}
+                              onChange={(e) => {
+                                const value = e.target.value;
+                                const numValue = value === '' ? undefined : parseFloat(value);
+                                if (numValue === undefined || (!isNaN(numValue) && numValue >= 0)) {
+                                  updateIdealRR(trade._id, numValue);
+                                }
+                              }}
+                              placeholder="2.0"
+                              className="w-16 px-2 py-1 text-xs border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 hover:border-gray-400 transition-colors"
+                            />
                           </td>
                           <td className="px-4 py-4">
                             {(() => {

@@ -403,8 +403,7 @@ trade/
 │       ├── exchange/        # Exchange integration
 │       │   ├── coindcx_api.py
 │       │   └── order_manager.py
-│       ├── strategies/      # Trading strategies
-│       │   └── scalping_strategy.py
+# Trading strategies implemented directly in services
 │       ├── backtesting/     # Backtesting engine
 │       │   ├── backtester.py
 │       │   └── shared_balance.py

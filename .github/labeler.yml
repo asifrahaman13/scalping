@@ -1,0 +1,95 @@
+# PR Labeler Configuration
+# Automatically labels PRs based on file changes and branch names
+
+# Branch-based labels
+'branch:feature':
+  - head-branch: ['^feature/', '^feat/']
+
+'branch:bugfix':
+  - head-branch: ['^fix/', '^bug/', '^hotfix/']
+
+'branch:documentation':
+  - head-branch: ['^docs/', '^documentation/']
+
+'branch:refactor':
+  - head-branch: ['^refactor/', '^refactoring/']
+
+# File-based labels
+'backend':
+  - changed-files:
+    - any-glob-to-any-file:
+      - 'src/**/*.py'
+      - 'requirements.txt'
+      - 'Dockerfile.backend'
+
+'frontend':
+  - changed-files:
+    - any-glob-to-any-file:
+      - 'src/ui/**/*'
+      - 'src/ui/package*.json'
+      - 'Dockerfile.frontend'
+
+'docker':
+  - changed-files:
+    - any-glob-to-any-file:
+      - 'Dockerfile*'
+      - 'docker-compose*.yml'
+      - '.dockerignore'
+      - 'nginx.conf'
+
+'ci-cd':
+  - changed-files:
+    - any-glob-to-any-file:
+      - '.github/**/*'
+      - 'run-docker.sh'
+
+'documentation':
+  - changed-files:
+    - any-glob-to-any-file:
+      - '**/*.md'
+      - 'docs/**/*'
+
+'trading-logic':
+  - changed-files:
+    - any-glob-to-any-file:
+      - 'src/bot/services/smart_money/**/*.py'
+
+'ui-components':
+  - changed-files:
+    - any-glob-to-any-file:
+      - 'src/ui/app/components/**/*.tsx'
+      - 'src/ui/app/components/**/*.ts'
+
+'api':
+  - changed-files:
+    - any-glob-to-any-file:
+      - 'src/ui/app/api/**/*.ts'
+
+# Size-based labels
+'size:small':
+  - changed-files:
+    - any-glob-to-any-file: ['**/*']
+    - all-globs-to-all-files: ['!**/*']
+  - changed-files:
+    - any-glob-to-any-file: ['**/*']
+    - any-glob-to-any-file: ['!**/*']
+
+'size:medium':
+  - changed-files:
+    - any-glob-to-any-file: ['**/*']
+    - all-globs-to-all-files: ['!**/*']
+
+'size:large':
+  - changed-files:
+    - any-glob-to-any-file: ['**/*']
+    - all-globs-to-all-files: ['!**/*']
+
+# Priority labels
+'priority:high':
+  - head-branch: ['^hotfix/', '^urgent/']
+
+'priority:medium':
+  - head-branch: ['^feature/', '^enhancement/']
+
+'priority:low':
+  - head-branch: ['^chore/', '^docs/']

@@ -1,0 +1,181 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  # Backend Testing and Linting
+  backend-test:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    - name: Cache pip dependencies
+      uses: actions/cache@v3
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+        restore-keys: |
+          ${{ runner.os }}-pip-
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install pytest pytest-asyncio ruff
+
+    - name: Run linting (Ruff)
+      run: |
+        ruff check src/
+        ruff format --check src/
+
+    - name: Run tests
+      run: |
+        # Add test commands here when tests are added
+        echo "No tests defined yet - skipping"
+
+    - name: Type checking (if mypy is added)
+      run: |
+        # mypy src/ --ignore-missing-imports
+        echo "Type checking skipped - add mypy for type checking"
+
+  # Frontend Testing and Linting
+  frontend-test:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        cache-dependency-path: src/ui/package-lock.json
+
+    - name: Install dependencies
+      run: |
+        cd src/ui
+        npm ci
+
+    - name: Run linting and formatting
+      run: |
+        cd src/ui
+        npm run lint
+        npm run format:check
+
+    - name: Run tests
+      run: |
+        cd src/ui
+        npm test -- --watchAll=false --passWithNoTests
+
+    - name: Build application
+      run: |
+        cd src/ui
+        npm run build
+
+  # Docker Build Test
+  docker-build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Build backend Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        file: ./Dockerfile.backend
+        push: false
+        tags: smart-money-backend:test
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Build frontend Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        file: ./Dockerfile.frontend
+        push: false
+        tags: smart-money-frontend:test
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+  # Security Scan
+  security-scan:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+
+    - name: Upload Trivy scan results
+      uses: github/codeql-action/upload-sarif@v2
+      if: always()
+      with:
+        sarif_file: 'trivy-results.sarif'
+
+  # Code Quality Checks
+  code-quality:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    - name: Install code quality tools
+      run: |
+        pip install black isort flake8 bandit safety
+
+    - name: Run Black code formatting check
+      run: |
+        black --check --diff src/
+
+    - name: Run isort import sorting check
+      run: |
+        isort --check-only --diff src/
+
+    - name: Run flake8 linting
+      run: |
+        flake8 src/ --count --select=E9,F63,F7,F82 --show-source --statistics
+        flake8 src/ --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+
+    - name: Run Bandit security linter
+      run: |
+        bandit -r src/ -f json -o bandit-report.json || true
+
+    - name: Run Safety vulnerability check
+      run: |
+        safety check --json > safety-report.json || true
+
+    - name: Upload code quality reports
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: code-quality-reports
+        path: |
+          bandit-report.json
+          safety-report.json
