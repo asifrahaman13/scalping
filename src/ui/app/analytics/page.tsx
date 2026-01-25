@@ -3,9 +3,19 @@
 import { useState, useEffect } from 'react';
 import TradeSummaryChart from '../components/TradeSummaryChart';
 import BalanceDisplay from '../components/BalanceDisplay';
+import WinLossStreakChart from '../components/WinLossStreakChart';
+import TradeSequenceChart from '../components/TradeSequenceChart';
 
 interface TradeRecord {
   _id: string;
+  timestamp: string;
+  symbol?: string;
+  direction?: string;
+  entry_price?: number;
+  stop_loss_price?: number;
+  take_profit_price?: number;
+  quantity?: number;
+  trade_value_usdt?: number;
   position_status?: string;
 }
 
@@ -129,7 +139,7 @@ export default function AnalyticsPage() {
               className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
                 syncing || loading
                   ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                  : 'bg-blue-500 text-white hover:bg-blue-600'
+                  : 'bg-blue-500 text-white hover:bg-blue-600 cursor-pointer'
               }`}
             >
               {syncing ? (
@@ -169,6 +179,11 @@ export default function AnalyticsPage() {
           </div>
         </div>
 
+        {/* Trade Sequence Chart - Individual trades as bars (TOP) */}
+        <div className="mb-6">
+          <TradeSequenceChart trades={trades} />
+        </div>
+
         {/* Analytics Content */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <TradeSummaryChart
@@ -178,6 +193,11 @@ export default function AnalyticsPage() {
             openPositions={analytics.openPositions}
           />
           <BalanceDisplay />
+        </div>
+
+        {/* Win/Loss by Day Chart - Full Width */}
+        <div className="mt-6">
+          <WinLossStreakChart trades={trades} />
         </div>
       </div>
     </div>
