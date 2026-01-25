@@ -301,7 +301,7 @@ export default function TradeDashboard() {
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-20">
                           Position Status
                         </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-72">
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider min-w-[400px]">
                           Comment
                         </th>
                       </tr>
@@ -465,13 +465,24 @@ export default function TradeDashboard() {
                             </div>
                           </td>
                           <td className="px-4 py-4">
-                            <textarea
-                              value={trade.comment || ''}
-                              onChange={(e) => updateTradeComment(trade._id, e.target.value)}
-                              placeholder="Add detailed trading notes, strategy analysis, lessons learned..."
-                              className="w-full min-h-[80px] text-sm px-3 py-2 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500 resize-none leading-relaxed"
-                              rows={4}
-                            />
+                            <div className="relative group">
+                              <textarea
+                                value={trade.comment || ''}
+                                onChange={(e) => updateTradeComment(trade._id, e.target.value)}
+                                placeholder="Add notes: strategy, patterns, lessons learned..."
+                                className="w-full min-h-[100px] text-sm px-4 py-3 bg-gray-50 border border-gray-200 rounded-lg 
+                                  hover:border-gray-300 hover:bg-white
+                                  focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 focus:bg-white
+                                  resize-y leading-relaxed placeholder-gray-400
+                                  transition-all duration-200 ease-in-out"
+                                rows={4}
+                              />
+                              <div className="absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                                <span className="text-xs text-gray-400">
+                                  {(trade.comment || '').length > 0 ? `${(trade.comment || '').length} chars` : ''}
+                                </span>
+                              </div>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -493,7 +504,7 @@ export default function TradeDashboard() {
                       <button
                         onClick={() => handlePageChange(pagination.currentPage - 1)}
                         disabled={!pagination.hasPrevPage}
-                        className="px-3 py-2 text-sm font-medium text-gray-500 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200"
+                        className="px-3 py-2 text-sm font-medium text-gray-500 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors duration-200"
                       >
                         Previous
                       </button>
@@ -508,7 +519,7 @@ export default function TradeDashboard() {
                             <button
                               key={pageNum}
                               onClick={() => handlePageChange(pageNum)}
-                              className={`px-3 py-2 text-sm font-medium rounded-md transition-colors duration-200 ${
+                              className={`px-3 py-2 text-sm font-medium rounded-md cursor-pointer transition-colors duration-200 ${
                                 pageNum === pagination.currentPage
                                   ? 'text-blue-600 bg-blue-50 border border-blue-300'
                                   : 'text-gray-500 bg-white border border-gray-300 hover:bg-gray-50'
@@ -523,7 +534,7 @@ export default function TradeDashboard() {
                       <button
                         onClick={() => handlePageChange(pagination.currentPage + 1)}
                         disabled={!pagination.hasNextPage}
-                        className="px-3 py-2 text-sm font-medium text-gray-500 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200"
+                        className="px-3 py-2 text-sm font-medium text-gray-500 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors duration-200"
                       >
                         Next
                       </button>
