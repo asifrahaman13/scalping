@@ -73,9 +73,15 @@ class ExecutionService:
         )
         # Wick validation applied to previous N candles + failed auction check
         self.min_wick_ratio = smc_config.get("min_wick_ratio", 0.2)
+        self.strong_wick_ratio = smc_config.get(
+            "strong_wick_ratio", 0.3
+        )  # Strong wick ratio for Candle A (30% of range)
         self.wick_respect_candles = smc_config.get(
-            "wick_respect_candles", 5
-        )  # Number of candles that must respect wick level
+            "wick_respect_candles", 10
+        )  # Number of candles BEFORE Candle A that must respect swing level
+        self.failed_auction_candles = smc_config.get(
+            "failed_auction_candles", 3
+        )  # Number of candles from LATEST going back that must respect swing level
         self.confirmation_margin_percent = smc_config.get(
             "confirmation_margin_percent", 0.0015
         )
@@ -244,33 +250,41 @@ class ExecutionService:
             self.logger.error(f"Error getting active symbols: {e}")
             return []
 
-    def _check_reversal_pattern(
+    def _check_swing_point_pattern(
         self,
         candle_a,
-        candle_b,
         direction,
         df,
         symbol: str,
         poi_low: float,
         poi_high: float,
     ):
-        """Check if two specific candles form a valid reversal pattern with wick validation
+        """Check if Candle A forms a valid swing point with all candles respecting it.
 
-        Bullish reversal (LONG): Candle A is swing low with previous N candles respecting
-        wick bottom + tolerance, Candle B bullish closing above Candle A high.
+        Bullish reversal (LONG): Candle A is swing low with:
+        - Strong lower wick (rejection from support)
+        - Body not below support zone
+        - Previous N candles respecting the swing low
+        - All subsequent candles respecting the swing low (failed auction)
+        - Latest candle closing above support zone (breakout confirmation)
 
-        Bearish reversal (SHORT): Candle A is swing high with previous N candles respecting
-        wick top - tolerance, Candle B bearish closing below Candle A low.
-        
-        N = wick_respect_candles from config (default: 5)
+        Bearish reversal (SHORT): Candle A is swing high with:
+        - Strong upper wick (rejection from resistance)
+        - Body not above resistance zone
+        - Previous N candles respecting the swing high
+        - All subsequent candles respecting the swing high (failed auction)
+        - Latest candle closing below resistance zone (breakout confirmation)
+
+        N = wick_respect_candles from config (default: 10)
         """
+        candle_a_idx = df.index.get_loc(candle_a.name)
 
         if direction == "bullish":
             self.logger.debug(
-                f"[{symbol}] Checking BULLISH pattern: A(idx:{df.index.get_loc(candle_a.name)}) B(idx:{df.index.get_loc(candle_b.name)})"
+                f"[{symbol}] Checking BULLISH swing point: A(idx:{candle_a_idx})"
             )
 
-            # Step 1: Calculate wick metrics (Candle A can be any direction)
+            # Step 1: Calculate wick metrics
             candle_a_range = candle_a["high"] - candle_a["low"]
             if candle_a_range == 0:
                 self.logger.debug(
@@ -284,131 +298,132 @@ class ExecutionService:
             )
             lower_wick_ratio = candle_a_lower_wick / candle_a_range
 
-            # Candle A should have some lower wick (>min_wick_ratio of range is acceptable for swing lows)
-            if (
-                lower_wick_ratio < self.min_wick_ratio
-            ):  # Not enough lower wick to be a swing low
+            # Step 1a: Strong wick validation
+            if lower_wick_ratio < self.strong_wick_ratio:
                 self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 1: Candle A wick ratio {lower_wick_ratio:.3f} < {self.min_wick_ratio} (wick: {candle_a_lower_wick:.6f}, range: {candle_a_range:.6f})"
+                    f"[{symbol}] Pattern FAILED at Step 1a (Strong Wick): lower wick ratio {lower_wick_ratio:.3f} < {self.strong_wick_ratio}"
                 )
                 return None
 
-            # Step 1.5: Swing validation - previous N candles must respect wick levels
-            candle_a_idx = df.index.get_loc(candle_a.name)
-            lookback_start = max(
-                0, candle_a_idx - self.wick_respect_candles
-            )  # Look back N candles before Candle A
-
             self.logger.debug(
-                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1}, {self.wick_respect_candles} candles)"
+                f"[{symbol}] Step 1a PASSED: Strong lower wick ({lower_wick_ratio:.3f} >= {self.strong_wick_ratio})"
             )
 
-            # Calculate wick bottom level with tolerance for validation
-            wick_bottom_level = candle_a["low"] + candle_a_lower_wick
-            wick_respect_level = wick_bottom_level * (1 + self.wick_respect_tolerance)
+            # Step 1b: Candle A body must NOT be below support zone
+            candle_a_close = candle_a["close"]
+            if candle_a_close < poi_low:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 1b (Body Position): close {candle_a_close:.6f} < zone low {poi_low:.6f}"
+                )
+                return None
 
             self.logger.debug(
-                f"[{symbol}] Wick bottom level: {wick_bottom_level:.6f}, Respect level (+{self.wick_respect_tolerance * 100:.1f}%): {wick_respect_level:.6f}"
+                f"[{symbol}] Step 1b PASSED: Candle A close {candle_a_close:.6f} >= zone low {poi_low:.6f}"
+            )
+
+            # Step 2: Swing validation - previous N candles must respect swing level
+            lookback_start = max(0, candle_a_idx - self.wick_respect_candles)
+            failed_auction_level = candle_a["low"] * (1 - self.wick_respect_tolerance)
+
+            self.logger.debug(
+                f"[{symbol}] Step 2: Checking {candle_a_idx - lookback_start} candles BEFORE Candle A (idx {lookback_start} to {candle_a_idx - 1})"
+            )
+            self.logger.debug(
+                f"[{symbol}] Swing level: {candle_a['low']:.6f}, Failed auction level: {failed_auction_level:.6f}"
             )
 
             for check_idx in range(lookback_start, candle_a_idx):
                 check_candle = df.iloc[check_idx]
-
-                # Check swing low validity
-                swing_low_diff = check_candle["low"] - candle_a["low"]
                 if check_candle["low"] < candle_a["low"]:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 1.5: Candle {check_idx} breaks swing low (low: {check_candle['low']:.6f} < A.low: {candle_a['low']:.6f}, diff: {swing_low_diff:.6f})"
-                    )
-                    return None  # Not a valid swing low
-
-                # Check wick respect
-                wick_diff = check_candle["low"] - wick_respect_level
-                if check_candle["low"] < wick_respect_level:
-                    self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 1.5: Candle {check_idx} violates wick respect (low: {check_candle['low']:.6f} < respect_level: {wick_respect_level:.6f}, diff: {wick_diff:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks swing low ({check_candle['low']:.6f} < {candle_a['low']:.6f})"
                     )
                     return None
 
-            # Step 2: Candle B should be strong bullish candle that closes above Candle A's high
-            if candle_b["close"] <= candle_b["open"]:
-                self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 2: Candle B not bullish (O:{candle_b['open']:.6f} <= C:{candle_b['close']:.6f})"
-                )
-                return None  # Candle B not bullish
+            self.logger.debug(f"[{symbol}] Step 2 PASSED: All prior candles respect swing low")
 
-            # Calculate configured percentage above Candle A's high for confirmation
-            confirmation_level = candle_a["high"] * (
-                1 + self.confirmation_margin_percent
-            )
-            close_distance = candle_b["close"] - confirmation_level
+            # Step 3: Failed auction check - last N candles from LATEST must respect swing level
+            check_start_idx = max(candle_a_idx + 1, len(df) - self.failed_auction_candles)
+            candles_to_check = len(df) - check_start_idx
 
             self.logger.debug(
-                f"[{symbol}] Step 2: Candle B close: {candle_b['close']:.6f}, Required: {confirmation_level:.6f} (+{self.confirmation_margin_percent * 100:.1f}%), Distance: {close_distance:.6f}"
+                f"[{symbol}] Step 3: Checking last {candles_to_check} candles (idx {check_start_idx} to {len(df) - 1})"
             )
 
-            if candle_b["close"] <= confirmation_level:
-                self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 2: Candle B close {candle_b['close']:.6f} not above required level {confirmation_level:.6f} (short by {-close_distance:.6f})"
-                )
-                return None  # Didn't close high enough above Candle A's high
-
-            # Step 3: Failed auction check - Candle B and subsequent candles must respect swing level
-            candle_b_idx = df.index.get_loc(candle_b.name)
-            failed_auction_level = candle_a["low"] * (1 - self.wick_respect_tolerance)
-
-            self.logger.debug(
-                f"[{symbol}] Step 3: Failed auction check from Candle B (idx:{candle_b_idx}) to latest candle"
-            )
-            self.logger.debug(
-                f"[{symbol}] Failed auction level: {failed_auction_level:.6f} (Candle A low - {self.wick_respect_tolerance * 100:.1f}%)"
-            )
-
-            # Check all candles from Candle B to the end of the dataframe
-            for check_idx in range(candle_b_idx, len(df)):
+            for check_idx in range(check_start_idx, len(df)):
                 check_candle = df.iloc[check_idx]
-                if check_idx == candle_b_idx:
-                    continue  # Skip Candle B itself
-
-                # For bullish patterns, subsequent candles should not break below the swing level
                 if check_candle["low"] < failed_auction_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke failed auction level "
-                        f"(low: {check_candle['low']:.6f} < level: {failed_auction_level:.6f}, diff: {failed_auction_level - check_candle['low']:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke swing level ({check_candle['low']:.6f} < {failed_auction_level:.6f})"
                     )
-                    return None  # Failed auction - pattern invalidated
+                    return None
+
+            self.logger.debug(f"[{symbol}] Step 3 PASSED: Last {candles_to_check} candles respect swing low")
+
+            # Step 3.5: 50% Body Respect - ALL candles after Candle A must have lows >= 50% of Candle A body
+            body_midpoint = (candle_a["open"] + candle_a["close"]) / 2
 
             self.logger.debug(
-                f"[{symbol}] Step 3 PASSED: No candles broke failed auction level"
+                f"[{symbol}] Step 3.5: Checking ALL candles after A (idx {candle_a_idx + 1} to {len(df) - 1}) respect 50% body level {body_midpoint:.6f}"
             )
 
-            # Pattern detected - LONG entry (bullish reversal confirmed)
-            # Calculate risk distance from pattern, will apply to live price later
-            pattern_sl = poi_low  # SL at lower boundary of support zone
+            for check_idx in range(candle_a_idx + 1, len(df)):
+                check_candle = df.iloc[check_idx]
+                if check_candle["low"] < body_midpoint:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 3.5: Candle {check_idx} low ({check_candle['low']:.6f}) < 50% body level ({body_midpoint:.6f})"
+                    )
+                    return None
+
+            self.logger.debug(f"[{symbol}] Step 3.5 PASSED: All candles after A respect 50% body level")
+
+            # Step 4: Zone breakout confirmation - latest candle must close above support zone
+            latest_candle = df.iloc[-1]
+            latest_close = latest_candle["close"]
+            if latest_close <= poi_high:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 4 (Zone Breakout): latest close {latest_close:.6f} <= zone high {poi_high:.6f}"
+                )
+                return None
+
+            self.logger.debug(
+                f"[{symbol}] Step 4 PASSED: Latest close {latest_close:.6f} > zone high {poi_high:.6f} (bullish breakout)"
+            )
+
+            # Pattern detected - LONG entry
+            pattern_sl = poi_low
 
             result = {
                 "direction": "long",
-                "pattern_sl_price": pattern_sl,  # SL level from zone boundary
+                "pattern_sl_price": pattern_sl,
+                "swing_candle": {
+                    "timestamp": str(candle_a.name),
+                    "open": float(candle_a["open"]),
+                    "high": float(candle_a["high"]),
+                    "low": float(candle_a["low"]),
+                    "close": float(candle_a["close"]),
+                    "volume": float(candle_a["volume"]),
+                },
                 "pattern_candle": {
-                    "timestamp": str(candle_b.name),
-                    "open": float(candle_b["open"]),
-                    "high": float(candle_b["high"]),
-                    "low": float(candle_b["low"]),
-                    "close": float(candle_b["close"]),
-                    "volume": float(candle_b["volume"]),
+                    "timestamp": str(latest_candle.name),
+                    "open": float(latest_candle["open"]),
+                    "high": float(latest_candle["high"]),
+                    "low": float(latest_candle["low"]),
+                    "close": float(latest_candle["close"]),
+                    "volume": float(latest_candle["volume"]),
                 },
             }
             self.logger.debug(
-                f"[{symbol}] BULLISH PATTERN VALIDATION SUCCESSFUL - SL: {pattern_sl:.6f}"
+                f"[{symbol}] BULLISH SWING POINT VALIDATION SUCCESSFUL - SL: {pattern_sl:.6f}"
             )
             return result
 
         elif direction == "bearish":
             self.logger.debug(
-                f"[{symbol}] Checking BEARISH pattern: A(idx:{df.index.get_loc(candle_a.name)}) B(idx:{df.index.get_loc(candle_b.name)})"
+                f"[{symbol}] Checking BEARISH swing point: A(idx:{candle_a_idx})"
             )
 
-            # Step 1: Calculate wick metrics (Candle A can be any direction)
+            # Step 1: Calculate wick metrics
             candle_a_range = candle_a["high"] - candle_a["low"]
             if candle_a_range == 0:
                 self.logger.debug(
@@ -416,125 +431,130 @@ class ExecutionService:
                 )
                 return None
 
-            # Calculate upper wick for validation
+            # Calculate upper wick (for swing high validation)
             candle_a_upper_wick = candle_a["high"] - max(
                 candle_a["open"], candle_a["close"]
             )
             upper_wick_ratio = candle_a_upper_wick / candle_a_range
 
-            if upper_wick_ratio < self.min_wick_ratio:  # Not enough upper wick
+            # Step 1a: Strong wick validation
+            if upper_wick_ratio < self.strong_wick_ratio:
                 self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 1: Candle A wick ratio {upper_wick_ratio:.3f} < {self.min_wick_ratio} (wick: {candle_a_upper_wick:.6f}, range: {candle_a_range:.6f})"
+                    f"[{symbol}] Pattern FAILED at Step 1a (Strong Wick): upper wick ratio {upper_wick_ratio:.3f} < {self.strong_wick_ratio}"
                 )
                 return None
 
-            # Step 1.5: Swing validation - previous N candles must respect wick levels
-            candle_a_idx = df.index.get_loc(candle_a.name)
-            lookback_start = max(
-                0, candle_a_idx - self.wick_respect_candles
-            )  # Look back N candles before Candle A
-
             self.logger.debug(
-                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1}, {self.wick_respect_candles} candles)"
+                f"[{symbol}] Step 1a PASSED: Strong upper wick ({upper_wick_ratio:.3f} >= {self.strong_wick_ratio})"
             )
 
-            # Calculate wick top level with tolerance for validation
-            wick_top_level = candle_a["high"] - candle_a_upper_wick
-            wick_respect_level = wick_top_level * (1 - self.wick_respect_tolerance)
+            # Step 1b: Candle A body must NOT be above resistance zone
+            candle_a_close = candle_a["close"]
+            if candle_a_close > poi_high:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 1b (Body Position): close {candle_a_close:.6f} > zone high {poi_high:.6f}"
+                )
+                return None
 
             self.logger.debug(
-                f"[{symbol}] Wick top level: {wick_top_level:.6f}, Respect level (-{self.wick_respect_tolerance * 100:.1f}%): {wick_respect_level:.6f}"
+                f"[{symbol}] Step 1b PASSED: Candle A close {candle_a_close:.6f} <= zone high {poi_high:.6f}"
+            )
+
+            # Step 2: Swing validation - previous N candles must respect swing level
+            lookback_start = max(0, candle_a_idx - self.wick_respect_candles)
+            failed_auction_level = candle_a["high"] * (1 + self.wick_respect_tolerance)
+
+            self.logger.debug(
+                f"[{symbol}] Step 2: Checking {candle_a_idx - lookback_start} candles BEFORE Candle A (idx {lookback_start} to {candle_a_idx - 1})"
+            )
+            self.logger.debug(
+                f"[{symbol}] Swing level: {candle_a['high']:.6f}, Failed auction level: {failed_auction_level:.6f}"
             )
 
             for check_idx in range(lookback_start, candle_a_idx):
                 check_candle = df.iloc[check_idx]
-
-                # Check swing high validity
-                swing_high_diff = candle_a["high"] - check_candle["high"]
                 if check_candle["high"] > candle_a["high"]:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 1.5: Candle {check_idx} breaks swing high (high: {check_candle['high']:.6f} > A.high: {candle_a['high']:.6f}, diff: {-swing_high_diff:.6f})"
-                    )
-                    return None  # Not a valid swing high
-
-                # Check wick respect
-                wick_diff = wick_respect_level - check_candle["high"]
-                if check_candle["high"] > wick_respect_level:
-                    self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 1.5: Candle {check_idx} violates wick respect (high: {check_candle['high']:.6f} > respect_level: {wick_respect_level:.6f}, diff: {-wick_diff:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks swing high ({check_candle['high']:.6f} > {candle_a['high']:.6f})"
                     )
                     return None
 
-            # Step 2: Candle B should be strong bearish candle that closes below Candle A's low
-            if candle_b["close"] >= candle_b["open"]:
-                self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 2: Candle B not bearish (O:{candle_b['open']:.6f} >= C:{candle_b['close']:.6f})"
-                )
-                return None  # Candle B not bearish
+            self.logger.debug(f"[{symbol}] Step 2 PASSED: All prior candles respect swing high")
 
-            # Calculate configured percentage below Candle A's low for confirmation
-            confirmation_level = candle_a["low"] * (
-                1 - self.confirmation_margin_percent
-            )
-            close_distance = confirmation_level - candle_b["close"]
+            # Step 3: Failed auction check - last N candles from LATEST must respect swing level
+            check_start_idx = max(candle_a_idx + 1, len(df) - self.failed_auction_candles)
+            candles_to_check = len(df) - check_start_idx
 
             self.logger.debug(
-                f"[{symbol}] Step 2: Candle B close: {candle_b['close']:.6f}, Required: {confirmation_level:.6f} (-{self.confirmation_margin_percent * 100:.1f}%), Distance: {close_distance:.6f}"
+                f"[{symbol}] Step 3: Checking last {candles_to_check} candles (idx {check_start_idx} to {len(df) - 1})"
             )
 
-            if candle_b["close"] >= confirmation_level:
-                self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 2: Candle B close {candle_b['close']:.6f} not below required level {confirmation_level:.6f} (high by {close_distance:.6f})"
-                )
-                return None  # Didn't close low enough below Candle A's low
-
-            # Step 3: Failed auction check - Candle B and subsequent candles must respect swing level
-            candle_b_idx = df.index.get_loc(candle_b.name)
-            failed_auction_level = candle_a["high"] * (1 + self.wick_respect_tolerance)
-
-            self.logger.debug(
-                f"[{symbol}] Step 3: Failed auction check from Candle B (idx:{candle_b_idx}) to latest candle"
-            )
-            self.logger.debug(
-                f"[{symbol}] Failed auction level: {failed_auction_level:.6f} (Candle A high + {self.wick_respect_tolerance * 100:.1f}%)"
-            )
-
-            # Check all candles from Candle B to the end of the dataframe
-            for check_idx in range(candle_b_idx, len(df)):
+            for check_idx in range(check_start_idx, len(df)):
                 check_candle = df.iloc[check_idx]
-                if check_idx == candle_b_idx:
-                    continue  # Skip Candle B itself
-
-                # For bearish patterns, subsequent candles should not break above the swing level
                 if check_candle["high"] > failed_auction_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke failed auction level "
-                        f"(high: {check_candle['high']:.6f} > level: {failed_auction_level:.6f}, diff: {check_candle['high'] - failed_auction_level:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke swing level ({check_candle['high']:.6f} > {failed_auction_level:.6f})"
                     )
-                    return None  # Failed auction - pattern invalidated
+                    return None
+
+            self.logger.debug(f"[{symbol}] Step 3 PASSED: Last {candles_to_check} candles respect swing high")
+
+            # Step 3.5: 50% Upper Wick Respect - ALL candles after Candle A must have highs <= 50% of upper wick level
+            body_top = max(candle_a["open"], candle_a["close"])
+            upper_wick_50_level = body_top + (candle_a["high"] - body_top) * 0.5
 
             self.logger.debug(
-                f"[{symbol}] Step 3 PASSED: No candles broke failed auction level"
+                f"[{symbol}] Step 3.5: Checking ALL candles after A (idx {candle_a_idx + 1} to {len(df) - 1}) respect 50% upper wick level {upper_wick_50_level:.6f}"
             )
 
-            # Pattern detected - SHORT entry (bearish reversal confirmed)
-            # Calculate risk distance from pattern, will apply to live price later
-            pattern_sl = poi_high  # SL at upper boundary of resistance zone
+            for check_idx in range(candle_a_idx + 1, len(df)):
+                check_candle = df.iloc[check_idx]
+                if check_candle["high"] > upper_wick_50_level:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 3.5: Candle {check_idx} high ({check_candle['high']:.6f}) > 50% upper wick level ({upper_wick_50_level:.6f})"
+                    )
+                    return None
+
+            self.logger.debug(f"[{symbol}] Step 3.5 PASSED: All candles after A respect 50% upper wick level")
+
+            # Step 4: Zone breakout confirmation - latest candle must close below resistance zone
+            latest_candle = df.iloc[-1]
+            latest_close = latest_candle["close"]
+            if latest_close >= poi_low:
+                self.logger.debug(
+                    f"[{symbol}] Pattern FAILED at Step 4 (Zone Breakout): latest close {latest_close:.6f} >= zone low {poi_low:.6f}"
+                )
+                return None
+
+            self.logger.debug(
+                f"[{symbol}] Step 4 PASSED: Latest close {latest_close:.6f} < zone low {poi_low:.6f} (bearish breakout)"
+            )
+
+            # Pattern detected - SHORT entry
+            pattern_sl = poi_high
 
             result = {
                 "direction": "short",
-                "pattern_sl_price": pattern_sl,  # SL level from zone boundary
+                "pattern_sl_price": pattern_sl,
+                "swing_candle": {
+                    "timestamp": str(candle_a.name),
+                    "open": float(candle_a["open"]),
+                    "high": float(candle_a["high"]),
+                    "low": float(candle_a["low"]),
+                    "close": float(candle_a["close"]),
+                    "volume": float(candle_a["volume"]),
+                },
                 "pattern_candle": {
-                    "timestamp": str(candle_b.name),
-                    "open": float(candle_b["open"]),
-                    "high": float(candle_b["high"]),
-                    "low": float(candle_b["low"]),
-                    "close": float(candle_b["close"]),
-                    "volume": float(candle_b["volume"]),
+                    "timestamp": str(latest_candle.name),
+                    "open": float(latest_candle["open"]),
+                    "high": float(latest_candle["high"]),
+                    "low": float(latest_candle["low"]),
+                    "close": float(latest_candle["close"]),
+                    "volume": float(latest_candle["volume"]),
                 },
             }
             self.logger.debug(
-                f"[{symbol}] BEARISH PATTERN VALIDATION SUCCESSFUL - SL: {pattern_sl:.6f}"
+                f"[{symbol}] BEARISH SWING POINT VALIDATION SUCCESSFUL - SL: {pattern_sl:.6f}"
             )
             return result
 
@@ -548,14 +568,18 @@ class ExecutionService:
         poi_high: float,
         symbol: str,
     ) -> Optional[Dict]:
-        self.logger.debug(
-            f"[{symbol}] Pattern detection called with direction: {direction}, zone: [{poi_low:.6f}, {poi_high:.6f}], candles: {len(df)}"
-        )
         """
-        Detect 2-candle reversal pattern within a specific POI zone.
+        Detect swing point pattern within a specific POI zone.
+
+        Finds a valid Candle A (swing point) that:
+        - Has a strong wick showing rejection
+        - Body doesn't close outside zone on opposite side
+        - Previous N candles respect the swing level
+        - All subsequent candles respect the swing level
+        - Latest candle closes outside zone in favorable direction
 
         Args:
-            df: DataFrame with 5-minute candle data
+            df: DataFrame with candle data
             direction: "bullish" or "bearish" from Service A
             poi_low: Lower boundary of POI zone
             poi_high: Upper boundary of POI zone
@@ -565,7 +589,7 @@ class ExecutionService:
             Dict with pattern details or None
         """
         self.logger.debug(
-            f"[{symbol}] Zone detection called with {len(df)} candles for zone [{poi_low:.6f}, {poi_high:.6f}]"
+            f"[{symbol}] Pattern detection called with direction: {direction}, zone: [{poi_low:.6f}, {poi_high:.6f}], candles: {len(df)}"
         )
 
         if len(df) < 8:
@@ -574,78 +598,73 @@ class ExecutionService:
 
         try:
             self.logger.debug(
-                f"[{symbol}] Scanning zone [{poi_low:.6f}, {poi_high:.6f}] for {direction} patterns"
+                f"[{symbol}] Scanning zone [{poi_low:.6f}, {poi_high:.6f}] for {direction} swing points"
             )
 
-            # Look back at last N candles, check for pattern formation (skip latest candle)
+            # Look back at candles for potential swing points (excluding latest candle)
             lookback_candles = df.iloc[
                 -(self.pattern_detection_lookback + 1) : -1
-            ]  # Last N candles excluding the absolute latest
+            ]
 
             # Ensure attrs are copied to the sliced dataframe
             if hasattr(df, "attrs"):
                 lookback_candles.attrs = df.attrs.copy()
 
             self.logger.debug(
-                f"[{symbol}] Scanning {len(lookback_candles)} candles for pattern candidates"
+                f"[{symbol}] Scanning {len(lookback_candles)} candles for swing point candidates"
             )
 
-            # Debug: Show all candles in lookback (most recent first)
-            self.logger.debug(
-                f"[{symbol}] Pattern detection lookback candles (most recent first):"
-            )
+            # Debug: Show all candles in lookback
+            self.logger.debug(f"[{symbol}] Lookback candles:")
             for idx, candle in lookback_candles.iterrows():
                 self.logger.debug(
-                    f"[{symbol}] Lookback candle {idx}: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}"
+                    f"[{symbol}] Candle {idx}: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}"
                 )
 
-            # Check for pattern in sliding windows within the lookback period
+            # Check each candle as a potential Candle A (swing point)
             candidates_found = 0
-            for i in range(len(lookback_candles) - 1):
+            for i in range(len(lookback_candles)):
                 candle_a = lookback_candles.iloc[i]
-                candle_b = lookback_candles.iloc[i + 1]
 
-                # Log candle ranges for debugging
+                # Log candle details
                 self.logger.debug(
-                    f"[{symbol}] Checking pair {i}: A[{candle_a['low']:.6f}, {candle_a['high']:.6f}] B[{candle_b['low']:.6f}, {candle_b['high']:.6f}] vs Zone[{poi_low:.6f}, {poi_high:.6f}]"
+                    f"[{symbol}] Checking candle {i}: [{candle_a['low']:.6f}, {candle_a['high']:.6f}] vs Zone[{poi_low:.6f}, {poi_high:.6f}]"
                 )
 
-                # Check if pattern formed within the POI zone
-                # At least one of the candles should be within the zone
-                candle_a_in_zone = (
+                # Check if candle touches or is within the POI zone
+                candle_in_zone = (
                     poi_low <= candle_a["low"] <= poi_high
                     or poi_low <= candle_a["high"] <= poi_high
-                )
-                candle_b_in_zone = (
-                    poi_low <= candle_b["low"] <= poi_high
-                    or poi_low <= candle_b["high"] <= poi_high
+                    or (candle_a["low"] <= poi_low and candle_a["high"] >= poi_high)
                 )
 
-                if candle_a_in_zone or candle_b_in_zone:
+                if candle_in_zone:
                     candidates_found += 1
                     self.logger.debug(
-                        f"[{symbol}] Found pattern candidate #{candidates_found}: A{'(in_zone)' if candle_a_in_zone else ''} B{'(in_zone)' if candle_b_in_zone else ''} - validating..."
+                        f"[{symbol}] Found swing point candidate #{candidates_found} at idx {i} - validating..."
                     )
-                    # Check if this forms a valid reversal pattern
-                    pattern_result = self._check_reversal_pattern(
-                        candle_a, candle_b, direction, df, symbol, poi_low, poi_high
+
+                    # Check if this forms a valid swing point pattern
+                    pattern_result = self._check_swing_point_pattern(
+                        candle_a, direction, df, symbol, poi_low, poi_high
                     )
+
                     if pattern_result:
                         self.logger.debug(
-                            f"[{symbol}] Pattern validation PASSED - returning result"
+                            f"[{symbol}] Swing point validation PASSED - returning result"
                         )
                         return pattern_result
                     else:
-                        self.logger.debug(f"[{symbol}] Pattern validation FAILED")
+                        self.logger.debug(f"[{symbol}] Swing point validation FAILED")
 
             self.logger.debug(
-                f"[{symbol}] Scanned {len(lookback_candles) - 1} pairs, found {candidates_found} zone-touching candidates"
+                f"[{symbol}] Scanned {len(lookback_candles)} candles, found {candidates_found} zone-touching candidates"
             )
             # No pattern found in lookback period
             return None
 
         except Exception as e:
-            self.logger.debug(f"Error detecting reversal pattern in zone: {e}")
+            self.logger.debug(f"Error detecting swing point pattern in zone: {e}")
             return None
 
     async def _execute_trade(
