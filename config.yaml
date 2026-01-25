@@ -537,67 +537,11 @@ strategy:
     # Execution timeframe
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
 
-  smart_money_strategy:
-    enabled: true  # Enable High Frequency VWAP strategy
+    # Position sizing
+    trade_amount_usdt: 50.0  # Fixed trade amount in USDT per trade
 
-    # =========================
-    # HIGH FREQUENCY ANCHORED VWAP SETTINGS
-    # =========================
-    timeframe: "1m"                 # High frequency 1-minute candles
-    analysis_timeframe: "1m"        # Used by main.py for analysis
-    execution_timeframe: "1m"       # Used by main.py for execution
-    profile_timeframe: "1m"         # Used by main.py
-
-    # =========================
-    # VWAP CALCULATION
-    # =========================
-    vwap_window: 200                # Candles for swing detection (anchored VWAP)
-    candles_required: 200           # Minimum candles needed
-
-    # =========================
-    # SWING POINT DETECTION
-    # =========================
-    swing_lookback: 5               # Candles to check for swing confirmation
-    swing_min_move_percent: 0.002   # 0.2% minimum move for swing significance
-
-    # =========================
-    # TRADING PARAMETERS
-    # =========================
-    vwap_threshold_percent: 0.6     # 60% of candle body size for VWAP crossing signals
-    min_volume_threshold: 100       # Minimum volume for valid candles
-
-    # =========================
-    # RISK MANAGEMENT
-    # =========================
-    # Note: SL placed behind previous candle, TP at 1:1 RR ratio
-    # Fixed percentages no longer used - using candle-based stops
-    stop_loss_percent: 0.003        # Minimum SL distance fallback (0.3%)
-    take_profit_percent: 0.005      # Not used - TP calculated for 1:1 RR
-    max_spread_percent: 0.002       # Maximum bid-ask spread (0.2%)
-
-
-    # =========================
-    # MEAN REVERSION STRATEGY PARAMETERS
-    # =========================
-    # Accumulation zone detection
-    accumulation_boundary_percent: 0.02  # 2% boundary for accumulation detection (legacy, kept for compatibility)
-    accumulation_overlap_percent: 0.90  # 90% of consecutive bar pairs must overlap (configurable)
-    accumulation_min_bars: 20  # Minimum number of bars required for accumulation zone (configurable)
-    accumulation_max_range_percent: 0.01  # Price range must be within 1% (no clear trend, consolidation only) (configurable)
-    
-    # Trend detection
-    trend_min_move_from_val_vah_percent: 0.005  # 0.5% minimum move from VAL/VAH to qualify as trend (from VAH for uptrend, from VAL for downtrend) - reduced from 0.8% as actual moves are 0.3-0.76%
-    
-    # Price movement requirements
-    min_price_move_from_poc_percent: 0.02  # 2% minimum move from POC before returning to VAL/VAH (configurable)
-    
-    # Entry conditions
-    entry_tolerance_below_val_percent: 0.01  # 1.0% tolerance around VAL for short orders (increased from 0.3%)
-    entry_tolerance_above_vah_percent: 0.01  # 1.0% tolerance around VAH for long orders (increased from 0.3%)
-    
-    
-    # Professional accumulation detection parameters
-    poc_variation_threshold: 0.005  # POC variation < 0.5% for horizontal structure (increased from 0.4%)
+# Removed unused smart_money_strategy configuration
+# Trading logic is now implemented directly in Service C
     volume_balance_threshold: 0.20  # Buy/sell volume difference < 20%
     containment_threshold: 0.70  # 70%+ bars inside VAL-VAH (reduced from 75% - many zones at 65-70%)
     

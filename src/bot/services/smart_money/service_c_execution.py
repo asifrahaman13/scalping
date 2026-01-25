@@ -747,11 +747,11 @@ class ExecutionService:
             self.logger.info(f"   Risk-Reward: {risk_reward:.2f}:1")
 
             # 💰 Service C: Position Sizing & Execution
-            trade_value_usdt = 10.0  # Fixed $10 trade size as per config
+            trade_value_usdt = self.config.get("strategy", {}).get("smart_money_execution", {}).get("trade_amount_usdt", 10.0)
             quantity = trade_value_usdt / entry_price  # Quantity needed for $10 value
 
             self.logger.info(f"💰 [{symbol}] POSITION SIZING - SERVICE C:")
-            self.logger.info(f"   Trade Value: ${trade_value_usdt:.2f} USDT")
+            self.logger.info(f"   Configured Trade Amount: ${trade_value_usdt:.2f} USDT")
             self.logger.info(f"   Entry Price: ${entry_price:.6f}")
             self.logger.info(f"   Calculated Quantity: {quantity:.6f} units")
             self.logger.info(
@@ -905,9 +905,11 @@ class ExecutionService:
             if isinstance(order_result, list) and len(order_result) > 0:
                 order_data = order_result[0]  # Get first order from array
                 order_id = order_data.get("id")
-            else:
+            elif isinstance(order_result, dict):
                 # Fallback for single order response format
                 order_id = order_result.get("order_id") or order_result.get("id")
+            else:
+                order_id = None
 
             # Build comprehensive trade record
             trade_record = {
@@ -978,7 +980,7 @@ class ExecutionService:
                     if market_price
                     else None
                 ),
-                "order_id": order_id,
+                "order_id": order_id or "unknown",
                 "exchange": "CoinDCX Futures",
                 # Service metadata
                 "service": "smart_money_execution",
@@ -1012,8 +1014,9 @@ class ExecutionService:
             success = await self.mongodb_storage.save_order_execution(trade_record)
 
             if success:
+                order_id_display = order_id or "unknown"
                 self.logger.info(
-                    f"💾 [{symbol}] Trade data saved to MongoDB: {order_result.get('order_id', 'unknown')}"
+                    f"💾 [{symbol}] Trade data saved to MongoDB: {order_id_display}"
                 )
             else:
                 self.logger.warning(

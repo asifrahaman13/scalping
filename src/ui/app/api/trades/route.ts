@@ -25,6 +25,7 @@ interface TradeRecord {
   risk_reward_ratio?: number;
   tp_distance?: number;
   sl_distance?: number;
+  ideal_risk_reward_ratio?: number;
   position_status?: string;
   comment?: string;
   order_id?: string;

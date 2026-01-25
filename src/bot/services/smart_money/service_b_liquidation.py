@@ -638,16 +638,7 @@ class LiquidationService:
                 self.logger.debug(f"[{symbol}] No valid liquidation zones created")
                 return None
 
-            # Return all zones instead of just one
             return liquidation_zones
-
-            self.logger.debug(
-                f"[{symbol}] Found {zone_type} zone from latest liquidity grab candle: "
-                f"[{zone_low:.4f}, {zone_high:.4f}] ({zone_size_percent:.2f}%) "
-                f"for {direction} direction"
-            )
-
-            return liquidation_zone
 
         except Exception as e:
             self.logger.error(f"[{symbol}] Error finding liquidation zone: {e}")
