@@ -1,15 +1,5 @@
 # CoinDCX Futures Scalping Bot Configuration
 
-trading:
-  mode: "live"  # "paper" or "live" - START WITH PAPER!
-  risk_per_trade: 0.01  # 1% risk per trade
-  max_open_positions: 5  # Maximum concurrent positions
-  cycle_interval: 10  # Seconds between trading cycles (increased to reduce frequency)
-  max_concurrent_symbols: 80  # Maximum symbols to process in parallel (to avoid API rate limits)
-  backtest_initial_balance: 10000.0  # Initial balance for backtesting (USDT)
-  max_balance_per_trade: 0.17  # Maximum percentage of account balance to use per trade (1.0 = 100%)
-  fee_buffer: 0.02  # Buffer for fees (0.02 = 2% of trade value)
-
 # Redis configuration for Smart Money Concept services
 redis:
   host: "localhost"
@@ -20,7 +10,7 @@ redis:
   direction_ttl: 3000  # 5 minutes TTL for direction data
   liquidation_ttl: 1800  # 30 minutes TTL for liquidation zone data
   analysis_interval_seconds: 600  # How often Service A analyzes market structure (10 minutes)
-  validation_candles: 120  # Number of candles to use for validation scripts. We do not want to enter late
+  validation_candles: 120  # Number of candles to use for validation scripts
   
   # Directional Trend Delta (DTD) algorithm parameters
   candle_time_hours: 0.5  # Duration of one candle in hours (0.5 = 30m candles)
@@ -44,88 +34,21 @@ mongodb:
   username: null  # Set if MongoDB requires authentication
   password: null  # Set if MongoDB requires authentication
 
-
 risk_management:
-  # ============================================================================
-  # RISK MANAGER PARAMETERS (Used by RiskManager for trade validation)
-  # ============================================================================
-  # stop_loss_percent: 0.01    # [RiskManager] Base SL % for risk calculations (1%)
-  # take_profit_percent: 0.01  # [RiskManager] Base TP % for risk calculations (1%)
-  # risk_reward_ratio: 0.2     # [RiskManager] Minimum RR ratio for trade approval (0.2:1)
-
-  # # ============================================================================
-  # # STRATEGY PARAMETERS (Used by AggressiveScalpingStrategy for SL/TP calculation)
-  # # ============================================================================
-  # sl_min_percent: 0.0035     # [Strategy] Minimum SL clamping limit (0.35%)
-  # sl_max_percent: 0.035      # [Strategy] Maximum SL clamping limit (3.5%)
-  # tp_min_percent: 0.0035     # [Strategy] Minimum TP threshold/fallback (0.35%)
-  # tp_max_percent: 0.035      # [Strategy] Maximum TP clamping limit (3.5%)
-  # rr_min_ratio: 0.5          # [Strategy] RR warning threshold (soft filter, Fabian approach)
-  # rr_max_ratio: 1.2          # [Strategy] RR soft cap (guideline, not enforced)
-  
-
-
-  # =========================
-  # RISK MANAGER (GUARDRAILS FOR RR-FOCUSED SCALPING)
-  # =========================
-  stop_loss_percent: 0.010     # 1.0% HARD ceiling (wider stops for RR)
+  # Risk Manager Parameters
+  stop_loss_percent: 0.010     # 1.0% HARD ceiling
   take_profit_percent: 0.008   # 0.8% reference target
-  risk_reward_ratio: 0.7       # Minimum 1:1.4 RR ratio (RR over win rate)
+  risk_reward_ratio: 0.7       # Minimum RR ratio
 
-  # =========================
-  # SMART MONEY CONCEPT TP MULTIPLIER (per market type)
-  # =========================
+  # Smart Money Concept TP Multiplier (per market type)
   tp_multiplier_bullish: 1.3    # TP multiplier for bullish market
   tp_multiplier_bearish: 1.3    # TP multiplier for bearish market
   tp_multiplier_ranged: 1.0     # TP multiplier for ranged market
 
-  # =========================
-  # STRATEGY (RR-FOCUSED SCALPING)
-  # =========================
-  sl_min_percent: 0.002        # 0.2% minimum stop (balance width vs RR)
-  sl_max_percent: 0.06         # 6.0% absolute max (RR protection)
-  tp_min_percent: 0.0025       # 0.25% first profit target
-  tp_max_percent: 0.1        # 6.0% max target (RR optimization)
-  rr_min_ratio: 0.45            # Minimum 1:1.4 RR ratio (key focus)
-  rr_max_ratio: 10.0            # Maximum 1:1.8 RR ratio (sweet spot)
-
-  # =========================
-  # ALTERNATIVE RR-FOCUSED APPROACHES
-  # =========================
-
-  # Option A: Balanced RR Scalping (Recommended - Current Active)
-  # sl_min_percent: 0.005        # 0.5% stops
-  # sl_max_percent: 0.012        # 1.2% max stops
-  # tp_min_percent: 0.004        # 0.4% targets
-  # tp_max_percent: 0.010        # 1.0% max targets
-  # rr_min_ratio: 0.7            # 1:1.4 RR minimum (RR priority)
-
-  # Option B: Win Rate Priority (If RR causes too many losses)
-  # sl_min_percent: 0.004        # 0.4% stops (tighter)
-  # sl_max_percent: 0.010        # 1.0% max stops
-  # tp_min_percent: 0.003        # 0.3% targets (smaller)
-  # tp_max_percent: 0.008        # 0.8% max targets
-  # rr_min_ratio: 0.5            # 1:2 RR minimum (balance win rate + RR)
-
-  # Option C: Profit Priority (For strong conviction trades)
-  # sl_min_percent: 0.006        # 0.6% stops
-  # sl_max_percent: 0.015        # 1.5% max stops
-  # tp_min_percent: 0.005        # 0.5% targets
-  # tp_max_percent: 0.012        # 1.2% max targets
-  # rr_min_ratio: 0.8            # 1:1.25 RR minimum (profit focus)
-
-
-
-  trailing_stop:
-    enabled: false 
-    activation_percent: 0.005  # Activate trailing after 0.5% profit
-    distance_percent: 0.003  # Trail stop 0.3% below/above price
-
 market:
-  timeframe: "15m"  # Base timeframe (1 minute for scalping)
+  timeframe: "15m"  # Base timeframe for analysis
   leverage: 1  # Leverage for futures trading
   symbols:
-
     - BTCUSDT
     - ETHUSDT
     - BCHUSDT
@@ -157,7 +80,6 @@ market:
     - HEMIUSDT
     - EIGENUSDT
     - THETAUSDT
-    # - ALGOUSDT
     - KNCUSDT
     - COMPUSDT
     - DIAUSDT
@@ -384,7 +306,6 @@ market:
     - FIOUSDT
     - APTUSDT
     - USTCUSDT
-    # - C98USDT
     - QNTUSDT
     - FETUSDT
     - FXSUSDT
@@ -400,7 +321,6 @@ market:
     - ASTRUSDT
     - PHBUSDT
     - GMXUSDT
-    # - GTCUSDT
     - 1000CATUSDT
     - GOATUSDT
     - LQTYUSDT
@@ -483,7 +403,6 @@ market:
     - NXPCUSDT
     - AUCTIONUSDT
     - ZROUSDT
-    # - CELOUSDT
     - 1000RATSUSDT
     - BANANAUSDT
     - MOVRUSDT
@@ -496,7 +415,6 @@ market:
     - LSKUSDT
     - ZKCUSDT
     - DYMUSDT
-    # - IOTAUSDT
     - IOSTUSDT
     - DOGEUSDT
     - RUNEUSDT
@@ -539,7 +457,7 @@ strategy:
     # Pattern detection
     pattern_detection_lookback: 3  # Candles to scan for reversal patterns (ONLY most recent 3 candles)
 
-# Wick validation applied to previous N candles + failed auction check
+    # Wick validation applied to previous N candles + failed auction check
     min_wick_ratio: 0.0  # Minimum wick ratio for valid swing points (0.0 = 0%)
     strong_wick_ratio: 0.3  # Strong wick ratio for Candle A (30% of candle range)
     wick_respect_candles: 10  # Number of candles BEFORE Candle A that must respect the swing level
@@ -569,77 +487,7 @@ strategy:
     # Position sizing
     trade_amount_usdt: 50.0  # Fixed trade amount in USDT per trade
 
-# Removed unused smart_money_strategy configuration
-# Trading logic is now implemented directly in Service C
-    volume_balance_threshold: 0.20  # Buy/sell volume difference < 20%
-    containment_threshold: 0.70  # 70%+ bars inside VAL-VAH (reduced from 75% - many zones at 65-70%)
-    
-    # Trend establishment parameters
-    consecutive_bars_outside_value: 6  # Must stay outside value area for 6+ bars (reduced from 8 - most rejections here)
-    
-    # Controlled return filter
-    return_momentum_atr_multiplier: 1.2  # Return speed < 1.2x ATR
-    
-    # Market regime filter
-    adx_threshold: 25.0  # ADX < 25 for balanced market (not used yet, ATR-based used instead)
-    atr_expansion_multiplier: 1.6  # Current ATR < 1.6x moving ATR
-    
-    # Multi-timeframe confirmation
-    use_mtf_confirmation: true  # Enable multi-timeframe confirmation
-    
-    # Pattern detection parameters
-    consolidation_distance_tolerance: 0.01  # 1.0% tolerance for consolidation detection at VAL/VAH (relaxed from 0.5% for better signal generation)
-
-  # Legacy section (kept for compatibility)
-  aggressive_scalping:
-    enabled: false  # Disabled since we're using volume_profile_strategy
-
-    # =========================
-    # SIGNAL QUALITY CONTROL
-    # =========================
-    min_confidence: 0.8           # Good confidence for touch-based signals
-    analysis_timeframe: "1m"      # ALL analysis on 1m
-    execution_timeframe: "1m"     # ALL execution on 1m
-
-    # =========================
-    # DATA FETCHING (CANDLE DEPTH)
-    # =========================
-    analysis_candles: 100         # 1m candles for trend analysis
-    profile_candles: 100          # Trend analysis window
-    execution_candles: 50         # Recent candles for execution
-
-    # =========================
-    # TREND DETECTION
-    # =========================
-    trend_lookback_candles: 20    # Candles to analyze for trend
-    trend_threshold_percent: 0.005 # 0.5% minimum trend movement
-    volume_profile_window: 50     # Window for volume profile per trend
-
-    # =========================
-    # TOUCH DETECTION
-    # =========================
-    touch_tolerance_percent: 0.001  # 0.1% touch tolerance
-    min_approach_distance: 0.003    # 0.3% minimum approach distance
-
-    # =========================
-    # RISK MANAGEMENT
-    # =========================
-    stop_loss_buffer_percent: 0.002  # 0.2% buffer for stops
-    take_profit_buffer_percent: 0.004 # 0.4% buffer for targets
-    max_risk_reward_ratio: 2.0        # Maximum risk-reward ratio
-
-    # =========================
-    # SESSION ORDER FLOW FILTERS
-    # =========================
-    london_filter: 18             # Crypto ≠ futures; slightly lower
-    new_york_filter: 28
-    bid_defense_multiplier: 2.5   # Strong bid defense threshold
-    ask_defense_multiplier: 2.5   # Strong ask defense threshold
-
-
 execution:
-  execute_orders: true  # Set to false to disable order execution (testing)
-  order_type: "MARKET"  # "MARKET" or "LIMIT" - Using LIMIT for Fabian scalping precision
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
   limit_price_max_buffer_pct: 0.002  # 0.2% maximum buffer for limit orders
 
@@ -658,48 +506,40 @@ logging:
   level: "DEBUG"  # DEBUG, INFO, WARNING, ERROR
   file: "logs/bot.log"
 
-
-
-# Trailing Stop Loss & Take Profit - OPTIMIZED for 1m scalping
+# Trailing Stop Loss & Take Profit
 trailing_stop:
   enabled: false  # Enable trailing stop loss
-  activation_profit_pct: 0.01   # Activate trailing SL after 1.0% profit (reduced for 1m scalping)
-  trailing_distance_pct: 0.008  # Trail stop 0.8% behind price (tighter for 1m)
-  min_trailing_distance_pct: 0.008  # Minimum 0.8% trailing distance for SL (1m scalping)
+  activation_profit_pct: 0.01   # Activate trailing SL after 1.0% profit
+  trailing_distance_pct: 0.008  # Trail stop 0.8% behind price
+  min_trailing_distance_pct: 0.008  # Minimum 0.8% trailing distance for SL
   max_trailing_distance_pct: 0.01  # Maximum 1.2% trailing distance for SL
   
   # Trailing Take Profit (moves TP in favorable direction)
   trailing_tp_enabled: false  # Enable trailing take profit
-  tp_activation_profit_pct: 0.008  # Start trailing TP at 0.8% profit (reduced for 1m scalping)
-  tp_trailing_distance_pct: 0.004  # Trail TP 0.4% ahead of price (tighter for 1m)
+  tp_activation_profit_pct: 0.008  # Start trailing TP at 0.8% profit
+  tp_trailing_distance_pct: 0.004  # Trail TP 0.4% ahead of price
   tp_min_distance_pct: 0.003  # Minimum 0.3% trailing distance for TP
-  tp_max_distance_pct: 0.03  # Maximum 3.0% trailing distance for TP (reduced for scalping)
+  tp_max_distance_pct: 0.03  # Maximum 3.0% trailing distance for TP
   
   # Break-even protection
   break_even_enabled: true  # Move to break-even after profit
-  break_even_profit_pct: 0.008  # Move to break-even at 0.8% profit (reduced for 1m scalping)
+  break_even_profit_pct: 0.008  # Move to break-even at 0.8% profit
   
   # Dynamic leverage increase (pyramiding)
   leverage_increase_enabled: false  # Increase leverage after break-even is crossed
-  leverage_increase_profit_pct: 0.003  # Increase leverage after 0.5% profit (break-even threshold)
-  leverage_increase_multiplier: 3.0  # Multiply current leverage by this factor (e.g., 1.5x = 50% increase)
+  leverage_increase_profit_pct: 0.003  # Increase leverage after 0.3% profit
+  leverage_increase_multiplier: 3.0  # Multiply current leverage by this factor
   max_leverage: 3.0  # Maximum leverage allowed (safety limit)
   
-  # Partial profit taking (optional)
-  # RECOMMENDATION: Keep disabled - trailing stops are more effective
-  # If enabled, use conservative settings: take 20-25% at 1.5-2.0% profit
-  # This allows trailing stops to activate first and protects profits better
+  # Partial profit taking
   partial_profit_enabled: false  # Disabled - trailing stops work better
-  partial_profit_pct: 0.015  # Take partial profit at 1.5% gain (higher threshold)
-  partial_profit_size: 0.25  # Close only 25% of position (less aggressive)
+  partial_profit_pct: 0.015  # Take partial profit at 1.5% gain
+  partial_profit_size: 0.25  # Close only 25% of position
 
 # TP/SL Management Service (standalone)
 tp_sl_service:
   check_interval_seconds: 1  # How often to check and update positions (in seconds)
-  test_mode: false  # TEST MODE: Randomly adjust TP/SL by test_adjustment_amount each cycle (for testing API)
-  test_adjustment_amount: 1.0  # Amount to adjust TP/SL in test mode (in USDT or price units)
-  # Limit order price adjustment (for pending limit orders)
+  test_mode: false  # TEST MODE: Randomly adjust TP/SL by test_adjustment_amount each cycle
+  test_adjustment_amount: 1.0  # Amount to adjust TP/SL in test mode
   update_limit_orders: true  # Enable updating pending limit order prices when market moves
-  limit_order_price_threshold_pct: 0.002  # Update limit order if price moves more than 0.2% from original limit price
-
-
+  limit_order_price_threshold_pct: 0.002  # Update limit order if price moves more than 0.2%
