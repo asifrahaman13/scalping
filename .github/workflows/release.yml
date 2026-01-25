@@ -98,7 +98,7 @@ jobs:
         echo "VERSION=$VERSION" >> $GITHUB_ENV
 
     - name: Build and push backend release image
-      uses: docker/build-push-action@v5
+      uses: docker/build-push-action@v6
       with:
         context: .
         file: ./Dockerfile.backend
@@ -118,7 +118,7 @@ jobs:
         cache-to: type=gha,mode=max
 
     - name: Build and push frontend release image
-      uses: docker/build-push-action@v5
+      uses: docker/build-push-action@v6
       with:
         context: .
         file: ./Dockerfile.frontend

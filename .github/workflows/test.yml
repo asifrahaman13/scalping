@@ -220,7 +220,7 @@ jobs:
       uses: actions/setup-buildx-action@v3
 
     - name: Build performance test image
-      uses: docker/build-push-action@v5
+      uses: docker/build-push-action@v6
       with:
         context: .
         file: ./Dockerfile.backend
