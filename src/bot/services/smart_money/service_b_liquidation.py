@@ -200,7 +200,9 @@ class LiquidationService:
 
             # Convert back to (index, price) tuples
             swing_highs = [(h["index"], h["price"]) for h in filtered_highs_raw]
-            swing_lows = [(low_item["index"], low_item["price"]) for low_item in filtered_lows_raw]
+            swing_lows = [
+                (low_item["index"], low_item["price"]) for low_item in filtered_lows_raw
+            ]
 
             if not swing_highs or not swing_lows:
                 self.logger.debug(
@@ -330,14 +332,18 @@ class LiquidationService:
                     # In ranged markets, include all FVG zones (both support and resistance)
                     if direction == "bullish" and fvg_zone["zone_type"] == "support":
                         relevant_fvg_zones.append(fvg_zone)
-                    elif direction == "bearish" and fvg_zone["zone_type"] == "resistance":
+                    elif (
+                        direction == "bearish" and fvg_zone["zone_type"] == "resistance"
+                    ):
                         relevant_fvg_zones.append(fvg_zone)
                     elif direction == "ranged":
                         relevant_fvg_zones.append(fvg_zone)
 
             # Handle ranged markets - create POI zones from swing candle ranges
             if direction == "ranged":
-                self.logger.debug(f"[{symbol}] Creating POI zones from swing levels for ranged market...")
+                self.logger.debug(
+                    f"[{symbol}] Creating POI zones from swing levels for ranged market..."
+                )
                 # Use shared utility function for consistent POI zone creation
                 # For ranged markets, use wick-based zones (tighter precision)
                 poi_zones = create_poi_zones_from_swings(
@@ -628,7 +634,9 @@ class LiquidationService:
 
             # Convert back to (index, price) tuples
             swing_highs = [(h["index"], h["price"]) for h in filtered_highs_raw]
-            swing_lows = [(low_item["index"], low_item["price"]) for low_item in filtered_lows_raw]
+            swing_lows = [
+                (low_item["index"], low_item["price"]) for low_item in filtered_lows_raw
+            ]
 
             self.logger.debug(
                 f"[{symbol}] Using filtered swings from Service A: {len(swing_highs)} highs, {len(swing_lows)} lows"

@@ -747,11 +747,17 @@ class ExecutionService:
             self.logger.info(f"   Risk-Reward: {risk_reward:.2f}:1")
 
             # 💰 Service C: Position Sizing & Execution
-            trade_value_usdt = self.config.get("strategy", {}).get("smart_money_execution", {}).get("trade_amount_usdt", 10.0)
+            trade_value_usdt = (
+                self.config.get("strategy", {})
+                .get("smart_money_execution", {})
+                .get("trade_amount_usdt", 10.0)
+            )
             quantity = trade_value_usdt / entry_price  # Quantity needed for $10 value
 
             self.logger.info(f"💰 [{symbol}] POSITION SIZING - SERVICE C:")
-            self.logger.info(f"   Configured Trade Amount: ${trade_value_usdt:.2f} USDT")
+            self.logger.info(
+                f"   Configured Trade Amount: ${trade_value_usdt:.2f} USDT"
+            )
             self.logger.info(f"   Entry Price: ${entry_price:.6f}")
             self.logger.info(f"   Calculated Quantity: {quantity:.6f} units")
             self.logger.info(

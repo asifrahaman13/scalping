@@ -266,64 +266,102 @@ def count_swing_patterns(
 
 def analyze_market_structure(
     df: pd.DataFrame,
-    min_pattern_count: int = 3,
-    clustering_threshold: float = 0.5,
+    candle_time_hours: float = 0.5,
+    threshold_per_hour: float = 0.05,
 ) -> dict:
     """
-    Analyze market structure using HH/HL/LL/LH pattern counting.
+    Analyze market structure using Directional Trend Delta (DTD) algorithm.
 
     Algorithm:
-    1. Detect swings
-    2. Count HH / HL / LL / LH
-    3. If HH >= min_count AND HL >= min_count → BULLISH
-    4. Else if LL >= min_count AND LH >= min_count → BEARISH
-    5. Else:
-       - if highs_clustered AND lows_clustered → RANGED
-       - else → UNDECIDED
+    1. Detect raw swing highs and lows
+    2. Define start (first swing low) and end (last swing high) of structure
+    3. Calculate DTD (Directional Trend Delta) per candle
+    4. Convert to per-hour rate
+    5. Compare to threshold:
+       - delta_per_hour >= threshold → BULLISH
+       - delta_per_hour <= -threshold → BEARISH
+       - else → RANGED
 
     Args:
         df: DataFrame with OHLCV data
-        min_pattern_count: Minimum count required for bullish/bearish (default: 3)
-        clustering_threshold: Percentage threshold for clustering detection (default: 0.5%)
+        candle_time_hours: Duration of one candle in hours (default: 0.5 for 30m)
+        threshold_per_hour: Minimum % per hour for trend (default: 0.05%)
 
     Returns:
         Dictionary with:
-        - direction: "bullish", "bearish", "ranged", or "undecided"
+        - direction: "bullish", "bearish", or "ranged"
         - swing_highs: List of detected swing highs
         - swing_lows: List of detected swing lows
-        - pattern_counts: {"HH": int, "LH": int, "HL": int, "LL": int}
-        - highs_clustered: bool
-        - lows_clustered: bool
+        - delta_per_candle: % change per candle
+        - delta_per_hour: % change per hour (strength metric)
+        - start_price: First swing low price
+        - end_price: Last swing high price
+        - start_index: Candle index of first swing low
+        - end_index: Candle index of last swing high
     """
-    # Step 1: Detect swings
+    # Step 1: Detect raw swings
     swing_highs, swing_lows = find_swing_points(df)
 
-    # Step 2: Count HH / HL / LL / LH
-    pattern_counts = count_swing_patterns(swing_highs, swing_lows)
-    hh = pattern_counts["HH"]
-    hl = pattern_counts["HL"]
-    ll = pattern_counts["LL"]
-    lh = pattern_counts["LH"]
+    # Default values if insufficient data
+    if len(swing_highs) < 1 or len(swing_lows) < 1:
+        return {
+            "direction": "ranged",
+            "swing_highs": swing_highs,
+            "swing_lows": swing_lows,
+            "delta_per_candle": 0.0,
+            "delta_per_hour": 0.0,
+            "start_price": 0.0,
+            "end_price": 0.0,
+            "start_index": 0,
+            "end_index": 0,
+        }
 
-    # Check clustering
-    highs_clustered = detect_swing_clustering(swing_highs, clustering_threshold)
-    lows_clustered = detect_swing_clustering(swing_lows, clustering_threshold)
+    # Step 2: Define start & end of structure
+    # Start = first swing low, End = last swing high
+    start_index, start_price = swing_lows[0]
+    end_index, end_price = swing_highs[-1]
 
-    # Step 3-5: Determine direction
-    if hh >= min_pattern_count and hl >= min_pattern_count:
+    # Handle edge case where indices are the same
+    candle_span = end_index - start_index
+    if candle_span == 0:
+        return {
+            "direction": "ranged",
+            "swing_highs": swing_highs,
+            "swing_lows": swing_lows,
+            "delta_per_candle": 0.0,
+            "delta_per_hour": 0.0,
+            "start_price": float(start_price),
+            "end_price": float(end_price),
+            "start_index": start_index,
+            "end_index": end_index,
+        }
+
+    # Step 3: Calculate DTD (Directional Trend Delta) per candle
+    # delta_per_candle = (end_price - start_price) / start_price * 100 / candle_span
+    price_change_percent = (
+        (float(end_price) - float(start_price)) / float(start_price) * 100
+    )
+    delta_per_candle = price_change_percent / candle_span
+
+    # Step 4: Convert to per-hour
+    delta_per_hour = delta_per_candle / candle_time_hours
+
+    # Step 5: Compare to threshold
+    if delta_per_hour >= threshold_per_hour:
         direction = "bullish"
-    elif ll >= min_pattern_count and lh >= min_pattern_count:
+    elif delta_per_hour <= -threshold_per_hour:
         direction = "bearish"
-    elif highs_clustered and lows_clustered:
-        direction = "ranged"
     else:
-        direction = "undecided"
+        direction = "ranged"
 
     return {
         "direction": direction,
         "swing_highs": swing_highs,
         "swing_lows": swing_lows,
-        "pattern_counts": pattern_counts,
-        "highs_clustered": highs_clustered,
-        "lows_clustered": lows_clustered,
+        "delta_per_candle": delta_per_candle,
+        "delta_per_hour": delta_per_hour,
+        "start_price": float(start_price),
+        "end_price": float(end_price),
+        "start_index": start_index,
+        "end_index": end_index,
     }

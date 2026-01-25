@@ -22,7 +22,6 @@ The script automatically loads API keys from .env file in the project root.
 
 import argparse
 import asyncio
-import json
 import os
 import sys
 from pathlib import Path
@@ -42,12 +41,9 @@ from bot.services.smart_money.service_a_direction import DirectionService
 from bot.core.swing_analysis import (
     find_swing_points,
     analyze_market_structure,
-    count_swing_patterns,
-    detect_swing_clustering,
     apply_bullish_criteria,
     apply_bearish_criteria,
 )
-from bot.core.redis_keys import get_direction_key
 
 
 class DirectionValidator:
@@ -170,70 +166,61 @@ class DirectionValidator:
                 hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
                 print(f"  Low #{i}: {price:.4f} at candle index {idx}")
 
-        # Use new HH/HL/LL/LH counting algorithm
-        print("\n🔍 COUNTING SWING PATTERNS (HH/HL/LL/LH):")
-        result = analyze_market_structure(df, min_pattern_count=3, clustering_threshold=0.5)
+        # Use Directional Trend Delta (DTD) algorithm
+        print("\n🔍 DIRECTIONAL TREND DELTA (DTD) ANALYSIS:")
+        # Get DTD parameters from config
+        candle_time_hours = self.config["redis"].get("candle_time_hours", 0.5)
+        dtd_threshold = self.config["redis"].get("dtd_threshold_per_hour", 0.05)
+        result = analyze_market_structure(
+            df, candle_time_hours=candle_time_hours, threshold_per_hour=dtd_threshold
+        )
 
-        pattern_counts = result["pattern_counts"]
-        highs_clustered = result["highs_clustered"]
-        lows_clustered = result["lows_clustered"]
         direction = result["direction"]
+        delta_per_candle = result["delta_per_candle"]
+        delta_per_hour = result["delta_per_hour"]
+        start_price = result["start_price"]
+        end_price = result["end_price"]
+        start_index = result["start_index"]
+        end_index = result["end_index"]
 
-        hh = pattern_counts["HH"]
-        hl = pattern_counts["HL"]
-        ll = pattern_counts["LL"]
-        lh = pattern_counts["LH"]
-
-        print(f"   📈 Higher Highs (HH): {hh}")
-        print(f"   📈 Higher Lows (HL): {hl}")
-        print(f"   📉 Lower Lows (LL): {ll}")
-        print(f"   📉 Lower Highs (LH): {lh}")
-
-        # Log clustering status
-        if highs_clustered:
-            print(f"   ⚠️ Highs are clustered (too close together)")
-        if lows_clustered:
-            print(f"   ⚠️ Lows are clustered (too close together)")
+        print(f"   Start: {start_price:.6f} (candle {start_index})")
+        print(f"   End: {end_price:.6f} (candle {end_index})")
+        print(f"   Delta per candle: {delta_per_candle:.4f}%")
+        print(f"   Delta per hour: {delta_per_hour:.4f}%")
+        print(f"   Threshold: ±{dtd_threshold}% per hour")
 
         print("\n📊 MARKET CLASSIFICATION:")
 
         # Log classification reason and filter swings based on direction
         if direction == "bullish":
-            print(f"   ✅ BULLISH (HH={hh}≥3 AND HL={hl}≥3)")
+            print(f"   ✅ BULLISH (DTD={delta_per_hour:.4f}% >= {dtd_threshold}%)")
             criteria_type = "bullish"
             # Filter using bullish criteria: HH + unbroken lows (HL)
             filtered_highs, filtered_lows = apply_bullish_criteria(
                 df, raw_highs, raw_lows
             )
-            print(f"\n📊 Filtered swings (bullish criteria):")
+            print("\n📊 Filtered swings (bullish criteria):")
             print(f"   Higher Highs: {len(filtered_highs)}")
             print(f"   Higher Lows (unbroken): {len(filtered_lows)}")
         elif direction == "bearish":
-            print(f"   ✅ BEARISH (LL={ll}≥3 AND LH={lh}≥3)")
+            print(f"   ✅ BEARISH (DTD={delta_per_hour:.4f}% <= -{dtd_threshold}%)")
             criteria_type = "bearish"
             # Filter using bearish criteria: unbroken highs (LH) + LL
             filtered_highs, filtered_lows = apply_bearish_criteria(
                 df, raw_highs, raw_lows
             )
-            print(f"\n📊 Filtered swings (bearish criteria):")
+            print("\n📊 Filtered swings (bearish criteria):")
             print(f"   Lower Highs (unbroken): {len(filtered_highs)}")
             print(f"   Lower Lows: {len(filtered_lows)}")
-        elif direction == "ranged":
-            print(f"   ⚠️ RANGED (highs AND lows both clustered)")
+        else:  # ranged
+            print(f"   ⚠️ RANGED (DTD={delta_per_hour:.4f}% within ±{dtd_threshold}%)")
             criteria_type = "ranged"
             # For ranged markets, use raw swings
             filtered_highs = raw_highs
             filtered_lows = raw_lows
-            print(f"\n📊 Using raw swings (ranged): {len(filtered_highs)} highs, {len(filtered_lows)} lows")
-        else:  # undecided
-            print(f"   ⚠️ UNDECIDED (insufficient pattern evidence)")
-            print(f"      Need: HH≥3 AND HL≥3 for bullish, OR LL≥3 AND LH≥3 for bearish")
-            print(f"      Got: HH={hh}, HL={hl}, LL={ll}, LH={lh}")
-            criteria_type = "undecided"
-            # For undecided markets, use raw swings
-            filtered_highs = raw_highs
-            filtered_lows = raw_lows
-            print(f"\n📊 Using raw swings (undecided): {len(filtered_highs)} highs, {len(filtered_lows)} lows")
+            print(
+                f"\n📊 Using raw swings (ranged): {len(filtered_highs)} highs, {len(filtered_lows)} lows"
+            )
 
         # Print valid swing highs and lows based on selected criteria
         if filtered_highs:
@@ -474,8 +461,9 @@ class DirectionValidator:
                 redis_data = await self.redis_client.get(direction_key)
                 if redis_data:
                     import json
+
                     service_data = json.loads(redis_data)
-                    service_direction = service_data.get('direction', 'unknown')
+                    service_direction = service_data.get("direction", "unknown")
                     print(f"   Redis data found: direction={service_direction}")
                 else:
                     service_direction = "no_data"
@@ -522,6 +510,7 @@ class DirectionValidator:
 
                 if stored_data:
                     import json
+
                     data = json.loads(stored_data)
                     print("✅ Redis data stored successfully")
                     print(f"   Key: {redis_key}")

@@ -159,7 +159,9 @@ class ServiceMonitor:
                             direction = data.get("direction", "unknown").upper()
                             entry = data.get("entry_price", 0)
                             timestamp = data.get("timestamp", "unknown")
-                            print(f"    📊 {symbol}: {direction} @ ${entry:.4f} ({timestamp})")
+                            print(
+                                f"    📊 {symbol}: {direction} @ ${entry:.4f} ({timestamp})"
+                            )
                         except json.JSONDecodeError:
                             pass
 

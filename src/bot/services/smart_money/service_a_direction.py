@@ -38,8 +38,6 @@ from bot.exchange.coindcx_api import CoinDCXAPI  # noqa: E402
 from bot.core.swing_analysis import (  # noqa: E402
     find_swing_points,
     analyze_market_structure,
-    count_swing_patterns,
-    detect_swing_clustering,
     apply_bullish_criteria,
     apply_bearish_criteria,
 )
@@ -95,6 +93,10 @@ class DirectionService:
         self.candles_required = self.config["redis"]["validation_candles"]
         self.logger.info(f"    Candles required: {self.candles_required}")
         self.structure_lookback = 20  # Candles to check for structure breaks
+
+        # DTD (Directional Trend Delta) algorithm parameters
+        self.candle_time_hours = redis_config.get("candle_time_hours", 0.5)
+        self.dtd_threshold_per_hour = redis_config.get("dtd_threshold_per_hour", 0.05)
 
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
@@ -238,100 +240,87 @@ class DirectionService:
         self, df: pd.DataFrame, symbol: str
     ) -> tuple:
         """
-        Analyze market direction using HH/HL/LL/LH pattern counting.
+        Analyze market direction using Directional Trend Delta (DTD) algorithm.
 
         Algorithm:
-        1. Detect swings
-        2. Count HH (Higher Highs) / HL (Higher Lows) / LL (Lower Lows) / LH (Lower Highs)
-        3. If HH >= 3 AND HL >= 3 → BULLISH
-        4. Else if LL >= 3 AND LH >= 3 → BEARISH
-        5. Else:
-           - if highs_clustered AND lows_clustered → RANGED
-           - else → UNDECIDED
+        1. Detect raw swing highs and lows
+        2. Define start (first swing low) and end (last swing high) of structure
+        3. Calculate DTD (Directional Trend Delta) per candle
+        4. Convert to per-hour rate
+        5. Compare to threshold (0.05% per hour):
+           - delta_per_hour >= threshold → BULLISH
+           - delta_per_hour <= -threshold → BEARISH
+           - else → RANGED
         """
-        # Use core module for market structure analysis
-        result = analyze_market_structure(df, min_pattern_count=3, clustering_threshold=0.5)
+        # Use core module for market structure analysis with DTD algorithm
+        result = analyze_market_structure(
+            df,
+            candle_time_hours=self.candle_time_hours,
+            threshold_per_hour=self.dtd_threshold_per_hour,
+        )
 
         swing_highs = result["swing_highs"]
         swing_lows = result["swing_lows"]
-        pattern_counts = result["pattern_counts"]
-        highs_clustered = result["highs_clustered"]
-        lows_clustered = result["lows_clustered"]
         direction = result["direction"]
-
-        hh = pattern_counts["HH"]
-        hl = pattern_counts["HL"]
-        ll = pattern_counts["LL"]
-        lh = pattern_counts["LH"]
+        delta_per_candle = result["delta_per_candle"]
+        delta_per_hour = result["delta_per_hour"]
+        start_price = result["start_price"]
+        end_price = result["end_price"]
+        start_index = result["start_index"]
+        end_index = result["end_index"]
 
         # Log swing detection
         self.logger.info(
             f"[{symbol}] Swing counts - Total highs: {len(swing_highs)}, Total lows: {len(swing_lows)}"
         )
 
-        # Log pattern counts
-        self.logger.info(f"[{symbol}] PATTERN COUNTS:")
-        self.logger.info(f"   📈 Higher Highs (HH): {hh}")
-        self.logger.info(f"   📈 Higher Lows (HL): {hl}")
-        self.logger.info(f"   📉 Lower Lows (LL): {ll}")
-        self.logger.info(f"   📉 Lower Highs (LH): {lh}")
+        # Log DTD calculation
+        self.logger.info(f"[{symbol}] DIRECTIONAL TREND DELTA (DTD):")
+        self.logger.info(f"   Start: {start_price:.6f} (candle {start_index})")
+        self.logger.info(f"   End: {end_price:.6f} (candle {end_index})")
+        self.logger.info(f"   Delta per candle: {delta_per_candle:.4f}%")
+        self.logger.info(f"   Delta per hour: {delta_per_hour:.4f}%")
+        self.logger.info(f"   Threshold: ±{self.dtd_threshold_per_hour}% per hour")
 
-        # Log clustering status
-        if highs_clustered:
-            self.logger.info(f"[{symbol}] ⚠️ Highs are clustered (too close together)")
-        if lows_clustered:
-            self.logger.info(f"[{symbol}] ⚠️ Lows are clustered (too close together)")
-
-        # Log classification reason and filter swings based on direction
+        # Log classification and filter swings based on direction
         if direction == "bullish":
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: BULLISH ✅ (HH={hh}≥3 AND HL={hl}≥3)"
+                f"[{symbol}] MARKET CLASSIFICATION: BULLISH ✅ "
+                f"(DTD={delta_per_hour:.4f}% >= {self.dtd_threshold_per_hour}%)"
             )
-            # Filter swings using bullish criteria:
-            # - Highs: each high > all previous (Higher Highs)
-            # - Lows: no subsequent candle broke below (unbroken support = Higher Lows)
+            # Filter swings using bullish criteria
             filtered_highs, filtered_lows = apply_bullish_criteria(
                 df, swing_highs, swing_lows
             )
             self.logger.info(
-                f"[{symbol}] Filtered swings (bullish): {len(filtered_highs)} HH, {len(filtered_lows)} HL"
+                f"[{symbol}] Filtered swings (bullish): "
+                f"{len(filtered_highs)} HH, {len(filtered_lows)} HL"
             )
         elif direction == "bearish":
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: BEARISH ✅ (LL={ll}≥3 AND LH={lh}≥3)"
+                f"[{symbol}] MARKET CLASSIFICATION: BEARISH ✅ "
+                f"(DTD={delta_per_hour:.4f}% <= -{self.dtd_threshold_per_hour}%)"
             )
-            # Filter swings using bearish criteria:
-            # - Highs: no subsequent candle broke above (unbroken resistance = Lower Highs)
-            # - Lows: each low < all previous (Lower Lows)
+            # Filter swings using bearish criteria
             filtered_highs, filtered_lows = apply_bearish_criteria(
                 df, swing_highs, swing_lows
             )
             self.logger.info(
-                f"[{symbol}] Filtered swings (bearish): {len(filtered_highs)} LH, {len(filtered_lows)} LL"
+                f"[{symbol}] Filtered swings (bearish): "
+                f"{len(filtered_highs)} LH, {len(filtered_lows)} LL"
             )
-        elif direction == "ranged":
+        else:  # ranged
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: RANGED ⚠️ (highs AND lows both clustered)"
+                f"[{symbol}] MARKET CLASSIFICATION: RANGED ⚠️ "
+                f"(DTD={delta_per_hour:.4f}% within ±{self.dtd_threshold_per_hour}%)"
             )
             # For ranged markets, use raw swings
             filtered_highs = swing_highs
             filtered_lows = swing_lows
-        else:  # undecided
-            self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: UNDECIDED ⚠️ (insufficient pattern evidence)"
-            )
-            self.logger.info(
-                f"   Need: HH≥3 AND HL≥3 for bullish, OR LL≥3 AND LH≥3 for bearish"
-            )
-            self.logger.info(
-                f"   Got: HH={hh}, HL={hl}, LL={ll}, LH={lh}"
-            )
-            # For undecided markets, use raw swings
-            filtered_highs = swing_highs
-            filtered_lows = swing_lows
 
         self.logger.debug(
-            f"[{symbol}] Returning direction={direction}, highs={len(filtered_highs)}, lows={len(filtered_lows)}"
+            f"[{symbol}] Returning direction={direction}, "
+            f"highs={len(filtered_highs)}, lows={len(filtered_lows)}"
         )
         return direction, filtered_highs, filtered_lows
 
@@ -420,7 +409,7 @@ class DirectionService:
             if should_update:
                 json_data = json.dumps(direction_data)
                 self.logger.debug(
-                    f"[{symbol}] Storing JSON data: filtered_highs={new_highs}, json_length={len(json_data)}"
+                    f"[{symbol}] Storing JSON data: filtered_highs={new_highs}, json_length={len(json_data)}, call_id={call_id} and new lows={new_lows}"
                 )
                 await self.redis_client.setex(redis_key, self.direction_ttl, json_data)
             else:
