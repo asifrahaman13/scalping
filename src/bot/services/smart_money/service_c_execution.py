@@ -71,8 +71,11 @@ class ExecutionService:
         self.pattern_detection_lookback = smc_config.get(
             "pattern_detection_lookback", 4
         )
-        # Wick validation applied to previous 5 candles + failed auction check
+        # Wick validation applied to previous N candles + failed auction check
         self.min_wick_ratio = smc_config.get("min_wick_ratio", 0.2)
+        self.wick_respect_candles = smc_config.get(
+            "wick_respect_candles", 5
+        )  # Number of candles that must respect wick level
         self.confirmation_margin_percent = smc_config.get(
             "confirmation_margin_percent", 0.0015
         )
@@ -253,11 +256,13 @@ class ExecutionService:
     ):
         """Check if two specific candles form a valid reversal pattern with wick validation
 
-        Bullish reversal (LONG): Candle A is swing low with previous 5 candles respecting
-        wick bottom + 0.2% tolerance, Candle B bullish closing 0.15% above Candle A high.
+        Bullish reversal (LONG): Candle A is swing low with previous N candles respecting
+        wick bottom + tolerance, Candle B bullish closing above Candle A high.
 
-        Bearish reversal (SHORT): Candle A is swing high with previous 5 candles respecting
-        wick top - 0.2% tolerance, Candle B bearish closing 0.15% below Candle A low.
+        Bearish reversal (SHORT): Candle A is swing high with previous N candles respecting
+        wick top - tolerance, Candle B bearish closing below Candle A low.
+        
+        N = wick_respect_candles from config (default: 5)
         """
 
         if direction == "bullish":
@@ -288,14 +293,14 @@ class ExecutionService:
                 )
                 return None
 
-            # Step 1.5: Swing validation - previous 5 candles must respect wick levels
+            # Step 1.5: Swing validation - previous N candles must respect wick levels
             candle_a_idx = df.index.get_loc(candle_a.name)
             lookback_start = max(
-                0, candle_a_idx - 5
-            )  # Look back 5 candles before Candle A
+                0, candle_a_idx - self.wick_respect_candles
+            )  # Look back N candles before Candle A
 
             self.logger.debug(
-                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1})"
+                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1}, {self.wick_respect_candles} candles)"
             )
 
             # Calculate wick bottom level with tolerance for validation
@@ -423,14 +428,14 @@ class ExecutionService:
                 )
                 return None
 
-            # Step 1.5: Swing validation - previous 5 candles must respect wick levels
+            # Step 1.5: Swing validation - previous N candles must respect wick levels
             candle_a_idx = df.index.get_loc(candle_a.name)
             lookback_start = max(
-                0, candle_a_idx - 5
-            )  # Look back 5 candles before Candle A
+                0, candle_a_idx - self.wick_respect_candles
+            )  # Look back N candles before Candle A
 
             self.logger.debug(
-                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1})"
+                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1}, {self.wick_respect_candles} candles)"
             )
 
             # Calculate wick top level with tolerance for validation

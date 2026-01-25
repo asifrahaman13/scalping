@@ -38,6 +38,7 @@ from bot.exchange.coindcx_api import CoinDCXAPI
 # Import core analysis modules (shared logic)
 from bot.core.swing_analysis import find_swing_points
 from bot.core.technical_indicators import calculate_atr
+from bot.core.fvg_analysis import find_fair_value_gaps
 from bot.core.redis_keys import get_direction_key
 from bot.core.poi_zones import create_poi_zones_from_swings
 
@@ -145,138 +146,68 @@ class LiquidationValidator:
     def _find_fair_value_gaps(
         self, df: pd.DataFrame, direction: str, symbol: str
     ) -> list | None:
-        """Find Fair Value Gap (FVG) events that create POI zones."""
+        """Find Fair Value Gap (FVG) events that create POI zones.
+
+        Uses ATR-based gap validation and checks if gap has been tested.
+
+        Args:
+            df: DataFrame with OHLCV data
+            direction: "bullish" or "bearish"
+            symbol: Trading symbol for logging
+
+        Returns:
+            List of FVG-based POI zone dicts or None if none found
+        """
         if len(df) < 3:  # Need at least 3 candles for FVG detection
             return None
 
-        try:
-            fvg_zones = []
-            print(f"🔍 Finding {direction} FVG events (fair value gaps)...")
+        # Get FVG parameters from config
+        strategy_config = self.config.get("strategy", {}).get(
+            "smart_money_execution", {}
+        )
+        fvg_atr_multiplier = strategy_config.get("fvg_atr_multiplier", 0.15)
+        fvg_atr_period = strategy_config.get("fvg_atr_period", 20)
 
-            if direction == "bullish":
-                # Find bullish FVG: 3-candle structure where C1.low > C3.high (gap between C3 and C1)
-                bullish_candle_count = 0
-                positive_gaps_found = 0
-                for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
-                    c3 = df.iloc[i]  # Current candle
-                    c1 = df.iloc[i - 2]  # Previous candle
+        # Calculate ATR for reference
+        atr = calculate_atr(df, period=fvg_atr_period)
+        min_gap_threshold = atr * fvg_atr_multiplier
 
-                    # Check if C3 is a bullish candle
-                    if c3["close"] <= c3["open"]:
-                        continue  # Not bullish
-                    bullish_candle_count += 1
+        print(f"🔍 Finding {direction} FVG events (fair value gaps)...")
+        print(f"   ATR({fvg_atr_period}) = {atr:.6f}")
+        print(f"   Min gap threshold = {fvg_atr_multiplier} × ATR = {min_gap_threshold:.6f}")
+        print(f"   Gap must NOT have been tested by subsequent candles")
 
-                    # Bullish FVG: C1.low > C3.high (gap exists)
-                    gap_size = c1["low"] - c3["high"]
+        # Use the core FVG module with ATR-based validation
+        fvg_zones = find_fair_value_gaps(
+            df,
+            direction,
+            atr_multiplier=fvg_atr_multiplier,
+            atr_period=fvg_atr_period,
+            logger=self.logger,
+        )
 
-                    # FVG threshold: gap should be at least 0.05% of current price
-                    current_price = c3["close"]
-                    min_gap_threshold = current_price * 0.0005  # 0.05% of current price
+        # Print detailed results for validation
+        if fvg_zones:
+            print(f"\n  📊 Found {len(fvg_zones)} valid FVG zones (untested):")
+            for i, fvg in enumerate(fvg_zones, 1):
+                fvg_type = fvg["fvg_type"]
+                gap_size = fvg["gap_size"]
+                candle_idx = fvg["fvg_candle_idx"]
+                gap_top = fvg["gap_top"]
+                gap_bottom = fvg["gap_bottom"]
+                zone_type = fvg["zone_type"]
 
-                    # Debug: Show gap info for first few structures
-                    if i <= 10:  # Show details for first 10 structures
-                        print(
-                            f"    Structure {i}: C1.Low={c1['low']:.6f}, "
-                            f"C3.High={c3['high']:.6f}, Gap={gap_size:.6f}, "
-                            f"Threshold={min_gap_threshold:.6f}"
-                        )
+                print(f"\n  ✅ FVG #{i}: {fvg_type.upper()}")
+                print(f"     Candle Index: {candle_idx}")
+                print(f"     Gap Size: {gap_size:.6f} (threshold: {min_gap_threshold:.6f})")
+                print(f"     Gap Range: [{gap_bottom:.6f}, {gap_top:.6f}]")
+                print(f"     Zone Type: {zone_type}")
+                print(f"     Status: UNTESTED (valid for entry)")
+        else:
+            print(f"\n  📊 No valid FVG zones found")
+            print(f"     Either no gaps >= threshold, or all gaps have been tested")
 
-                    # Also show any positive gaps (potential FVGs)
-                    if gap_size > 0:
-                        positive_gaps_found += 1
-                        print(
-                            f"    🔥 POTENTIAL BULLISH FVG: Structure ending at candle {i}, Gap={gap_size:.6f}"
-                        )
-
-                    if gap_size >= min_gap_threshold:
-                        # Found bullish FVG - C3 becomes the POI candle
-                        fvg_zones.append(
-                            {
-                                "fvg_type": "bullish",
-                                "fvg_candle_idx": i,
-                                "gap_size": gap_size,
-                                "c1_low": c1["low"],
-                                "c3_high": c3["high"],
-                                "poi_candle": c3,  # The FVG candle (C3) becomes the POI
-                                "zone_type": "support",  # Bullish FVG creates support zones
-                            }
-                        )
-                        print(
-                            f"  ✅ Bullish FVG #{len(fvg_zones)}: Structure ending at candle {i}, Gap={gap_size:.6f}"
-                        )
-                        print(
-                            f"     C1 Low: {c1['low']:.6f}, C3 High: {c3['high']:.6f}"
-                        )
-
-                print(
-                    f"  📊 Scanned {bullish_candle_count} bullish 3-candle structures, "
-                    f"found {positive_gaps_found} positive gaps, {len(fvg_zones)} valid FVGs"
-                )
-
-            elif direction == "bearish":
-                # Find bearish FVG: 3-candle structure where C1.high < C3.low (gap between C1 and C3)
-                bearish_candle_count = 0
-                positive_gaps_found = 0
-                for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
-                    c3 = df.iloc[i]  # Current candle
-                    c1 = df.iloc[i - 2]  # Previous candle
-
-                    # Check if C3 is a bearish candle
-                    if c3["close"] >= c3["open"]:
-                        continue  # Not bearish
-                    bearish_candle_count += 1
-
-                    # Bearish FVG: C1.high < C3.low (gap exists)
-                    gap_size = c3["low"] - c1["high"]
-
-                    # FVG threshold: gap should be at least 0.05% of current price
-                    current_price = c3["close"]
-                    min_gap_threshold = current_price * 0.0005  # 0.05% of current price
-
-                    # Debug: Show gap info for first few structures
-                    if i <= 10:  # Show details for first 10 structures
-                        print(
-                            f"    Structure {i}: C1.High={c1['high']:.6f}, "
-                            f"C3.Low={c3['low']:.6f}, Gap={gap_size:.6f}, "
-                            f"Threshold={min_gap_threshold:.6f}"
-                        )
-
-                    # Also show any positive gaps (potential FVGs)
-                    if gap_size > 0:
-                        positive_gaps_found += 1
-                        print(
-                            f"    🔥 POTENTIAL BEARISH FVG: Structure ending at candle {i}, Gap={gap_size:.6f}"
-                        )
-
-                    if gap_size >= min_gap_threshold:
-                        # Found bearish FVG - C3 becomes the POI candle
-                        fvg_zones.append(
-                            {
-                                "fvg_type": "bearish",
-                                "fvg_candle_idx": i,
-                                "gap_size": gap_size,
-                                "c1_high": c1["high"],
-                                "c3_low": c3["low"],
-                                "poi_candle": c3,  # The FVG candle (C3) becomes the POI
-                                "zone_type": "resistance",  # Bearish FVG creates resistance zones
-                            }
-                        )
-                        print(
-                            f"  ✅ Bearish FVG #{len(fvg_zones)}: Structure ending at candle {i}, Gap={gap_size:.6f}"
-                        )
-                        print(
-                            f"     C1 High: {c1['high']:.6f}, C3 Low: {c3['low']:.6f}"
-                        )
-
-                print(
-                    f"  📊 Scanned {bearish_candle_count} bearish 3-candle structures, found {positive_gaps_found} positive gaps, {len(fvg_zones)} valid FVGs"
-                )
-
-            return fvg_zones if fvg_zones else None
-
-        except Exception as e:
-            print(f"Error finding FVG: {e}")
-            return None
+        return fvg_zones
 
     def _find_poi_zones_for_ranged(
         self, df: pd.DataFrame, symbol: str, swing_highs: list, swing_lows: list

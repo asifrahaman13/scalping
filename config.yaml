@@ -299,7 +299,7 @@ market:
     - FORMUSDT
     - WAXPUSDT
     - AWEUSDT
-    # - DYDXUSDT
+    - DYDXUSDT
     - HUMAUSDT
     - AUSDT
     - NKNUSDT
@@ -533,8 +533,14 @@ strategy:
     # Pattern detection
     pattern_detection_lookback: 3  # Candles to scan for reversal patterns (ONLY most recent 3 candles)
 
-# Wick validation applied to previous 5 candles + failed auction check
+# Wick validation applied to previous N candles + failed auction check
     min_wick_ratio: 0.0  # Minimum wick ratio for valid swing points (0.0 = 0%)
+    wick_respect_candles: 10  # Number of candles before Candle A that must respect the wick level
+
+    # Fair Value Gap (FVG) Detection Parameters
+    # Gap validation: gap_size >= fvg_atr_multiplier × ATR(fvg_atr_period)
+    fvg_atr_multiplier: 0.15  # α multiplier for ATR-based gap validation (0.1 - 0.25 recommended)
+    fvg_atr_period: 20        # ATR period for FVG gap size validation
 
     # Confirmation parameters
     confirmation_margin_percent: 0.0015  # 0.15% above wick level for Candle B confirmation
