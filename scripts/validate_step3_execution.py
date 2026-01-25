@@ -56,11 +56,11 @@ class ExecutionValidator:
         )
         self.key_prefix = redis_config.get("key_prefix", "smc")
 
-        # Risk management configuration
+        # Risk management configuration - TP multipliers per market type
         risk_config = self.config.get("risk_management", {})
-        self.tp_multiplier = risk_config.get(
-            "tp_multiplier", 1.5
-        )  # TP at Xx SL distance
+        self.tp_multiplier_bullish = risk_config.get("tp_multiplier_bullish", 1.3)
+        self.tp_multiplier_bearish = risk_config.get("tp_multiplier_bearish", 1.3)
+        self.tp_multiplier_ranged = risk_config.get("tp_multiplier_ranged", 1.0)
 
         # Setup API
         load_dotenv()
@@ -87,6 +87,16 @@ class ExecutionValidator:
         self.respect_tolerance = 0.005  # 0.5% tolerance for wick respect
         self.close_above_threshold = 0.0015  # 0.15% above previous high
         self.pattern_tolerance = 0.002  # 0.2% tolerance for pattern formation
+
+    def _get_tp_multiplier(self, direction: str) -> float:
+        """Get TP multiplier based on market direction."""
+        direction_lower = direction.lower()
+        if direction_lower == "bullish":
+            return self.tp_multiplier_bullish
+        elif direction_lower == "bearish":
+            return self.tp_multiplier_bearish
+        else:  # ranged or any other
+            return self.tp_multiplier_ranged
 
     def _load_config(self) -> dict:
         """Load configuration from YAML file."""
@@ -193,17 +203,16 @@ class ExecutionValidator:
             result["has_pattern"] = True
             result["direction"] = "long"
             details_dict["validation"] = "Success: Bullish reversal pattern detected"
+            tp_mult = self._get_tp_multiplier(direction)
             result["trade_setup"] = {
                 "entry": float(candle_b["close"]),
                 "sl": float(candle_a["low"]),
                 "tp": float(candle_b["close"])
-                + (float(candle_b["close"]) - float(candle_a["low"]))
-                * self.tp_multiplier,
+                + (float(candle_b["close"]) - float(candle_a["low"])) * tp_mult,
                 "rr_ratio": (
                     (
                         float(candle_b["close"])
-                        + (float(candle_b["close"]) - float(candle_a["low"]))
-                        * self.tp_multiplier
+                        + (float(candle_b["close"]) - float(candle_a["low"])) * tp_mult
                     )
                     - float(candle_b["close"])
                 )
@@ -273,18 +282,17 @@ class ExecutionValidator:
             result["has_pattern"] = True
             result["direction"] = "short"
             details_dict["validation"] = "Success: Bearish reversal pattern detected"
+            tp_mult = self._get_tp_multiplier(direction)
             result["trade_setup"] = {
                 "entry": float(candle_b["close"]),
                 "sl": float(candle_a["high"]),
                 "tp": float(candle_b["close"])
-                - (float(candle_a["high"]) - float(candle_b["close"]))
-                * self.tp_multiplier,
+                - (float(candle_a["high"]) - float(candle_b["close"])) * tp_mult,
                 "rr_ratio": (
                     float(candle_b["close"])
                     - (
                         float(candle_b["close"])
-                        - (float(candle_a["high"]) - float(candle_b["close"]))
-                        * self.tp_multiplier
+                        - (float(candle_a["high"]) - float(candle_b["close"])) * tp_mult
                     )
                 )
                 / (float(candle_a["high"]) - float(candle_b["close"])),

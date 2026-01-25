@@ -98,6 +98,13 @@ class LiquidationService:
         self.min_zone_size_percent = 0.001  # Minimum zone size (0.1%)
         self.max_zone_size_percent = 0.05  # Maximum zone size (5%)
 
+        # FVG (Fair Value Gap) parameters from config
+        strategy_config = self.config.get("strategy", {}).get(
+            "smart_money_execution", {}
+        )
+        self.fvg_atr_multiplier = strategy_config.get("fvg_atr_multiplier", 0.15)
+        self.fvg_atr_period = strategy_config.get("fvg_atr_period", 20)
+
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
         api_secret = os.getenv("COINDCX_API_SECRET")
@@ -122,6 +129,10 @@ class LiquidationService:
         self.logger.info(f"   Symbols: {len(self.symbols)}")
         self.logger.info(f"   Redis TTL: {self.liquidation_ttl}s")
         self.logger.info("   Analysis: 70 candles (latest)")
+        self.logger.info(
+            f"   FVG: ATR multiplier={self.fvg_atr_multiplier}, "
+            f"period={self.fvg_atr_period}"
+        )
 
     def _load_config(self) -> dict:
         """Load configuration from YAML file."""
@@ -386,6 +397,8 @@ class LiquidationService:
     ) -> list | None:
         """Find Fair Value Gap (FVG) events (uses core module).
 
+        Uses ATR-based gap validation and checks if gap has been tested.
+
         Args:
             df: DataFrame with OHLCV data
             direction: "bullish" or "bearish"
@@ -394,10 +407,21 @@ class LiquidationService:
         Returns:
             List of FVG-based POI zone dicts or None if none found
         """
-        self.logger.debug(f"[{symbol}] Scanning {len(df)} candles for FVG events...")
-        fvg_zones = find_fair_value_gaps(df, direction, logger=self.logger)
+        self.logger.debug(
+            f"[{symbol}] Scanning {len(df)} candles for FVG events "
+            f"(ATR multiplier={self.fvg_atr_multiplier}, period={self.fvg_atr_period})..."
+        )
+        fvg_zones = find_fair_value_gaps(
+            df,
+            direction,
+            atr_multiplier=self.fvg_atr_multiplier,
+            atr_period=self.fvg_atr_period,
+            logger=self.logger,
+        )
         if fvg_zones:
-            self.logger.debug(f"[{symbol}] Found {len(fvg_zones)} valid FVG events")
+            self.logger.debug(
+                f"[{symbol}] Found {len(fvg_zones)} valid FVG events (untested)"
+            )
         else:
             self.logger.debug(f"[{symbol}] No valid FVG events found")
         return fvg_zones

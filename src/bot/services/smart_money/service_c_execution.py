@@ -71,8 +71,11 @@ class ExecutionService:
         self.pattern_detection_lookback = smc_config.get(
             "pattern_detection_lookback", 4
         )
-        # Wick validation applied to previous 5 candles + failed auction check
+        # Wick validation applied to previous N candles + failed auction check
         self.min_wick_ratio = smc_config.get("min_wick_ratio", 0.2)
+        self.wick_respect_candles = smc_config.get(
+            "wick_respect_candles", 5
+        )  # Number of candles that must respect wick level
         self.confirmation_margin_percent = smc_config.get(
             "confirmation_margin_percent", 0.0015
         )
@@ -95,9 +98,10 @@ class ExecutionService:
 
         # Risk management
         risk_config = self.config.get("risk_management", {})
-        self.tp_multiplier = risk_config.get(
-            "tp_multiplier", 1.5
-        )  # TP at Xx SL distance (configurable)
+        # TP multipliers per market type (configurable from config.yaml)
+        self.tp_multiplier_bullish = risk_config.get("tp_multiplier_bullish", 1.3)
+        self.tp_multiplier_bearish = risk_config.get("tp_multiplier_bearish", 1.3)
+        self.tp_multiplier_ranged = risk_config.get("tp_multiplier_ranged", 1.0)
         self.sl_multiplier = 1.0  # SL at candle low/high
 
         # API setup
@@ -111,6 +115,16 @@ class ExecutionService:
         self.logger.info(
             "   Active symbols will be determined dynamically from Service B zones"
         )
+
+    def _get_tp_multiplier(self, direction: str) -> float:
+        """Get TP multiplier based on market direction."""
+        direction_lower = direction.lower()
+        if direction_lower == "bullish":
+            return self.tp_multiplier_bullish
+        elif direction_lower == "bearish":
+            return self.tp_multiplier_bearish
+        else:  # ranged or any other
+            return self.tp_multiplier_ranged
 
     def _setup_logger(self) -> logging.Logger:
         """Setup logging for the execution service."""
@@ -242,11 +256,13 @@ class ExecutionService:
     ):
         """Check if two specific candles form a valid reversal pattern with wick validation
 
-        Bullish reversal (LONG): Candle A is swing low with previous 5 candles respecting
-        wick bottom + 0.2% tolerance, Candle B bullish closing 0.15% above Candle A high.
+        Bullish reversal (LONG): Candle A is swing low with previous N candles respecting
+        wick bottom + tolerance, Candle B bullish closing above Candle A high.
 
-        Bearish reversal (SHORT): Candle A is swing high with previous 5 candles respecting
-        wick top - 0.2% tolerance, Candle B bearish closing 0.15% below Candle A low.
+        Bearish reversal (SHORT): Candle A is swing high with previous N candles respecting
+        wick top - tolerance, Candle B bearish closing below Candle A low.
+        
+        N = wick_respect_candles from config (default: 5)
         """
 
         if direction == "bullish":
@@ -277,14 +293,14 @@ class ExecutionService:
                 )
                 return None
 
-            # Step 1.5: Swing validation - previous 5 candles must respect wick levels
+            # Step 1.5: Swing validation - previous N candles must respect wick levels
             candle_a_idx = df.index.get_loc(candle_a.name)
             lookback_start = max(
-                0, candle_a_idx - 5
-            )  # Look back 5 candles before Candle A
+                0, candle_a_idx - self.wick_respect_candles
+            )  # Look back N candles before Candle A
 
             self.logger.debug(
-                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1})"
+                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1}, {self.wick_respect_candles} candles)"
             )
 
             # Calculate wick bottom level with tolerance for validation
@@ -412,14 +428,14 @@ class ExecutionService:
                 )
                 return None
 
-            # Step 1.5: Swing validation - previous 5 candles must respect wick levels
+            # Step 1.5: Swing validation - previous N candles must respect wick levels
             candle_a_idx = df.index.get_loc(candle_a.name)
             lookback_start = max(
-                0, candle_a_idx - 5
-            )  # Look back 5 candles before Candle A
+                0, candle_a_idx - self.wick_respect_candles
+            )  # Look back N candles before Candle A
 
             self.logger.debug(
-                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1})"
+                f"[{symbol}] Step 1.5: Checking swing validation for Candle A at idx {candle_a_idx} (lookback: {lookback_start} to {candle_a_idx - 1}, {self.wick_respect_candles} candles)"
             )
 
             # Calculate wick top level with tolerance for validation
@@ -655,6 +671,13 @@ class ExecutionService:
                 return False
             pattern_sl_price = trade_data["pattern_sl_price"]
 
+            # Get market structure for TP multiplier (bullish/bearish/ranged)
+            market_structure = trade_data.get("market_structure", "ranged")
+            tp_multiplier = self._get_tp_multiplier(market_structure)
+            self.logger.debug(
+                f"[{symbol}] Market structure: {market_structure}, TP multiplier: {tp_multiplier}"
+            )
+
             # Get live current price for entry
             try:
                 ticker_data = await self.api.get_ticker(symbol)
@@ -687,7 +710,7 @@ class ExecutionService:
 
                 sl_distance = entry_price - sl_price  # Distance from entry to SL
                 tp_price = entry_price + (
-                    sl_distance * self.tp_multiplier
+                    sl_distance * tp_multiplier
                 )  # TP at multiplier distance above
             else:  # short
                 # Short trade: SL at Candle A high (bullish rejection level)
@@ -705,7 +728,7 @@ class ExecutionService:
 
                 sl_distance = sl_price - entry_price  # Distance from entry to SL
                 tp_price = entry_price - (
-                    sl_distance * self.tp_multiplier
+                    sl_distance * tp_multiplier
                 )  # TP at multiplier distance below
 
             # Check if symbol already has an open position
@@ -741,7 +764,7 @@ class ExecutionService:
             )
             self.logger.info(f"   SL Distance: {sl_distance:.6f} (entry to pattern SL)")
             self.logger.info(
-                f"   TP: ${tp_price:.6f} ({sl_distance * self.tp_multiplier:.6f} reward)"
+                f"   TP: ${tp_price:.6f} ({sl_distance * tp_multiplier:.6f} reward, {tp_multiplier}x multiplier)"
             )
             risk_reward = abs(tp_price - entry_price) / sl_distance
             self.logger.info(f"   Risk-Reward: {risk_reward:.2f}:1")
@@ -997,7 +1020,9 @@ class ExecutionService:
                     "pattern_detection_lookback": self.pattern_detection_lookback,
                     "confirmation_margin_percent": self.confirmation_margin_percent,
                     "wick_respect_tolerance": self.wick_respect_tolerance,
-                    "tp_multiplier": self.tp_multiplier,
+                    "tp_multiplier": self._get_tp_multiplier(
+                        trade_data.get("market_structure", "ranged")
+                    ),
                 },
                 # Additional context
                 "trend_direction": "bullish" if direction == "long" else "bearish",
@@ -1227,6 +1252,10 @@ class ExecutionService:
                 poi_low = zone.get("low", 0)
                 poi_high = zone.get("high", 0)
                 zone_type = zone.get("type", "unknown")
+                confidence = zone.get("confidence", 0)
+                zone_size_percent = (
+                    ((poi_high - poi_low) / poi_low * 100) if poi_low > 0 else 0
+                )
 
                 # Validate zone data
                 if poi_low <= 0 or poi_high <= 0 or poi_high <= poi_low:
@@ -1251,8 +1280,8 @@ class ExecutionService:
                         "low": poi_low,
                         "high": poi_high,
                         "type": zone_type,
-                        "confidence": confidence,  # type: ignore[possibly-unbound]
-                        "size_percent": zone_size_percent,  # type: ignore[possibly-unbound]
+                        "confidence": confidence,
+                        "size_percent": zone_size_percent,
                         "origin_candle": zone.get("origin_candle", {}),
                         "raw_low": zone.get("raw_low", poi_low),
                         "raw_high": zone.get("raw_high", poi_high),
@@ -1264,9 +1293,13 @@ class ExecutionService:
                     pattern["poi_low"] = poi_low
                     pattern["poi_high"] = poi_high
                     pattern["zone_type"] = zone_type
+                    # Add market structure (bullish/bearish/ranged) from Service A
+                    pattern["market_structure"] = (
+                        direction  # direction here is still the market direction
+                    )
 
                     # 🎯 Service C: Pattern Detection Analysis
-                    direction = pattern["direction"]
+                    trade_direction = pattern["direction"]  # This is long/short
                     pattern_sl_price = pattern["pattern_sl_price"]
                     candle = pattern["pattern_candle"]
 
@@ -1277,13 +1310,13 @@ class ExecutionService:
                         f"   Zone #{i + 1}: {zone_type.upper()} [{poi_low:.6f}, {poi_high:.6f}]"
                     )
                     self.logger.info(
-                        f"   Signal Type: {direction.upper()} reversal at POI zone"
+                        f"   Signal Type: {trade_direction.upper()} reversal at POI zone"
                     )
                     self.logger.info(
                         f"   Pattern Candle: O:{candle['open']:.6f} H:{candle['high']:.6f} L:{candle['low']:.6f} C:{candle['close']:.6f}"
                     )
                     self.logger.info(
-                        f"   Reversal: Price reversed from {'bullish' if direction == 'bearish' else 'bearish'} to {direction}"
+                        f"   Reversal: Price reversed from {'bullish' if trade_direction == 'short' else 'bearish'} to {trade_direction}"
                     )
                     self.logger.info(
                         f"   Pattern SL Level: ${pattern_sl_price:.6f} (from zone boundary)"

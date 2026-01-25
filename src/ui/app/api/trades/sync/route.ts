@@ -1,0 +1,180 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { MongoClient } from 'mongodb';
+import crypto from 'crypto';
+
+const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017';
+const DATABASE_NAME = process.env.DATABASE_NAME || 'smart_money_trading';
+
+// CoinDCX API credentials from environment
+const COINDCX_API_KEY = process.env.COINDCX_API_KEY || '';
+const COINDCX_API_SECRET = process.env.COINDCX_API_SECRET || '';
+
+interface CoinDCXOrder {
+  id: string;
+  order_type: string;
+  status: string;
+  pair: string;
+  side: string;
+  avg_price: number;
+  total_quantity: number;
+  remaining_quantity: number;
+  fee_amount: number;
+  created_at: number;
+  updated_at: number;
+  client_order_id?: string;
+}
+
+interface SyncResult {
+  synced: number;
+  wins: number;
+  losses: number;
+  errors: string[];
+}
+
+/**
+ * Fetches filled orders from CoinDCX API for a specific page
+ */
+async function fetchCoinDCXOrdersPage(page: number, size: number = 100): Promise<CoinDCXOrder[]> {
+  if (!COINDCX_API_KEY || !COINDCX_API_SECRET) {
+    throw new Error('CoinDCX API credentials not configured');
+  }
+
+  const timestamp = Date.now();
+  const body = {
+    timestamp: timestamp,
+    status: 'filled',
+    page: page.toString(),
+    size: size.toString(),
+    margin_currency_short_name: ['USDT'],
+  };
+
+  const jsonBody = JSON.stringify(body);
+  const signature = crypto
+    .createHmac('sha256', COINDCX_API_SECRET)
+    .update(jsonBody)
+    .digest('hex');
+
+  const response = await fetch(
+    'https://api.coindcx.com/exchange/v1/derivatives/futures/orders',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-AUTH-APIKEY': COINDCX_API_KEY,
+        'X-AUTH-SIGNATURE': signature,
+      },
+      body: jsonBody,
+    }
+  );
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`CoinDCX API error: ${response.status} - ${errorText}`);
+  }
+
+  const data = await response.json();
+  return data;
+}
+
+/**
+ * Fetches filled orders from CoinDCX API (pages 1-5, 100 each = 500 max)
+ */
+async function fetchCoinDCXOrders(): Promise<CoinDCXOrder[]> {
+  const allOrders: CoinDCXOrder[] = [];
+  
+  for (let page = 1; page <= 5; page++) {
+    console.log(`  Fetching page ${page}...`);
+    const orders = await fetchCoinDCXOrdersPage(page, 100);
+    console.log(`  Page ${page}: ${orders.length} orders`);
+    allOrders.push(...orders);
+    
+    // If we got less than 100, no more pages
+    if (orders.length < 100) {
+      break;
+    }
+  }
+  
+  return allOrders;
+}
+
+/**
+ * Convert CoinDCX pair to MongoDB symbol format
+ * "B-BTC_USDT" -> "BTCUSDT"
+ */
+function pairToSymbol(pair: string): string {
+  return pair.replace('B-', '').replace('_', '');
+}
+
+/**
+ * Determines if an order is a win or loss based on order_type
+ */
+function determineOutcome(orderType: string): 'win' | 'loss' | null {
+  // Win conditions: take profit orders
+  if (
+    orderType === 'take_profit_market' ||
+    orderType === 'take_profit_limit'
+  ) {
+    return 'win';
+  }
+
+  // Loss conditions: stop loss orders
+  if (orderType === 'stop_market' || orderType === 'stop_limit') {
+    return 'loss';
+  }
+
+  // Other order types (market, limit) - not a closing order
+  return null;
+}
+
+/**
+ * POST /api/trades/sync
+ * Disabled - use manual Python script (index.py) instead
+ */
+export async function POST(request: NextRequest) {
+  return NextResponse.json({
+    success: true,
+    message: 'Auto-sync disabled. Use manual Python script (index.py) to update trade outcomes.',
+    result: { synced: 0, wins: 0, losses: 0 },
+  });
+}
+
+/**
+ * GET /api/trades/sync
+ * Returns sync status and last sync time
+ */
+export async function GET(request: NextRequest) {
+  const client = new MongoClient(MONGODB_URI);
+
+  try {
+    await client.connect();
+    const db = client.db(DATABASE_NAME);
+    const collection = db.collection('orders');
+
+    // Get counts of different position statuses
+    const [totalTrades, wins, losses, openTrades] = await Promise.all([
+      collection.countDocuments({}),
+      collection.countDocuments({ position_status: 'win' }),
+      collection.countDocuments({ position_status: 'loss' }),
+      collection.countDocuments({
+        position_status: { $in: ['open', null] },
+      }),
+    ]);
+
+    await client.close();
+
+    return NextResponse.json({
+      totalTrades,
+      wins,
+      losses,
+      openTrades,
+      winRate: totalTrades > 0 ? ((wins / (wins + losses)) * 100).toFixed(2) : '0',
+    });
+  } catch (error) {
+    await client.close();
+    console.error('Error getting sync status:', error);
+    return NextResponse.json(
+      { error: 'Failed to get sync status' },
+      { status: 500 }
+    );
+  }
+}
