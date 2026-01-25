@@ -777,14 +777,14 @@ An FVG is identified using a **3-candle pattern**:
 
 #### 📈 Bullish FVG (Creates Support Zone)
 
-A **Bullish FVG** occurs when aggressive buying pushes price up so fast that a gap forms between C1's low and C3's high.
+A **Bullish FVG** occurs when aggressive buying (C2) pushes price UP so fast that a gap forms BELOW C3.
 
 **Conditions:**
-1. **C3 is bullish**: `C3.close > C3.open` (green candle)
-2. **Gap exists**: `C1.low > C3.high` (price jumped up, leaving a gap)
-3. **Gap size**: `gap_size = C1.low - C3.high` must be ≥ `min_gap_percent × current_price`
+1. **C2 is bullish**: `C2.close > C2.open` (green displacement candle - the strong up move)
+2. **Gap exists BELOW C3**: `C3.low > C1.high` (price jumped UP, leaving a gap below)
+3. **Gap size**: `gap_size = C3.low - C1.high` must be ≥ `α × ATR`
 
-**Result**: The POI zone is created from **C3** (the confirmation candle), with `zone_type = "support"`
+**Result**: The POI zone is created from **C3**, with `zone_type = "support"` (price may bounce here on retest)
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────────────┐
@@ -796,19 +796,19 @@ A **Bullish FVG** occurs when aggressive buying pushes price up so fast that a g
 │    │                                            ┌──────────┐                        │
 │    │                                            │    C3    │ ← Confirmation candle  │
 │    │                                            │  (POI)   │   (becomes POI zone)   │
-│    │                                            │ BULLISH  │                        │
-│    │                                            ├──────────┤ ← C3.high              │
 │    │                                            │          │                        │
+│    │                                            └──────────┘                        │
+│    │                                            │          │ ← C3.low (gap_top)     │
 │    │                           ╔════════════════╧══════════╧════════════╗           │
 │    │                           ║           F V G   G A P               ║           │
 │    │                           ║   (Unfilled buying pressure zone)     ║           │
-│    │                           ║   gap_size = C1.low - C3.high         ║           │
+│    │                           ║   gap_size = C3.low - C1.high         ║           │
 │    │                           ╚════════════════╤══════════╤════════════╝           │
-│    │                                            │          │                        │
-│    │  ┌─────────┐            ┌─────────┐ ← C1.low│          │                        │
-│    │  │         │            │         │        │          │                        │
-│    │  │   C1    │            │   C2    │        │          │                        │
-│    │  │         │            │(ignored)│        │          │                        │
+│    │                                            │          │ ← C1.high (gap_bottom) │
+│    │  ┌─────────┐            ┌─────────┐        │          │                        │
+│    │  │         │            │    ↑    │        │          │                        │
+│    │  │   C1    │            │   C2    │ Bullish│          │                        │
+│    │  │         │            │ (green) │ move UP│          │                        │
 │    │  │Reference│            │Displace-│        │          │                        │
 │    │  │ candle  │            │  ment   │        └──────────┘                        │
 │    │  │         │            │         │                                            │
@@ -817,14 +817,14 @@ A **Bullish FVG** occurs when aggressive buying pushes price up so fast that a g
 │    └─────────────────────────────────────────────────────────────────────▶ Time     │
 │                                                                                     │
 │  ✅ DETECTION LOGIC:                                                                │
-│  • C3.close > C3.open (bullish candle)                                              │
-│  • C1.low > C3.high (gap exists above C3)                                           │
-│  • gap_size ≥ min_gap_threshold                                                     │
+│  • C2.close > C2.open (bullish displacement candle)                                 │
+│  • C3.low > C1.high (gap exists BELOW C3)                                           │
+│  • gap_size ≥ α × ATR (ATR-based threshold)                                         │
 │                                                                                     │
 │  📍 POI ZONE OUTPUT:                                                                │
 │  • zone_type: "support"                                                             │
 │  • poi_candle: C3 (the confirmation candle)                                         │
-│  • Price may return to this gap to "fill" before continuing up                      │
+│  • When price retraces DOWN to this gap, it may find SUPPORT and bounce             │
 │                                                                                     │
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -833,14 +833,14 @@ A **Bullish FVG** occurs when aggressive buying pushes price up so fast that a g
 
 #### 📉 Bearish FVG (Creates Resistance Zone)
 
-A **Bearish FVG** occurs when aggressive selling pushes price down so fast that a gap forms between C3's low and C1's high.
+A **Bearish FVG** occurs when aggressive selling (C2) pushes price DOWN so fast that a gap forms ABOVE C3.
 
 **Conditions:**
-1. **C3 is bearish**: `C3.close < C3.open` (red candle)
-2. **Gap exists**: `C3.low > C1.high` (price dropped, leaving a gap)
-3. **Gap size**: `gap_size = C3.low - C1.high` must be ≥ `min_gap_percent × current_price`
+1. **C2 is bearish**: `C2.close < C2.open` (red displacement candle - the strong down move)
+2. **Gap exists ABOVE C3**: `C1.low > C3.high` (price dropped DOWN, leaving a gap above)
+3. **Gap size**: `gap_size = C1.low - C3.high` must be ≥ `α × ATR`
 
-**Result**: The POI zone is created from **C3** (the confirmation candle), with `zone_type = "resistance"`
+**Result**: The POI zone is created from **C3**, with `zone_type = "resistance"` (price may reject here on retest)
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────────────┐
@@ -850,36 +850,37 @@ A **Bearish FVG** occurs when aggressive selling pushes price down so fast that 
 │  Price                                                                              │
 │    │                                                                                │
 │    │  ┌─────────┐            ┌─────────┐                                            │
+│    │  │         │            │    ↓    │                                            │
+│    │  │   C1    │            │   C2    │ Bearish                                    │
+│    │  │         │            │  (red)  │ move DOWN                                  │
+│    │  │Reference│            │Displace-│                                            │
+│    │  │ candle  │            │  ment   │                                            │
 │    │  │         │            │         │                                            │
-│    │  │   C1    │            │   C2    │                                            │
-│    │  │         │            │(ignored)│        ┌──────────┐                        │
-│    │  │Reference│            │Displace-│        │          │                        │
-│    │  │ candle  │            │  ment   │        └──────────┘                        │
-│    │  │         │            │         │                                            │
-│    │  └─────────┘ ← C1.high  └─────────┘        │          │ ← C3.low               │
+│    │  └─────────┘            └─────────┘                                            │
+│    │             │ ← C1.low (gap_top)                                               │
+│    │             ╔════════════════════════════════════════════╗                     │
+│    │             ║           F V G   G A P                   ║                     │
+│    │             ║   (Unfilled selling pressure zone)        ║                     │
+│    │             ║   gap_size = C1.low - C3.high             ║                     │
+│    │             ╚════════════════════════════════════════════╝                     │
+│    │                                            │          │ ← C3.high (gap_bottom) │
 │    │                                            ├──────────┤                        │
-│    │                           ╔════════════════╧══════════╧════════════╗           │
-│    │                           ║           F V G   G A P               ║           │
-│    │                           ║   (Unfilled selling pressure zone)    ║           │
-│    │                           ║   gap_size = C3.low - C1.high         ║           │
-│    │                           ╚════════════════╤══════════╤════════════╝           │
-│    │                                            │          │                        │
 │    │                                            │    C3    │ ← Confirmation candle  │
 │    │                                            │  (POI)   │   (becomes POI zone)   │
-│    │                                            │ BEARISH  │                        │
+│    │                                            │          │                        │
 │    │                                            └──────────┘                        │
 │    │                                                                                │
 │    └─────────────────────────────────────────────────────────────────────▶ Time     │
 │                                                                                     │
 │  ✅ DETECTION LOGIC:                                                                │
-│  • C3.close < C3.open (bearish candle)                                              │
-│  • C3.low > C1.high (gap exists below C3)                                           │
-│  • gap_size ≥ min_gap_threshold                                                     │
+│  • C2.close < C2.open (bearish displacement candle)                                 │
+│  • C1.low > C3.high (gap exists ABOVE C3)                                           │
+│  • gap_size ≥ α × ATR (ATR-based threshold)                                         │
 │                                                                                     │
 │  📍 POI ZONE OUTPUT:                                                                │
 │  • zone_type: "resistance"                                                          │
 │  • poi_candle: C3 (the confirmation candle)                                         │
-│  • Price may return to this gap to "fill" before continuing down                    │
+│  • When price retraces UP to this gap, it may find RESISTANCE and reject            │
 │                                                                                     │
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -901,14 +902,15 @@ The algorithm selectively looks for FVGs based on market direction:
 #### 📊 Algorithm Implementation
 
 ```python
-def find_fair_value_gaps(df, direction, min_gap_percent=0.0005, logger=None):
+def find_fair_value_gaps(df, direction, atr_multiplier=0.15, atr_period=20, logger=None):
     """
     Find Fair Value Gap (FVG) events that create POI zones.
     
     Args:
         df: DataFrame with OHLCV data (must have at least 3 candles)
         direction: "bullish", "bearish", or "ranged"
-        min_gap_percent: Minimum gap size as % of price (default: 0.05%)
+        atr_multiplier: α multiplier for ATR-based gap validation (default: 0.15)
+        atr_period: ATR period for gap size validation (default: 20)
         logger: Optional logger for debug output
     
     Returns:
@@ -917,6 +919,10 @@ def find_fair_value_gaps(df, direction, min_gap_percent=0.0005, logger=None):
     if len(df) < 3:
         return None  # Need at least 3 candles for FVG detection
     
+    # Calculate ATR for gap validation
+    atr = calculate_atr(df, period=atr_period)
+    min_gap_threshold = atr * atr_multiplier
+    
     fvg_zones = []
     
     # Determine which FVG types to find based on direction
@@ -924,47 +930,65 @@ def find_fair_value_gaps(df, direction, min_gap_percent=0.0005, logger=None):
     find_bearish = direction in ("bearish", "ranged")
     
     for i in range(2, len(df)):  # Start from index 2 (third candle)
-        c1 = df.iloc[i - 2]  # Reference candle (2 candles ago)
-        c3 = df.iloc[i]      # Confirmation candle (current)
-        
-        current_price = c3['close']
-        min_gap_threshold = current_price * min_gap_percent
+        c1 = df.iloc[i - 2]  # Reference candle
+        c2 = df.iloc[i - 1]  # Displacement candle (the aggressive move)
+        c3 = df.iloc[i]      # Confirmation candle
         
         # ═══════════════════════════════════════════════════════
-        # BULLISH FVG CHECK
+        # BULLISH FVG CHECK (Upward gap - creates SUPPORT)
+        # Gap exists BELOW C3: C3.low > C1.high
         # ═══════════════════════════════════════════════════════
         if find_bullish:
-            if c3['close'] > c3['open']:  # C3 must be bullish
-                gap_size = c1['low'] - c3['high']  # Gap above C3
+            c2_is_bullish = c2['close'] > c2['open']  # C2 must be bullish
+            
+            if c2_is_bullish:
+                # Bullish FVG: C3.low > C1.high (gap below C3)
+                gap_bottom = c1['high']  # Lower boundary
+                gap_top = c3['low']      # Upper boundary
+                gap_size = gap_top - gap_bottom
                 
                 if gap_size >= min_gap_threshold:
-                    fvg_zones.append({
-                        "fvg_type": "bullish",
-                        "fvg_candle_idx": i,
-                        "gap_size": gap_size,
-                        "c1_low": c1['low'],
-                        "c3_high": c3['high'],
-                        "poi_candle": c3,       # C3 becomes the POI
-                        "zone_type": "support"  # Bullish FVG = support zone
-                    })
+                    # Check if gap has been tested
+                    is_tested = is_gap_tested_bullish(df, i, gap_top, gap_bottom)
+                    
+                    if not is_tested:
+                        fvg_zones.append({
+                            "fvg_type": "bullish",
+                            "fvg_candle_idx": i,
+                            "gap_size": gap_size,
+                            "gap_top": gap_top,        # C3.low
+                            "gap_bottom": gap_bottom,  # C1.high
+                            "poi_candle": c3,
+                            "zone_type": "support"     # Bullish FVG = support
+                        })
         
         # ═══════════════════════════════════════════════════════
-        # BEARISH FVG CHECK
+        # BEARISH FVG CHECK (Downward gap - creates RESISTANCE)
+        # Gap exists ABOVE C3: C1.low > C3.high
         # ═══════════════════════════════════════════════════════
         if find_bearish:
-            if c3['close'] < c3['open']:  # C3 must be bearish
-                gap_size = c3['low'] - c1['high']  # Gap below C3
+            c2_is_bearish = c2['close'] < c2['open']  # C2 must be bearish
+            
+            if c2_is_bearish:
+                # Bearish FVG: C1.low > C3.high (gap above C3)
+                gap_bottom = c3['high']  # Lower boundary
+                gap_top = c1['low']      # Upper boundary
+                gap_size = gap_top - gap_bottom
                 
                 if gap_size >= min_gap_threshold:
-                    fvg_zones.append({
-                        "fvg_type": "bearish",
-                        "fvg_candle_idx": i,
-                        "gap_size": gap_size,
-                        "c1_high": c1['high'],
-                        "c3_low": c3['low'],
-                        "poi_candle": c3,          # C3 becomes the POI
-                        "zone_type": "resistance"  # Bearish FVG = resistance zone
-                    })
+                    # Check if gap has been tested
+                    is_tested = is_gap_tested_bearish(df, i, gap_top, gap_bottom)
+                    
+                    if not is_tested:
+                        fvg_zones.append({
+                            "fvg_type": "bearish",
+                            "fvg_candle_idx": i,
+                            "gap_size": gap_size,
+                            "gap_top": gap_top,        # C1.low
+                            "gap_bottom": gap_bottom,  # C3.high
+                            "poi_candle": c3,
+                            "zone_type": "resistance"  # Bearish FVG = resistance
+                        })
     
     return fvg_zones if fvg_zones else None
 ```
