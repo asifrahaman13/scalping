@@ -38,6 +38,15 @@ from bot.core.logger import setup_logger
 from bot.exchange.coindcx_api import CoinDCXAPI
 from bot.services.smart_money.service_a_direction import DirectionService
 
+# Import core analysis modules (shared logic)
+from bot.core.swing_analysis import (
+    find_swing_points,
+    apply_bullish_criteria,
+    apply_bearish_criteria,
+    detect_swing_clustering,
+)
+from bot.core.redis_keys import get_direction_key
+
 
 class DirectionValidator:
     """Validator for Step 1: Direction Determination"""
@@ -184,24 +193,13 @@ class DirectionValidator:
         bullish_valid = len(bullish_highs) >= 2 and len(bullish_lows) >= 2
         bearish_valid = len(bearish_highs) >= 2 and len(bearish_lows) >= 2
 
-        # Check for swing clustering - if swings are too close, force ranged classification
-        def _detect_swing_clustering(swings: list, threshold_percent: float = 0.5) -> bool:
-            """Detect if swings are clustered too close together."""
-            if len(swings) < 2:
-                return False
-
-            prices = [price for _, price in swings]
-            # Check for any two consecutive swings that are too close
-            for i in range(len(prices) - 1):
-                price1, price2 = prices[i], prices[i + 1]
-                avg_price = (price1 + price2) / 2
-                diff_percent = abs(price2 - price1) / avg_price * 100
-                if diff_percent < threshold_percent:
-                    return True
-            return False
-
-        bullish_clustered = _detect_swing_clustering(bullish_highs) or _detect_swing_clustering(bullish_lows)
-        bearish_clustered = _detect_swing_clustering(bearish_highs) or _detect_swing_clustering(bearish_lows)
+        # Check for swing clustering using core module
+        bullish_clustered = (
+            detect_swing_clustering(bullish_highs) or detect_swing_clustering(bullish_lows)
+        )
+        bearish_clustered = (
+            detect_swing_clustering(bearish_highs) or detect_swing_clustering(bearish_lows)
+        )
 
         if bullish_clustered:
             print("  ⚠️ BULLISH SWINGS CLUSTERED - too close together for trend classification")
@@ -426,34 +424,8 @@ class DirectionValidator:
         return filtered_highs, filtered_lows
 
     def _find_swing_points(self, df: pd.DataFrame, lookback: int = 3) -> tuple:
-        """Find swing highs and swing lows in the dataframe for market structure analysis."""
-        swing_highs = []
-        swing_lows = []
-
-        # Need at least lookback*2 + 1 candles for swing detection
-        if len(df) < lookback * 2 + 1:
-            return swing_highs, swing_lows
-
-        for i in range(lookback, len(df) - lookback):
-            # Check for swing high (higher than candles on both sides)
-            is_swing_high = True
-            for j in range(-lookback, lookback + 1):
-                if j != 0 and df.iloc[i]["high"] < df.iloc[i + j]["high"]:
-                    is_swing_high = False
-                    break
-            if is_swing_high:
-                swing_highs.append((i, df.iloc[i]["high"]))
-
-            # Check for swing low (lower than candles on both sides)
-            is_swing_low = True
-            for j in range(-lookback, lookback + 1):
-                if j != 0 and df.iloc[i]["low"] > df.iloc[i + j]["low"]:
-                    is_swing_low = False
-                    break
-            if is_swing_low:
-                swing_lows.append((i, df.iloc[i]["low"]))
-
-        return swing_highs, swing_lows
+        """Find swing highs and swing lows (uses core module)."""
+        return find_swing_points(df, lookback)
 
     async def validate_symbol(
         self,

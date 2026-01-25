@@ -35,6 +35,13 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 # Import after path setup (required for dynamic imports)
 from bot.exchange.coindcx_api import CoinDCXAPI
 
+# Import core analysis modules (shared logic)
+from bot.core.swing_analysis import find_swing_points
+from bot.core.fvg_analysis import find_fair_value_gaps
+from bot.core.technical_indicators import calculate_atr
+from bot.core.redis_keys import get_direction_key, get_liquidation_key
+from bot.core.poi_zones import create_poi_zones_from_swings
+
 # Load environment variables
 load_dotenv()
 
@@ -275,61 +282,24 @@ class LiquidationValidator:
             """Create POI zones from swing candle ranges for ranged markets."""
             print("   Creating POI zones from swing candle ranges for ranged market...")
 
-            poi_zones = []
+            # Use shared utility function for consistent POI zone creation
+            # For ranged markets, use wick-based zones (tighter precision)
+            poi_zones = create_poi_zones_from_swings(
+                df, swing_highs, swing_lows, direction="ranged"
+            )
 
-            # Select only top 2 swing highs (highest prices) for resistance zones
-            if swing_highs:
-                # Sort swing highs by price descending (highest first)
-                sorted_highs = sorted(swing_highs, key=lambda x: x[1], reverse=True)
-                top_highs = sorted_highs[:2]  # Take top 2
+            # Print results for validation
+            for i, zone in enumerate(poi_zones, 1):
+                zone_type = zone["zone_type"]
+                swing_price = zone["swing_price"]
+                zone_low = zone["zone_low"]
+                zone_high = zone["zone_high"]
+                swing_idx = zone["swing_idx"]
 
-                for swing_num, (swing_idx, swing_high_price) in enumerate(top_highs):
-                    swing_candle = df.iloc[swing_idx]  # The candle where swing high was formed
-                    # Use the full candle range (low to high) as POI zone
-                    zone_low = float(swing_candle["low"])
-                    zone_high = float(swing_candle["high"])
-
-                    poi_zones.append(
-                        {
-                            "swing_idx": swing_idx,
-                            "swing_price": swing_high_price,
-                            "poi_candle": swing_candle,
-                            "zone_type": "resistance",
-                            "zone_low": zone_low,
-                            "zone_high": zone_high,
-                        }
-                    )
-                    print(
-                        f"    ✅ Resistance POI #{len(poi_zones)}: Candle {swing_idx} range "
-                        f"[{zone_low:.6f}, {zone_high:.6f}] (swing high: {swing_high_price:.6f})"
-                    )
-
-            # Select only bottom 2 swing lows (lowest prices) for support zones
-            if swing_lows:
-                # Sort swing lows by price ascending (lowest first)
-                sorted_lows = sorted(swing_lows, key=lambda x: x[1])
-                bottom_lows = sorted_lows[:2]  # Take bottom 2
-
-                for swing_num, (swing_idx, swing_low_price) in enumerate(bottom_lows):
-                    swing_candle = df.iloc[swing_idx]  # The candle where swing low was formed
-                    # Use the full candle range (low to high) as POI zone
-                    zone_low = float(swing_candle["low"])
-                    zone_high = float(swing_candle["high"])
-
-                    poi_zones.append(
-                        {
-                            "swing_idx": swing_idx,
-                            "swing_price": swing_low_price,
-                            "poi_candle": swing_candle,
-                            "zone_type": "support",
-                            "zone_low": zone_low,
-                            "zone_high": zone_high,
-                        }
-                    )
-                    print(
-                        f"    ✅ Support POI #{len(poi_zones)}: Candle {swing_idx} range "
-                        f"[{zone_low:.6f}, {zone_high:.6f}] (swing low: {swing_low_price:.6f})"
-                    )
+                print(
+                    f"    ✅ {zone_type.title()} POI #{i}: Candle {swing_idx} range "
+                    f"[{zone_low:.6f}, {zone_high:.6f}] (swing {zone_type}: {swing_price:.6f})"
+                )
 
             if poi_zones:
                 print(f"   🎯 Created {len(poi_zones)} POI zones from swing candle ranges")
@@ -630,7 +600,7 @@ class LiquidationValidator:
                 print(
                     f"🎯 Using most recent POI zone: {most_recent_zone['zone_type'].upper()} - [{poi_candle['low']:.6f}, {poi_candle['high']:.6f}]"
                 )
-                return poi_zones  # Return the full list of zones
+                return poi_zones  # Return the full list of zones  # pyright: ignore[reportReturnType]
 
             except Exception as e:
                 print(f"❌ Error finding BOS-based POI: {e}")
@@ -663,7 +633,7 @@ class LiquidationValidator:
                 elif hasattr(all_poi_zones, "__len__") and len(all_poi_zones) == 0:
                     print("   [DEBUG] all_poi_zones is empty list")
                     return None
-                elif not all_poi_zones:
+                elif not all_poi_zones:  # pyright: ignore[reportGeneralTypeIssues]
                     print("   [DEBUG] all_poi_zones evaluates to False")
                     return None
 
@@ -730,15 +700,15 @@ class LiquidationValidator:
                     "low": float(poi_low),
                     "high": float(poi_high),
                     "type": zone_type,
-                    "size_percent": round(zone_size_percent, 4),
+                    "size_percent": round(zone_size_percent, 4),  # pyright: ignore[reportCallIssue, reportArgumentType]
                     "direction": direction,
                     "confidence": 0.95,  # Very high confidence for impulse origin
                     "candles_analyzed": len(df),
                     "last_price": float(df.iloc[-1]["close"]),
                     "origin_candle": {
-                        "timestamp": str(origin_candle.name)
-                        if hasattr(origin_candle.name, "isoformat")
-                        else str(origin_candle.name),
+                        "timestamp": str(origin_candle.name)  # pyright: ignore[reportAttributeAccessIssue]
+                        if hasattr(origin_candle.name, "isoformat")  # pyright: ignore[reportAttributeAccessIssue]
+                        else str(origin_candle.name),  # pyright: ignore[reportAttributeAccessIssue]
                         "open": float(origin_candle["open"]),
                         "high": float(origin_candle["high"]),
                         "low": float(origin_candle["low"]),
@@ -873,43 +843,14 @@ class LiquidationValidator:
 
 
         def _calculate_atr(self, df: pd.DataFrame, period: int = 14) -> float:
-                """Calculate Average True Range for swing filtering."""
-                if len(df) < period + 1:
-                    # Fallback: use average of high-low ranges
-                    ranges = []
-                    for i in range(min(len(df), period)):
-                        high_low_range = df.iloc[i]["high"] - df.iloc[i]["low"]
-                        ranges.append(high_low_range)
-                    return sum(ranges) / len(ranges) if ranges else 0.01
-
-                # Calculate True Range
-                tr_values = []
-                for i in range(1, len(df)):
-                    current_high = df.iloc[i]["high"]
-                    current_low = df.iloc[i]["low"]
-                    prev_close = df.iloc[i - 1]["close"]
-
-                    tr1 = current_high - current_low
-                    tr2 = abs(current_high - prev_close)
-                    tr3 = abs(current_low - prev_close)
-
-                    tr = max(tr1, tr2, tr3)
-                    tr_values.append(tr)
-
-                # Calculate ATR as simple moving average of TR
-                if len(tr_values) >= period:
-                    return sum(tr_values[-period:]) / period
-                elif tr_values:
-                    return sum(tr_values) / len(tr_values)
-                else:
-                    return 0.01
+                """Calculate Average True Range (uses core module)."""
+                return calculate_atr(df, period)
 
         def _find_swing_points(
             self, df: pd.DataFrame, direction: str = "bullish", lookback: int = 3
         ) -> tuple:
-            """Find swing highs and swing lows in the dataframe."""
-            # Placeholder implementation
-            return [], []
+            """Find swing highs and swing lows (uses core module)."""
+            return find_swing_points(df, lookback)
 
         async def _get_direction_data(self, symbol: str) -> dict | None:
                 """Get direction data from Redis."""
@@ -924,8 +865,8 @@ class LiquidationValidator:
                     return None
 
         def _get_direction_key(self, symbol: str) -> str:
-            """Generate Redis key for direction data."""
-            return f"{self.key_prefix}:direction:{symbol}"
+            """Generate Redis key for direction data (uses core module)."""
+            return get_direction_key(symbol, self.key_prefix)
 
         def _find_liquidation_zone_manual(
                 self, df: pd.DataFrame, direction: str, symbol: str
