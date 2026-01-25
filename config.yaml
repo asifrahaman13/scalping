@@ -20,7 +20,7 @@ redis:
   direction_ttl: 3000  # 5 minutes TTL for direction data
   liquidation_ttl: 1800  # 30 minutes TTL for liquidation zone data
   analysis_interval_seconds: 600  # How often Service A analyzes market structure (10 minutes)
-  validation_candles: 70  # Number of candles to use for validation scripts
+  validation_candles: 120  # Number of candles to use for validation scripts
 
   # Liquidity filtering mode - balance quality vs quantity
   liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)

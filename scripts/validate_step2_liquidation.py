@@ -277,49 +277,59 @@ class LiquidationValidator:
 
             poi_zones = []
 
-            # Create POI zones from swing highs (resistance zones using candle range)
-            for swing_num, (swing_idx, swing_high_price) in enumerate(swing_highs):
-                swing_candle = df.iloc[swing_idx]  # The candle where swing high was formed
-                # Use the full candle range (low to high) as POI zone
-                zone_low = float(swing_candle["low"])
-                zone_high = float(swing_candle["high"])
+            # Select only top 2 swing highs (highest prices) for resistance zones
+            if swing_highs:
+                # Sort swing highs by price descending (highest first)
+                sorted_highs = sorted(swing_highs, key=lambda x: x[1], reverse=True)
+                top_highs = sorted_highs[:2]  # Take top 2
 
-                poi_zones.append(
-                    {
-                        "swing_idx": swing_idx,
-                        "swing_price": swing_high_price,
-                        "poi_candle": swing_candle,
-                        "zone_type": "resistance",
-                        "zone_low": zone_low,
-                        "zone_high": zone_high,
-                    }
-                )
-                print(
-                    f"    ✅ Resistance POI #{len(poi_zones)}: Candle {swing_idx} range "
-                    f"[{zone_low:.6f}, {zone_high:.6f}] (swing high: {swing_high_price:.6f})"
-                )
+                for swing_num, (swing_idx, swing_high_price) in enumerate(top_highs):
+                    swing_candle = df.iloc[swing_idx]  # The candle where swing high was formed
+                    # Use the full candle range (low to high) as POI zone
+                    zone_low = float(swing_candle["low"])
+                    zone_high = float(swing_candle["high"])
 
-            # Create POI zones from swing lows (support zones using candle range)
-            for swing_num, (swing_idx, swing_low_price) in enumerate(swing_lows):
-                swing_candle = df.iloc[swing_idx]  # The candle where swing low was formed
-                # Use the full candle range (low to high) as POI zone
-                zone_low = float(swing_candle["low"])
-                zone_high = float(swing_candle["high"])
+                    poi_zones.append(
+                        {
+                            "swing_idx": swing_idx,
+                            "swing_price": swing_high_price,
+                            "poi_candle": swing_candle,
+                            "zone_type": "resistance",
+                            "zone_low": zone_low,
+                            "zone_high": zone_high,
+                        }
+                    )
+                    print(
+                        f"    ✅ Resistance POI #{len(poi_zones)}: Candle {swing_idx} range "
+                        f"[{zone_low:.6f}, {zone_high:.6f}] (swing high: {swing_high_price:.6f})"
+                    )
 
-                poi_zones.append(
-                    {
-                        "swing_idx": swing_idx,
-                        "swing_price": swing_low_price,
-                        "poi_candle": swing_candle,
-                        "zone_type": "support",
-                        "zone_low": zone_low,
-                        "zone_high": zone_high,
-                    }
-                )
-                print(
-                    f"    ✅ Support POI #{len(poi_zones)}: Candle {swing_idx} range "
-                    f"[{zone_low:.6f}, {zone_high:.6f}] (swing low: {swing_low_price:.6f})"
-                )
+            # Select only bottom 2 swing lows (lowest prices) for support zones
+            if swing_lows:
+                # Sort swing lows by price ascending (lowest first)
+                sorted_lows = sorted(swing_lows, key=lambda x: x[1])
+                bottom_lows = sorted_lows[:2]  # Take bottom 2
+
+                for swing_num, (swing_idx, swing_low_price) in enumerate(bottom_lows):
+                    swing_candle = df.iloc[swing_idx]  # The candle where swing low was formed
+                    # Use the full candle range (low to high) as POI zone
+                    zone_low = float(swing_candle["low"])
+                    zone_high = float(swing_candle["high"])
+
+                    poi_zones.append(
+                        {
+                            "swing_idx": swing_idx,
+                            "swing_price": swing_low_price,
+                            "poi_candle": swing_candle,
+                            "zone_type": "support",
+                            "zone_low": zone_low,
+                            "zone_high": zone_high,
+                        }
+                    )
+                    print(
+                        f"    ✅ Support POI #{len(poi_zones)}: Candle {swing_idx} range "
+                        f"[{zone_low:.6f}, {zone_high:.6f}] (swing low: {swing_low_price:.6f})"
+                    )
 
             if poi_zones:
                 print(f"   🎯 Created {len(poi_zones)} POI zones from swing candle ranges")
@@ -982,7 +992,7 @@ class LiquidationValidator:
                     "low": float(poi_low),
                     "high": float(poi_high),
                     "type": zone_type,
-                    "size_percent": round(zone_size_percent, 4),
+                    "size_percent": round(zone_size_percent, 4), # type: ignore
                     "direction": direction,
                     "confidence": 0.95,
                     "candles_analyzed": len(df),
@@ -1033,12 +1043,13 @@ class LiquidationValidator:
                         print("🔄 Ranged direction - analyzing swing levels as POI zones")
                         # Continue with analysis - swing levels become POI zones
 
-                    # Fetch candle data - use only latest 70 candles for liquidation analysis
-                    print(f"\n📡 Fetching latest {self.timeframe} candle data for {symbol}...")
+                    # Fetch candle data - use configured number of candles for liquidation analysis
+                    validation_candles = self.config["redis"]["validation_candles"]
+                    print(f"\n📡 Fetching latest {self.timeframe} candle data for {symbol} ({validation_candles} candles)...")
                     df = await self.api.get_klines(
                         pair=symbol,
                         interval=self.timeframe,
-                        limit=70,  # Use only latest 70 candles for liquidation zone analysis
+                        limit=validation_candles,  # Use configured number of candles for liquidation zone analysis
                     )
 
                     if df is None or len(df) == 0:

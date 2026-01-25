@@ -82,6 +82,7 @@ class DirectionService:
 
         # Direction determination parameters
         self.candles_required = self.config["redis"]["validation_candles"]
+        self.logger.info(f"    Candles required: {self.candles_required}")
         self.structure_lookback = 20  # Candles to check for structure breaks
 
         # API setup (for data fetching)

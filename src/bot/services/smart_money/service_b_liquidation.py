@@ -374,12 +374,72 @@ class LiquidationService:
                 for fvg_zone in fvg_zones:
                     # In bullish markets, only include support zones (bullish FVGs)
                     # In bearish markets, only include resistance zones (bearish FVGs)
+                    # In ranged markets, include all FVG zones (both support and resistance)
                     if direction == "bullish" and fvg_zone["zone_type"] == "support":
                         relevant_fvg_zones.append(fvg_zone)
-                    elif (
-                        direction == "bearish" and fvg_zone["zone_type"] == "resistance"
-                    ):
+                    elif direction == "bearish" and fvg_zone["zone_type"] == "resistance":
                         relevant_fvg_zones.append(fvg_zone)
+                    elif direction == "ranged":
+                        relevant_fvg_zones.append(fvg_zone)
+
+            # Handle ranged markets - create POI zones from swing candle ranges
+            if direction == "ranged":
+                self.logger.debug(f"[{symbol}] Creating POI zones from swing levels for ranged market...")
+                poi_zones = []
+
+                # Select only top 2 swing highs (highest prices) for resistance zones
+                if swing_highs:
+                    # Sort swing highs by price descending (highest first)
+                    sorted_highs = sorted(swing_highs, key=lambda x: x[1], reverse=True)
+                    top_highs = sorted_highs[:2]  # Take top 2
+
+                    for swing_num, (swing_idx, swing_high_price) in enumerate(top_highs):
+                        swing_candle = df.iloc[swing_idx]  # The candle where swing high was formed
+                        # Use the full candle range (low to high) as POI zone
+                        zone_low = float(swing_candle["low"])
+                        zone_high = float(swing_candle["high"])
+
+                        poi_zones.append(
+                            {
+                                "swing_idx": swing_idx,
+                                "swing_price": swing_high_price,
+                                "poi_candle": swing_candle,
+                                "zone_type": "resistance",
+                                "zone_low": zone_low,
+                                "zone_high": zone_high,
+                            }
+                        )
+                        self.logger.debug(
+                            f"    ✅ Resistance POI #{len(poi_zones)}: Candle {swing_idx} range "
+                            f"[{zone_low:.6f}, {zone_high:.6f}] (swing high: {swing_high_price:.6f})"
+                        )
+
+                # Select only bottom 2 swing lows (lowest prices) for support zones
+                if swing_lows:
+                    # Sort swing lows by price ascending (lowest first)
+                    sorted_lows = sorted(swing_lows, key=lambda x: x[1])
+                    bottom_lows = sorted_lows[:2]  # Take bottom 2
+
+                    for swing_num, (swing_idx, swing_low_price) in enumerate(bottom_lows):
+                        swing_candle = df.iloc[swing_idx]  # The candle where swing low was formed
+                        # Use the full candle range (low to high) as POI zone
+                        zone_low = float(swing_candle["low"])
+                        zone_high = float(swing_candle["high"])
+
+                        poi_zones.append(
+                            {
+                                "swing_idx": swing_idx,
+                                "swing_price": swing_low_price,
+                                "poi_candle": swing_candle,
+                                "zone_type": "support",
+                                "zone_low": zone_low,
+                                "zone_high": zone_high,
+                            }
+                        )
+                        self.logger.debug(
+                            f"    ✅ Support POI #{len(poi_zones)}: Candle {swing_idx} range "
+                            f"[{zone_low:.6f}, {zone_high:.6f}] (swing low: {swing_low_price:.6f})"
+                        )
 
             # Combine BOS-based POI zones and filtered FVG-based POI zones
             all_poi_zones = poi_zones + relevant_fvg_zones
@@ -390,8 +450,9 @@ class LiquidationService:
                 )
                 return None
 
+            zone_types = "BOS-based" if direction != "ranged" else "swing-based"
             self.logger.debug(
-                f"[{symbol}] Found {len(poi_zones)} BOS-based + {len(relevant_fvg_zones)} relevant FVG-based = {len(all_poi_zones)} total POI zones"
+                f"[{symbol}] Found {len(poi_zones)} {zone_types} + {len(relevant_fvg_zones)} relevant FVG-based = {len(all_poi_zones)} total POI zones"
             )
             return all_poi_zones
 
@@ -746,11 +807,6 @@ class LiquidationService:
                 return False
 
             direction = direction_data.get("direction", "ranged")
-            if direction == "ranged":
-                self.logger.debug(
-                    f"[{symbol}] Ranged direction, skipping liquidation analysis"
-                )
-                return False
 
             # Get filtered swings from Service A
             filtered_highs_raw = direction_data.get("filtered_highs", [])
@@ -767,11 +823,12 @@ class LiquidationService:
                 f"[{symbol}] Analyzing {direction} direction for liquidation zones"
             )
 
-            # Fetch candle data - use only latest 70 candles for liquidation analysis
+            # Fetch candle data - use configured number of candles for liquidation analysis
+            validation_candles = self.config["redis"]["validation_candles"]
             df = await self.api.get_klines(
                 pair=symbol,
                 interval=self.timeframe,
-                limit=70,  # Use only latest 70 candles for liquidation zone analysis
+                limit=validation_candles,  # Use configured number of candles for liquidation zone analysis
             )
 
             if df is None or len(df) < 5:
