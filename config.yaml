@@ -67,9 +67,11 @@ risk_management:
   risk_reward_ratio: 0.7       # Minimum 1:1.4 RR ratio (RR over win rate)
 
   # =========================
-  # SMART MONEY CONCEPT TP MULTIPLIER
+  # SMART MONEY CONCEPT TP MULTIPLIER (per market type)
   # =========================
-  tp_multiplier: 1.0            # TP at 1.5x SL distance for SMC trades
+  tp_multiplier_bullish: 1.3    # TP multiplier for bullish market
+  tp_multiplier_bearish: 1.3    # TP multiplier for bearish market
+  tp_multiplier_ranged: 1.0     # TP multiplier for ranged market
 
   # =========================
   # STRATEGY (RR-FOCUSED SCALPING)
@@ -297,7 +299,7 @@ market:
     - FORMUSDT
     - WAXPUSDT
     - AWEUSDT
-    - DYDXUSDT
+    # - DYDXUSDT
     - HUMAUSDT
     - AUSDT
     - NKNUSDT

@@ -114,11 +114,10 @@ export default function TradeDashboard() {
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Failed to update trade status: ${response.status} - ${errorText}`);
+        throw new Error('Failed to update trade status');
       }
 
-      // Update the local state
+      // Update local state
       setTrades(prevTrades =>
         prevTrades.map(trade =>
           trade._id === tradeId
@@ -128,7 +127,6 @@ export default function TradeDashboard() {
       );
     } catch (err) {
       console.error('Error updating trade status:', err);
-      // You might want to show an error message to the user here
     }
   };
 
@@ -441,28 +439,21 @@ export default function TradeDashboard() {
                             })()}
                           </td>
                           <td className="px-4 py-4">
-                            <div className="flex flex-col space-y-2">
-                              <select
-                                value={trade.position_status || 'open'}
-                                onChange={(e) => updateTradeStatus(trade._id, e.target.value)}
-                                className={`text-xs px-2 py-1 pr-6 rounded border focus:outline-none focus:ring-1 transition-colors cursor-pointer appearance-none bg-no-repeat bg-right ${
-                                  trade.position_status === 'win'
-                                    ? 'bg-green-100 text-green-800 border-green-300'
-                                    : trade.position_status === 'loss'
-                                    ? 'bg-red-100 text-red-800 border-red-300'
-                                    : 'bg-gray-100 text-gray-800 border-gray-300'
-                                }`}
-                                style={{
-                                  backgroundImage: `url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6,9 12,15 18,9'%3e%3c/polyline%3e%3c/svg%3e")`,
-                                  backgroundSize: '16px',
-                                  backgroundPosition: 'right 4px center'
-                                }}
-                              >
-                                <option value="open">Open</option>
-                                <option value="win">Win</option>
-                                <option value="loss">Loss</option>
-                              </select>
-                            </div>
+                            <select
+                              value={trade.position_status || 'open'}
+                              onChange={(e) => updateTradeStatus(trade._id, e.target.value)}
+                              className={`text-xs px-3 py-1.5 rounded-full border font-semibold cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1 ${
+                                trade.position_status === 'win'
+                                  ? 'bg-green-100 text-green-800 border-green-300 focus:ring-green-400'
+                                  : trade.position_status === 'loss'
+                                  ? 'bg-red-100 text-red-800 border-red-300 focus:ring-red-400'
+                                  : 'bg-yellow-100 text-yellow-800 border-yellow-300 focus:ring-yellow-400'
+                              }`}
+                            >
+                              <option value="open">Open</option>
+                              <option value="win">Win</option>
+                              <option value="loss">Loss</option>
+                            </select>
                           </td>
                           <td className="px-4 py-4">
                             <div className="relative group">

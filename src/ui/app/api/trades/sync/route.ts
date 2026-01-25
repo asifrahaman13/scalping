@@ -32,9 +32,9 @@ interface SyncResult {
 }
 
 /**
- * Fetches filled orders from CoinDCX API
+ * Fetches filled orders from CoinDCX API for a specific page
  */
-async function fetchCoinDCXOrders(): Promise<CoinDCXOrder[]> {
+async function fetchCoinDCXOrdersPage(page: number, size: number = 100): Promise<CoinDCXOrder[]> {
   if (!COINDCX_API_KEY || !COINDCX_API_SECRET) {
     throw new Error('CoinDCX API credentials not configured');
   }
@@ -43,8 +43,8 @@ async function fetchCoinDCXOrders(): Promise<CoinDCXOrder[]> {
   const body = {
     timestamp: timestamp,
     status: 'filled',
-    page: '1',
-    size: '200',
+    page: page.toString(),
+    size: size.toString(),
     margin_currency_short_name: ['USDT'],
   };
 
@@ -72,7 +72,37 @@ async function fetchCoinDCXOrders(): Promise<CoinDCXOrder[]> {
     throw new Error(`CoinDCX API error: ${response.status} - ${errorText}`);
   }
 
-  return response.json();
+  const data = await response.json();
+  return data;
+}
+
+/**
+ * Fetches filled orders from CoinDCX API (pages 1-5, 100 each = 500 max)
+ */
+async function fetchCoinDCXOrders(): Promise<CoinDCXOrder[]> {
+  const allOrders: CoinDCXOrder[] = [];
+  
+  for (let page = 1; page <= 5; page++) {
+    console.log(`  Fetching page ${page}...`);
+    const orders = await fetchCoinDCXOrdersPage(page, 100);
+    console.log(`  Page ${page}: ${orders.length} orders`);
+    allOrders.push(...orders);
+    
+    // If we got less than 100, no more pages
+    if (orders.length < 100) {
+      break;
+    }
+  }
+  
+  return allOrders;
+}
+
+/**
+ * Convert CoinDCX pair to MongoDB symbol format
+ * "B-BTC_USDT" -> "BTCUSDT"
+ */
+function pairToSymbol(pair: string): string {
+  return pair.replace('B-', '').replace('_', '');
 }
 
 /**
@@ -98,111 +128,14 @@ function determineOutcome(orderType: string): 'win' | 'loss' | null {
 
 /**
  * POST /api/trades/sync
- * Syncs trade outcomes from CoinDCX and updates MongoDB
+ * Disabled - use manual Python script (index.py) instead
  */
 export async function POST(request: NextRequest) {
-  const client = new MongoClient(MONGODB_URI);
-
-  try {
-    // Fetch orders from CoinDCX
-    const orders = await fetchCoinDCXOrders();
-
-    await client.connect();
-    const db = client.db(DATABASE_NAME);
-    const collection = db.collection('orders');
-
-    const result: SyncResult = {
-      synced: 0,
-      wins: 0,
-      losses: 0,
-      errors: [],
-    };
-
-    // Process each order
-    for (const order of orders) {
-      try {
-        const outcome = determineOutcome(order.order_type);
-
-        // Skip if not a closing order (TP or SL)
-        if (!outcome) {
-          continue;
-        }
-
-        // Extract symbol from pair (e.g., "B-BTC_USDT" -> "BTCUSDT")
-        const symbol = order.pair
-          .replace('B-', '')
-          .replace('_', '');
-
-        // Find matching trade in database by client_order_id or symbol + timestamp proximity
-        // First try to match by client_order_id if available
-        let matchedTrade = null;
-
-        if (order.client_order_id) {
-          matchedTrade = await collection.findOne({
-            order_id: order.client_order_id,
-          });
-        }
-
-        // If no match by client_order_id, try to match by symbol and open status
-        if (!matchedTrade) {
-          // Find the most recent open trade for this symbol
-          matchedTrade = await collection.findOne({
-            symbol: symbol,
-            position_status: { $in: ['open', null, undefined] },
-          });
-        }
-
-        if (matchedTrade) {
-          // Update the trade with outcome
-          const updateResult = await collection.updateOne(
-            { _id: matchedTrade._id },
-            {
-              $set: {
-                position_status: outcome,
-                closed_at: new Date(order.updated_at),
-                closing_order_id: order.id,
-                closing_order_type: order.order_type,
-                closing_price: order.avg_price,
-                fee_amount: order.fee_amount,
-              },
-            }
-          );
-
-          if (updateResult.modifiedCount > 0) {
-            result.synced++;
-            if (outcome === 'win') {
-              result.wins++;
-            } else {
-              result.losses++;
-            }
-          }
-        }
-      } catch (orderError) {
-        result.errors.push(
-          `Error processing order ${order.id}: ${orderError instanceof Error ? orderError.message : 'Unknown error'}`
-        );
-      }
-    }
-
-    await client.close();
-
-    return NextResponse.json({
-      success: true,
-      message: `Synced ${result.synced} trades (${result.wins} wins, ${result.losses} losses)`,
-      result,
-      totalOrdersProcessed: orders.length,
-    });
-  } catch (error) {
-    await client.close();
-    console.error('Error syncing trades:', error);
-    return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : 'Failed to sync trades',
-      },
-      { status: 500 }
-    );
-  }
+  return NextResponse.json({
+    success: true,
+    message: 'Auto-sync disabled. Use manual Python script (index.py) to update trade outcomes.',
+    result: { synced: 0, wins: 0, losses: 0 },
+  });
 }
 
 /**
