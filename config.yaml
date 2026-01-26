@@ -10,11 +10,14 @@ redis:
   direction_ttl: 3000  # 5 minutes TTL for direction data
   liquidation_ttl: 1800  # 30 minutes TTL for liquidation zone data
   analysis_interval_seconds: 600  # How often Service A analyzes market structure (10 minutes)
-  validation_candles: 120  # Number of candles to use for validation scripts
+  validation_candles: 70  # Number of candles to use for validation scripts
+  
+  # Analysis timeframe for Service A (Direction) and Service B (Liquidation)
+  analysis_timeframe: "4h"  # Timeframe for market structure and liquidation zone analysis (1m, 5m, 15m, 30m, 1h, 4h, 1d)
   
   # Directional Trend Delta (DTD) algorithm parameters
-  candle_time_hours: 0.5  # Duration of one candle in hours (0.5 = 30m candles)
-  dtd_threshold_per_hour: 0.05  # DTD threshold (%) per hour for trend classification
+  candle_time_hours: 4.0  # Duration of one candle in hours (4.0 = 4h candles)
+  dtd_threshold_per_hour: 0.005  # DTD threshold (%) per hour for trend classification
   min_swing_count: 2  # Minimum valid swing highs AND lows required for bullish/bearish classification
   
   # Trend Exhaustion Filter
@@ -51,7 +54,7 @@ risk_management:
 
 market:
   timeframe: "15m"  # Base timeframe for analysis
-  leverage: 3  # Leverage for futures trading
+  leverage: 1  # Leverage for futures trading
   symbols:
     - BTCUSDT
     - ETHUSDT
@@ -492,9 +495,12 @@ strategy:
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
 
     # Position sizing
-    trade_amount_usdt: 70.0  # Fixed trade amount in USDT per trade
+    trade_amount_usdt: 30.0  # Fixed trade amount in USDT per trade
     
-    # Stop Loss Buffer - adds extra distance to SL for breathing room
+    # Stop Loss Configuration
+    sl_type: "liquidity_zone"  # "behind_candle" or "liquidity_zone"
+    # - "behind_candle": SL at pattern candle extreme (current implementation)
+    # - "liquidity_zone": SL behind the POI zone (below zone low for longs, above zone high for shorts)
     sl_buffer_percent: 0.0000  # 0.05% extra distance from candle high/low. No buffer for now to test.
 
 execution:

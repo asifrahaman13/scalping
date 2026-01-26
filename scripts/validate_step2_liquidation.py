@@ -49,10 +49,9 @@ load_dotenv()
 class LiquidationValidator:
     """Validator for Step 2: Liquidation Zone Identification"""
 
-    def __init__(self, config_path: str = "config.yaml", timeframe: str = "30m"):
+    def __init__(self, config_path: str = "config.yaml", timeframe: str | None = None):
         """Initialize the validator."""
         self.config_path = config_path
-        self.timeframe = timeframe
         self.config = self._load_config()
 
         # Setup logger
@@ -60,6 +59,12 @@ class LiquidationValidator:
 
         # Redis setup
         redis_config = self.config.get("redis", {})
+        
+        # Get timeframe from config if not provided, or use provided timeframe
+        if timeframe is None:
+            self.timeframe = redis_config.get("analysis_timeframe", "4h")
+        else:
+            self.timeframe = timeframe
         self.redis_client = redis.Redis(
             host=redis_config.get("host", "localhost"),
             port=redis_config.get("port", 6379),
@@ -104,6 +109,19 @@ class LiquidationValidator:
                 return yaml.safe_load(file)
         except Exception as e:
             raise ValueError(f"Failed to load config from {self.config_path}: {e}")
+    
+    def _timeframe_to_hours(self, timeframe: str) -> float:
+        """Convert timeframe string to hours."""
+        timeframe_map = {
+            "1m": 1/60,
+            "5m": 5/60,
+            "15m": 15/60,
+            "30m": 30/60,
+            "1h": 1.0,
+            "4h": 4.0,
+            "1d": 24.0,
+        }
+        return timeframe_map.get(timeframe, 0.5)  # Default to 0.5 (30m) if unknown
 
     def get_symbol_precision(self, symbol: str) -> int:
         """Get the correct decimal precision for a symbol based on markets_details.json."""
@@ -979,8 +997,9 @@ class LiquidationValidator:
 
             if swing_highs:
                 print("📈 SWING HIGHS:")
+                candle_hours = self._timeframe_to_hours(self.timeframe)
                 for i, (idx, price) in enumerate(swing_highs):
-                    age_hours = (len(df) - idx) * 0.5  # 30min candles = 0.5 hours each
+                    age_hours = (len(df) - idx) * candle_hours
                     print(
                         f"  #{i + 1:2d}: {price:{format_str}}  (candle {idx:3d}, {age_hours:4.1f}h ago)"
                     )
@@ -989,8 +1008,9 @@ class LiquidationValidator:
 
             if swing_lows:
                 print("\n📉 SWING LOWS:")
+                candle_hours = self._timeframe_to_hours(self.timeframe)
                 for i, (idx, price) in enumerate(swing_lows):
-                    age_hours = (len(df) - idx) * 0.5  # 30min candles = 0.5 hours each
+                    age_hours = (len(df) - idx) * candle_hours
                     print(
                         f"  #{i + 1:2d}: {price:{format_str}}  (candle {idx:3d}, {age_hours:4.1f}h ago)"
                     )
@@ -1124,8 +1144,8 @@ async def main():
     parser.add_argument(
         "--timeframe",
         "-t",
-        default="30m",
-        help="Timeframe for candle data (e.g., 1m, 5m, 15m, 30m, 1h, 4h, 1d)",
+        default=None,
+        help="Timeframe for candle data (e.g., 1m, 5m, 15m, 30m, 1h, 4h, 1d). If not provided, uses config.redis.analysis_timeframe",
     )
 
     args = parser.parse_args()

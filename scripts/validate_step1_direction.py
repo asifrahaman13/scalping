@@ -654,7 +654,7 @@ async def main():
     parser.add_argument(
         "--timeframe",
         "-t",
-        default="30m",
+        default="4h",
         choices=["1m", "5m", "15m", "30m", "1h", "4h", "1d"],
         help="Timeframe for candle data (default: 30m)",
     )
@@ -665,7 +665,7 @@ async def main():
     parser.add_argument(
         "--limit",
         type=int,
-        default=250,
+        default=100,
         help="Number of candles to fetch (default: 250)",
     )
 

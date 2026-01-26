@@ -91,7 +91,8 @@ class LiquidationService:
         # Market configuration
         market_config = self.config.get("market", {})
         self.symbols = market_config.get("symbols", ["BTCUSDT"])
-        self.timeframe = "30m"  # 30-minute candles for liquidation analysis
+        # Get analysis timeframe from config (used for liquidation zone analysis)
+        self.timeframe = redis_config.get("analysis_timeframe", "4h")
 
         # Liquidation zone parameters
         self.lookback_candles = 20  # Candles to analyze for liquidation zones

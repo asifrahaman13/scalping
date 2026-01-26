@@ -57,17 +57,6 @@ class CoinDCXAPI:
             self.public_client = httpx.AsyncClient(timeout=30.0)
         return self.public_client
 
-    async def close(self):
-        """Close all connections."""
-        if self.client and not self.client.is_closed:
-            await self.client.aclose()
-        if self.public_client and not self.public_client.is_closed:
-            await self.public_client.aclose()
-        if self.ws:
-            await self.ws.close()  # pyright: ignore[reportGeneralTypeIssues]
-        if self.ws_task:
-            self.ws_task.cancel()
-
     def _load_market_details(self) -> List[Dict[str, Any]]:
         """Load market details from JSON file and cache it."""
         if self._market_details_cache is not None:
