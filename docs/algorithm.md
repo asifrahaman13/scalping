@@ -1320,10 +1320,11 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │  • candle_a.close >= poi_low (zone lower boundary)                             │
 │  • Ensures body stays within or above the POI zone                             │
 │                                                                                │
-│  STEP 2: SWING VALIDATION (Previous N candles)                                 │
-│  ─────────────────────────────────────────────                                 │
+│  STEP 2: SWING VALIDATION - 50% WICK RESPECT (Previous N candles)              │
+│  ────────────────────────────────────────────────────────────────              │
 │  • Check N candles BEFORE Candle A (N = wick_respect_candles, default: 10)     │
-│  • ALL must have: low >= candle_a.low (no lower lows)                          │
+│  • Calculate 50% wick level: candle_a.low + (lower_wick × 0.5)                 │
+│  • ALL must have: low >= 50% wick level                                        │
 │  • Confirms Candle A is a valid swing low point                                │
 │                                                                                │
 │            │                                                                   │
@@ -1331,39 +1332,33 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │        │       │  ┌───┴──┐                                                     │
 │        │       │  │      │   │     ┌────┐                                      │
 │        └───┬───┘  │      │ ┌─┴──┐  │    │   All lows stay                      │
-│            │      └──┬───┘ │    │  └─┬──┘   ABOVE Candle A low                  │
+│            │      └──┬───┘ │    │  └─┬──┘   ABOVE 50% wick level               │
 │                      │     └────┘    │                                         │
-│  ─────────────────────────────────────────────────── Candle A low level        │
+│  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ 50% wick level             │
 │                                           ┌───────┐                            │
-│                                           │   A   │                            │
-│                                           └───────┘                            │
+│                                           │   A   │ ← body                     │
+│  ─────────────────────────────────────────└───────┘───── Candle A low          │
 │                                               │  ← Strong lower wick           │
 │                                               │                                │
 │                                                                                │
-│  STEP 3: FAILED AUCTION CHECK (All candles AFTER Candle A)                     │
-│  ─────────────────────────────────────────────────────────                     │
-│  • ALL candles after Candle A must NOT break below swing level                 │
-│  • failed_auction_level = candle_a.low × (1 - wick_respect_tolerance)          │
-│  • If any candle.low < failed_auction_level → Pattern INVALID                  │
+│  STEP 3: FAILED AUCTION - 50% WICK RESPECT (All candles AFTER Candle A)        │
+│  ──────────────────────────────────────────────────────────────────────        │
+│  • ALL candles after Candle A must respect 50% wick level                      │
+│  • wick_50_level = candle_a.low + (lower_wick × 0.5)                           │
+│  • If any candle.low < wick_50_level → Pattern INVALID                         │
 │                                                                                │
 │                                                   │                            │
 │                                               ┌───┴────┐                       │
 │                                   │   ┌────┐  │        │                       │
 │                               ┌───┴──┐│    │  │        │  All subsequent       │
 │                               │      ││    │  └────────┘  lows stay ABOVE      │
-│                               │      │└─┬──┘      │                            │
+│                               │      │└─┬──┘      │       50% wick level       │
 │                               └──────┘  │                                      │
-│  ────────────────────────────────────────────────────── Failed auction level   │
+│  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ 50% wick level             │
 │                          ┌───────┐                                             │
-│                          │   A   │                                             │
-│                          └───────┘                                             │
-│                              │                                                 │
-│                                                                                │
-│  STEP 3.5: 50% BODY RESPECT (All candles AFTER Candle A)                       │
-│  ───────────────────────────────────────────────────────                       │
-│  • ALL candles after Candle A must have lows >= 50% of Candle A body           │
-│  • body_midpoint = (candle_a.open + candle_a.close) / 2                        │
-│  • If any candle.low < body_midpoint → Pattern INVALID                         │
+│                          │   A   │ ← body                                      │
+│  ────────────────────────└───────┘──────────────────── Candle A low            │
+│                              │  ← Strong lower wick                            │
 │                                                                                │
 │                          ┌───────┐ ← Candle A body top                         │
 │                          │       │                                             │
@@ -1414,55 +1409,43 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │  • candle_a.close <= poi_high (zone upper boundary)                            │
 │  • Ensures body stays within or below the POI zone                             │
 │                                                                                │
-│  STEP 2: SWING VALIDATION (Previous N candles)                                 │
-│  ─────────────────────────────────────────────                                 │
+│  STEP 2: SWING VALIDATION - 50% WICK RESPECT (Previous N candles)              │
+│  ────────────────────────────────────────────────────────────────              │
 │  • Check N candles BEFORE Candle A (N = wick_respect_candles, default: 10)     │
-│  • ALL must have: high <= candle_a.high (no higher highs)                      │
+│  • Calculate 50% wick level: candle_a.high - (upper_wick × 0.5)                │
+│  • ALL must have: high <= 50% wick level                                       │
 │  • Confirms Candle A is a valid swing high point                               │
-│                                               │                                │
+│                                                                                │
 │                                               │  ← Strong upper wick           │
+│  ─────────────────────────────────────────────│───── Candle A high             │
 │                                           ┌───────┐                            │
-│                                           │   A   │                            │
-│                                           └───────┘                            │
-│  ─────────────────────────────────────────────────── Candle A high level       │
+│                                           │   A   │ ← body                     │
+│  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─└───────┘─ ─ 50% wick level          │
 │                      │     └────┘    │                                         │
 │            │      └──┬───┘ │    │  └─┬──┘   All highs stay                      │
-│        │       │  │      │ ┌─┴──┐  │    │   BELOW Candle A high                 │
+│        │       │  │      │ ┌─┴──┐  │    │   BELOW 50% wick level               │
 │        │       │  │      │   │     ┌────┐                                      │
 │        └───┬───┘  │      │                                                     │
 │            │      └──────┘                                                     │
 │                                                                                │
-│  STEP 3: FAILED AUCTION CHECK (All candles AFTER Candle A)                     │
-│  ─────────────────────────────────────────────────────────                     │
-│  • ALL candles after Candle A must NOT break above swing level                 │
-│  • failed_auction_level = candle_a.high × (1 + wick_respect_tolerance)         │
-│  • If any candle.high > failed_auction_level → Pattern INVALID                 │
-│                                               │                                │
+│  STEP 3: FAILED AUCTION - 50% WICK RESPECT (All candles AFTER Candle A)        │
+│  ──────────────────────────────────────────────────────────────────────        │
+│  • ALL candles after Candle A must respect 50% wick level                      │
+│  • wick_50_level = candle_a.high - (upper_wick × 0.5)                          │
+│  • If any candle.high > wick_50_level → Pattern INVALID                        │
+│                                                                                │
+│                                               │  ← Strong upper wick           │
+│  ─────────────────────────────────────────────│───── Candle A high             │
 │                                           ┌───────┐                            │
-│                                           │   A   │                            │
-│                                           └───────┘                            │
-│  ────────────────────────────────────────────────────── Failed auction level   │
+│                                           │   A   │ ← body                     │
+│  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─└───────┘─ ─ 50% wick level          │
 │                               └──────┘  │                                      │
-│                               │      │└─┬──┘      │                            │
-│                               │      ││    │  └────────┘  All subsequent       │
-│                                   │   ┌────┐  │        │  highs stay BELOW     │
+│                               │      │└─┬──┘      │       All subsequent       │
+│                               │      ││    │  └────────┘  highs stay BELOW     │
+│                                   │   ┌────┐  │        │  50% wick level       │
 │                               ┌───┴──┐│    │  │        │                       │
 │                                       └────┘  └───┬────┘                       │
 │                                                   │                            │
-│                                                                                │
-│  STEP 3.5: 50% UPPER WICK RESPECT (All candles AFTER Candle A)                 │
-│  ─────────────────────────────────────────────────────────────                 │
-│  • ALL candles after Candle A must have highs <= 50% of upper wick level       │
-│  • body_top = max(candle_a.open, candle_a.close)                               │
-│  • upper_wick_50 = body_top + (candle_a.high - body_top) × 0.5                 │
-│  • If any candle.high > upper_wick_50 → Pattern INVALID                        │
-│                                                                                │
-│                              │ ← Candle A high (wick top)                      │
-│  ─────────────────────────── │ ───────────────────────── 50% upper wick level  │
-│                              │                                                 │
-│                          ┌───────┐ ← Candle A body top                         │
-│                          │   A   │                                             │
-│                          └───────┘   All subsequent highs must stay BELOW 50%  │
 │                                                                                │
 │  STEP 4: ZONE BREAKOUT CONFIRMATION                                            │
 │  ──────────────────────────────────                                            │
@@ -1488,11 +1471,73 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `displacement_enabled` | `true` | Enable/disable displacement entries |
-| `displacement_lookback_candles` | `3` | Number of candles to scan |
-| `displacement_atr_period` | `14` | ATR period for body size comparison |
-| `displacement_atr_multiplier` | `1.5` | Body >= ATR × 1.5 (50% above average) |
+| `displacement_scan_candles` | `3` | Number of recent candles to scan for pattern |
+| `displacement_engulf_candles` | `5` | Number of previous candles (before candidate) that must be engulfed |
+| `displacement_atr_period` | `14` | ATR period based on candle RANGE (high - low) |
+| `displacement_atr_multiplier` | `1.5` | Body >= range_ATR × 1.5 (50% above average) |
 | `displacement_zone_tolerance` | `0.0025` | Proximity tolerance (0.25% from zone) |
 | `displacement_min_close_distance` | `0.002` | Min close distance outside zone (0.2%) |
+
+#### Scan & Engulf Logic
+
+```
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│              DISPLACEMENT PATTERN - SCAN & ENGULF VISUALIZATION                        │
+│                                                                                        │
+│  Config: displacement_scan_candles = 3, displacement_engulf_candles = 5                │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                        │
+│  Candles: [-8] [-7] [-6] [-5] [-4] [-3] [-2] [-1] [Current]                            │
+│            └────┴────┴────┴────┘    ↑                                                  │
+│            Must engulf these 5      │                                                  │
+│                                     Scan this candle (-3)                              │
+│                                                                                        │
+│                 └────┴────┴────┴────┘    ↑                                             │
+│                 Must engulf these 5      │                                             │
+│                                          Scan this candle (-2)                         │
+│                                                                                        │
+│                      └────┴────┴────┴────┘    ↑                                        │
+│                      Must engulf these 5      │                                        │
+│                                               Scan this candle (-1)                    │
+│                                                                                        │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│  ENGULFING REQUIREMENT BY DIRECTION:                                                   │
+│                                                                                        │
+│  ┌─────────────────────────────────────────────────────────────────────────────────┐   │
+│  │                          BULLISH (Long Entry)                                   │   │
+│  │  Displacement candle CLOSE must be ABOVE ALL HIGHS of previous 5 candles        │   │
+│  │                                                                                 │   │
+│  │      [-5] [-4] [-3] [-2] [-1]    [Displacement]                                 │   │
+│  │       H    H    H    H    H          │                                          │   │
+│  │       ↓    ↓    ↓    ↓    ↓          │                                          │   │
+│  │  ─────────────────────────────  ←────┼──── Close must be ABOVE this line        │   │
+│  │                                      │                                          │   │
+│  └─────────────────────────────────────────────────────────────────────────────────┘   │
+│                                                                                        │
+│  ┌─────────────────────────────────────────────────────────────────────────────────┐   │
+│  │                          BEARISH (Short Entry)                                  │   │
+│  │  Displacement candle CLOSE must be BELOW ALL LOWS of previous 5 candles         │   │
+│  │                                                                                 │   │
+│  │                                      │                                          │   │
+│  │  ─────────────────────────────  ←────┼──── Close must be BELOW this line        │   │
+│  │       ↑    ↑    ↑    ↑    ↑          │                                          │   │
+│  │       L    L    L    L    L          │                                          │   │
+│  │      [-5] [-4] [-3] [-2] [-1]    [Displacement]                                 │   │
+│  │                                                                                 │   │
+│  └─────────────────────────────────────────────────────────────────────────────────┘   │
+│                                                                                        │
+│  SCAN TABLE:                                                                           │
+│  ┌───────────────┬─────────────────────────────────────────────────────────────────┐   │
+│  │ Scanning      │ Must Engulf These Candles                                       │   │
+│  ├───────────────┼─────────────────────────────────────────────────────────────────┤   │
+│  │    -1         │ -6, -5, -4, -3, -2                                              │   │
+│  │    -2         │ -7, -6, -5, -4, -3                                              │   │
+│  │    -3         │ -8, -7, -6, -5, -4                                              │   │
+│  └───────────────┴─────────────────────────────────────────────────────────────────┘   │
+│                                                                                        │
+│  If ANY scanned candle passes engulfing + other conditions → Valid Entry              │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
 
 #### Long Entry (Bullish Displacement)
 
@@ -1503,10 +1548,11 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │                                                                                │
 │  REQUIREMENTS:                                                                 │
 │  1. Candle must be BULLISH (close > open)                                      │
-│  2. STRONG MOVE: body_size >= body_ATR × 1.5 (50% above average)               │
-│  3. Low must NOT go BELOW the zone (poi_low)                                   │
-│  4. Low must be CLOSE to zone (within tolerance: 0.25% above zone high is OK)  │
-│  5. Close must be ABOVE the zone + min_close_distance                          │
+│  2. STRONG MOVE: body_size >= range_ATR × 1.5 (ATR based on high-low range)    │
+│  3. ENGULFING: Close must be ABOVE ALL highs of previous N candles             │
+│  4. Low must NOT go BELOW the zone (poi_low)                                   │
+│  5. Low must be CLOSE to zone (within tolerance: 0.25% above zone high is OK)  │
+│  6. Close must be ABOVE the zone + min_close_distance                          │
 │                                                                                │
 │                       ┌─────────┐                                              │
 │                       │         │ ← Close above zone (min 0.2% margin)         │
@@ -1535,10 +1581,11 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │                                                                                │
 │  REQUIREMENTS:                                                                 │
 │  1. Candle must be BEARISH (close < open)                                      │
-│  2. STRONG MOVE: body_size >= body_ATR × 1.5 (50% above average)               │
-│  3. High must NOT go ABOVE the zone (poi_high)                                 │
-│  4. High must be CLOSE to zone (within tolerance: 0.25% below zone low is OK)  │
-│  5. Close must be BELOW the zone - min_close_distance                          │
+│  2. STRONG MOVE: body_size >= range_ATR × 1.5 (ATR based on high-low range)    │
+│  3. ENGULFING: Close must be BELOW ALL lows of previous N candles              │
+│  4. High must NOT go ABOVE the zone (poi_high)                                 │
+│  5. High must be CLOSE to zone (within tolerance: 0.25% below zone low is OK)  │
+│  6. Close must be BELOW the zone - min_close_distance                          │
 │                                                                                │
 │                        ✗ High must NOT go above this line                      │
 │  ═══════════════════════════════════════════════════ Zone High (poi_high)      │

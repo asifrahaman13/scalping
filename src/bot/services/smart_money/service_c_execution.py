@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import sys
 from datetime import datetime
@@ -174,10 +175,14 @@ class ExecutionService:
         console_handler.setFormatter(formatter)
         logger.addHandler(console_handler)
 
-        # File handler
+        # File handler with rotation (100 MB max per file)
         log_dir = Path("logs")
         log_dir.mkdir(exist_ok=True)
-        file_handler = logging.FileHandler(log_dir / "service_c_execution.log")
+        file_handler = RotatingFileHandler(
+            log_dir / "service_c_execution.log",
+            maxBytes=100 * 1024 * 1024,  # 100 MB
+            backupCount=5
+        )
         file_handler.setFormatter(formatter)
         logger.addHandler(file_handler)
 
@@ -409,7 +414,8 @@ class ExecutionService:
             )
 
             # Pattern detected - LONG entry
-            pattern_sl = poi_low
+            # SL at bottom of Candle A (with buffer)
+            pattern_sl = candle_a["low"]
 
             result = {
                 "direction": "long",
@@ -432,7 +438,7 @@ class ExecutionService:
                 },
             }
             self.logger.debug(
-                f"[{symbol}] BULLISH SWING POINT VALIDATION SUCCESSFUL - SL: {pattern_sl:.6f}"
+                f"[{symbol}] BULLISH SWING POINT VALIDATION SUCCESSFUL - SL at Candle A low: {pattern_sl:.6f}"
             )
             return result
 
@@ -538,7 +544,8 @@ class ExecutionService:
             )
 
             # Pattern detected - SHORT entry
-            pattern_sl = poi_high
+            # SL at top of Candle A (with buffer)
+            pattern_sl = candle_a["high"]
 
             result = {
                 "direction": "short",
@@ -561,7 +568,7 @@ class ExecutionService:
                 },
             }
             self.logger.debug(
-                f"[{symbol}] BEARISH SWING POINT VALIDATION SUCCESSFUL - SL: {pattern_sl:.6f}"
+                f"[{symbol}] BEARISH SWING POINT VALIDATION SUCCESSFUL - SL at Candle A high: {pattern_sl:.6f}"
             )
             return result
 
@@ -682,7 +689,8 @@ class ExecutionService:
                 f"[{symbol}] DISPLACEMENT CANDLE DETECTED - BULLISH: body={body_size:.6f}, low={candle['low']:.6f}, close={candle['close']:.6f}"
             )
 
-            pattern_sl = poi_low
+            # SL at bottom of displacement candle (with buffer)
+            pattern_sl = candle["low"]
 
             return {
                 "direction": "long",
@@ -777,7 +785,8 @@ class ExecutionService:
                 f"[{symbol}] DISPLACEMENT CANDLE DETECTED - BEARISH: body={body_size:.6f}, high={candle['high']:.6f}, close={candle['close']:.6f}"
             )
 
-            pattern_sl = poi_high
+            # SL at top of displacement candle (with buffer)
+            pattern_sl = candle["high"]
 
             return {
                 "direction": "short",
@@ -1026,10 +1035,10 @@ class ExecutionService:
                 self.logger.error(f"❌ [{symbol}] Failed to get live price: {e}")
                 return False
 
-            # Calculate SL and TP using pattern SL level (from zone boundary) and live entry price
+            # Calculate SL and TP using pattern SL level (from candle high/low) and live entry price
             # Apply SL buffer for extra breathing room
             if direction == "long":
-                # Long trade: SL below Candle A low (with buffer for breathing room)
+                # Long trade: SL below candle low (with buffer for breathing room)
                 sl_price = pattern_sl_price * (1 - self.sl_buffer_percent)
 
                 # Validate that SL is below entry price
@@ -1038,7 +1047,7 @@ class ExecutionService:
                         f"⚠️ [{symbol}] Invalid LONG setup - Pattern SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
                     )
                     self.logger.warning(
-                        f"   Pattern SL from zone lower boundary: {pattern_sl_price:.6f}"
+                        f"   Pattern SL from candle low: {pattern_sl_price:.6f}"
                     )
                     return False
 
@@ -1047,7 +1056,7 @@ class ExecutionService:
                     sl_distance * tp_multiplier
                 )  # TP at multiplier distance above
             else:  # short
-                # Short trade: SL above Candle A high (with buffer for breathing room)
+                # Short trade: SL above candle high (with buffer for breathing room)
                 sl_price = pattern_sl_price * (1 + self.sl_buffer_percent)
 
                 # Validate that SL is above entry price
@@ -1056,7 +1065,7 @@ class ExecutionService:
                         f"⚠️ [{symbol}] Invalid SHORT setup - Pattern SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
                     )
                     self.logger.warning(
-                        f"   Pattern SL from zone upper boundary: {pattern_sl_price:.6f}"
+                        f"   Pattern SL from candle high: {pattern_sl_price:.6f}"
                     )
                     return False
 
@@ -1093,10 +1102,15 @@ class ExecutionService:
 
             self.logger.info(f"📈 [{symbol}] Executing {direction.upper()} trade")
             self.logger.info(f"   Live Entry Price: ${entry_price:.6f} (from API)")
-            self.logger.info(
-                f"   SL: ${sl_price:.6f} (Pattern SL: ${pattern_sl_price:.6f} + {self.sl_buffer_percent * 100:.1f}% buffer)"
-            )
-            self.logger.info(f"   SL Distance: {sl_distance:.6f} (entry to pattern SL)")
+            if direction == "long":
+                self.logger.info(
+                    f"   SL: ${sl_price:.6f} (Candle low: ${pattern_sl_price:.6f} - {self.sl_buffer_percent * 100:.2f}% buffer)"
+                )
+            else:
+                self.logger.info(
+                    f"   SL: ${sl_price:.6f} (Candle high: ${pattern_sl_price:.6f} + {self.sl_buffer_percent * 100:.2f}% buffer)"
+                )
+            self.logger.info(f"   SL Distance: {sl_distance:.6f} (entry to SL)")
             self.logger.info(
                 f"   TP: ${tp_price:.6f} ({sl_distance * tp_multiplier:.6f} reward, {tp_multiplier}x multiplier)"
             )
@@ -1661,9 +1675,20 @@ class ExecutionService:
                     self.logger.info(
                         f"   Reversal: Price reversed from {'bullish' if trade_direction == 'short' else 'bearish'} to {trade_direction}"
                     )
-                    self.logger.info(
-                        f"   Pattern SL Level: ${pattern_sl_price:.6f} (from zone boundary)"
-                    )
+                    pattern_type = pattern.get("pattern_type", "swing_point")
+                    if pattern_type == "swing_point":
+                        candle_ref = "Candle A"
+                    else:
+                        candle_ref = "Displacement candle"
+                    
+                    if trade_direction == "long":
+                        self.logger.info(
+                            f"   Pattern SL Level: ${pattern_sl_price:.6f} (from {candle_ref} low)"
+                        )
+                    else:
+                        self.logger.info(
+                            f"   Pattern SL Level: ${pattern_sl_price:.6f} (from {candle_ref} high)"
+                        )
 
                     # Execute trade
                     success = await self._execute_trade(symbol, pattern, zone)

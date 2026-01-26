@@ -70,6 +70,10 @@ class LiquidationValidator:
 
         # Service configuration
         self.key_prefix = redis_config.get("key_prefix", "smc")
+        
+        # Ranged market POI zone configuration
+        self.ranged_max_resistance_zones = redis_config.get("ranged_max_resistance_zones", 3)
+        self.ranged_max_support_zones = redis_config.get("ranged_max_support_zones", 3)
 
         # Store precision for symbols (will be calculated as needed)
         self._precision_cache = {}
@@ -217,11 +221,11 @@ class LiquidationValidator:
 
         # Use shared utility function for consistent POI zone creation
         # For ranged markets, use wick-based zones (tighter precision)
-        # Only 1 support and 1 resistance zone for ranged markets
+        # Configurable number of resistance and support zones
         poi_zones = create_poi_zones_from_swings(
             df, swing_highs, swing_lows,
-            max_resistance_zones=1,
-            max_support_zones=1,
+            max_resistance_zones=self.ranged_max_resistance_zones,
+            max_support_zones=self.ranged_max_support_zones,
             direction="ranged"
         )
 

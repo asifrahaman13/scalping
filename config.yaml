@@ -20,10 +20,14 @@ redis:
   # Trend Exhaustion Filter
   # For bullish: if price drops below X% of range (first high to last high) after last high, trend is exhausted
   # For bearish: if price rises above X% of range (first low to last low) after last low, trend is exhausted
-  trend_exhaustion_threshold: 0.4  # 40% - if price retraces 40% of trend range, consider it exhausted
+  trend_exhaustion_threshold: 0.5  # 50% - if price retraces 40% of trend range, consider it exhausted
 
   # Liquidity filtering mode - balance quality vs quantity
   liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)
+  
+  # Ranged Market POI Zone Configuration
+  ranged_max_resistance_zones: 3  # Maximum number of resistance zones for ranged markets
+  ranged_max_support_zones: 3     # Maximum number of support zones for ranged markets
 
 # MongoDB configuration for trade data persistence
 mongodb:
@@ -95,6 +99,7 @@ market:
     - ENJUSDT
     - SAHARAUSDT
     - DRIFTUSDT
+    - RIVERUSDT
     - KOMAUSDT
     - PNUTUSDT
     - TRXUSDT
@@ -459,7 +464,7 @@ strategy:
 
     # Wick validation applied to previous N candles + failed auction check
     min_wick_ratio: 0.0  # Minimum wick ratio for valid swing points (0.0 = 0%)
-    strong_wick_ratio: 0.3  # Strong wick ratio for Candle A (30% of candle range)
+    strong_wick_ratio: 0.35  # Strong wick ratio for Candle A (45% of candle range)
     wick_respect_candles: 10  # Number of candles BEFORE Candle A that must respect the swing level
     failed_auction_candles: 3  # Number of candles from LATEST going back that must respect the swing level
 
@@ -475,17 +480,21 @@ strategy:
     # Displacement Candle Pattern (Alternative Entry)
     # A strong candle near the POI zone that closes outside in favorable direction
     displacement_enabled: true              # Enable/disable displacement candle entries
-    displacement_lookback_candles: 3        # Number of candles to check for displacement pattern
+    displacement_scan_candles: 3            # Number of recent candles to scan for displacement pattern
+    displacement_engulf_candles: 5          # Number of previous candles (before the candidate) that must be engulfed
     displacement_atr_period: 14             # ATR period for calculating average candle body size
     displacement_atr_multiplier: 1.5        # Body must be >= ATR × this multiplier (1.5 = 50% above ATR)
-    displacement_zone_tolerance: 0.0025     # Tolerance for proximity to zone (0.25% above zone is OK)
+    displacement_zone_tolerance: 0.0015     # Tolerance for proximity to zone (0.25% above zone is OK)
     displacement_min_close_distance: 0.003  # Minimum close distance outside zone (0.2% of zone boundary)
 
     # Execution timeframe
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
 
     # Position sizing
-    trade_amount_usdt: 50.0  # Fixed trade amount in USDT per trade
+    trade_amount_usdt: 100.0  # Fixed trade amount in USDT per trade
+    
+    # Stop Loss Buffer - adds extra distance to SL for breathing room
+    sl_buffer_percent: 0.0015  # 0.15% extra distance from candle high/low
 
 execution:
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
@@ -505,6 +514,8 @@ websocket:
 logging:
   level: "DEBUG"  # DEBUG, INFO, WARNING, ERROR
   file: "logs/bot.log"
+  max_bytes: 104857600  # 100 MB max per log file (with rotation)
+  backup_count: 5  # Keep 5 backup files when rotating
 
 # Trailing Stop Loss & Take Profit
 trailing_stop:

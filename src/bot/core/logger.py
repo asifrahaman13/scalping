@@ -48,7 +48,7 @@ def setup_logger(
         log_path.parent.mkdir(parents=True, exist_ok=True)
 
         file_handler = RotatingFileHandler(
-            log_file, maxBytes=10 * 1024 * 1024, backupCount=5
+            log_file, maxBytes=100 * 1024 * 1024, backupCount=5  # 100 MB max per file
         )
         file_handler.setLevel(logging.DEBUG)
         file_format = logging.Formatter(
