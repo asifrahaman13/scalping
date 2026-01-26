@@ -1367,11 +1367,12 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │                          └───────┘ ← Candle A body bottom                      │
 │                              │     All subsequent lows must stay ABOVE 50%     │
 │                                                                                │
-│  STEP 4: ZONE BREAKOUT CONFIRMATION                                            │
-│  ──────────────────────────────────                                            │
+│  STEP 4: ZONE BREAKOUT CONFIRMATION (Optional - Configurable)                   │
+│  ──────────────────────────────────────────────────────────────                │
 │  • Most recent candle must close ABOVE the support zone                        │
 │  • latest_candle.close > poi_high (zone upper boundary)                        │
 │  • Confirms price has broken out in bullish direction                          │
+│  • Can be disabled via config: zone_breakout_confirmation_enabled: false       │
 │                                                                                │
 │  RESULT IF ALL PASS:                                                           │
 │  • Direction: LONG                                                             │
@@ -1447,11 +1448,12 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │                                       └────┘  └───┬────┘                       │
 │                                                   │                            │
 │                                                                                │
-│  STEP 4: ZONE BREAKOUT CONFIRMATION                                            │
-│  ──────────────────────────────────                                            │
+│  STEP 4: ZONE BREAKOUT CONFIRMATION (Optional - Configurable)                   │
+│  ──────────────────────────────────────────────────────────────                │
 │  • Most recent candle must close BELOW the resistance zone                     │
 │  • latest_candle.close < poi_low (zone lower boundary)                         │
 │  • Confirms price has broken out in bearish direction                          │
+│  • Can be disabled via config: zone_breakout_confirmation_enabled: false       │
 │                                                                                │
 │  RESULT IF ALL PASS:                                                           │
 │  • Direction: SHORT                                                            │
@@ -1869,6 +1871,7 @@ strategy:
     min_wick_ratio: 0.0               # Minimum wick size (0 = disabled)
     confirmation_margin_percent: 0.0015  # 0.15% confirmation buffer
     wick_respect_tolerance: 0.0       # Tolerance for wick validation
+    zone_breakout_confirmation_enabled: true  # Enable/disable Step 4: Zone breakout confirmation
     execution_timeframe: "15m"        # Execution timeframe
     trade_amount_usdt: 50.0           # Position size in USDT
 ```

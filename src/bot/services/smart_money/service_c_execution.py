@@ -116,6 +116,9 @@ class ExecutionService:
         self.wick_respect_tolerance = smc_config.get(
             "wick_respect_tolerance", 0.002
         )  # 0.2% tolerance
+        self.zone_breakout_confirmation_enabled = smc_config.get(
+            "zone_breakout_confirmation_enabled", True
+        )  # Enable/disable Step 4: Zone breakout confirmation
         self.timeframe = smc_config.get(
             "execution_timeframe", "15m"
         )  # Execution timeframe
@@ -400,18 +403,25 @@ class ExecutionService:
 
             self.logger.debug(f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level")
 
-            # Step 4: Zone breakout confirmation - latest candle must close above support zone
+            # Get latest candle (needed for result dictionary)
             latest_candle = df.iloc[-1]
-            latest_close = latest_candle["close"]
-            if latest_close <= poi_high:
-                self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 4 (Zone Breakout): latest close {latest_close:.6f} <= zone high {poi_high:.6f}"
-                )
-                return None
 
-            self.logger.debug(
-                f"[{symbol}] Step 4 PASSED: Latest close {latest_close:.6f} > zone high {poi_high:.6f} (bullish breakout)"
-            )
+            # Step 4: Zone breakout confirmation - latest candle must close above support zone
+            if self.zone_breakout_confirmation_enabled:
+                latest_close = latest_candle["close"]
+                if latest_close <= poi_high:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 4 (Zone Breakout): latest close {latest_close:.6f} <= zone high {poi_high:.6f}"
+                    )
+                    return None
+
+                self.logger.debug(
+                    f"[{symbol}] Step 4 PASSED: Latest close {latest_close:.6f} > zone high {poi_high:.6f} (bullish breakout)"
+                )
+            else:
+                self.logger.debug(
+                    f"[{symbol}] Step 4 SKIPPED: Zone breakout confirmation disabled"
+                )
 
             # Pattern detected - LONG entry
             # SL at bottom of Candle A (with buffer)
@@ -530,18 +540,25 @@ class ExecutionService:
 
             self.logger.debug(f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level")
 
-            # Step 4: Zone breakout confirmation - latest candle must close below resistance zone
+            # Get latest candle (needed for result dictionary)
             latest_candle = df.iloc[-1]
-            latest_close = latest_candle["close"]
-            if latest_close >= poi_low:
-                self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 4 (Zone Breakout): latest close {latest_close:.6f} >= zone low {poi_low:.6f}"
-                )
-                return None
 
-            self.logger.debug(
-                f"[{symbol}] Step 4 PASSED: Latest close {latest_close:.6f} < zone low {poi_low:.6f} (bearish breakout)"
-            )
+            # Step 4: Zone breakout confirmation - latest candle must close below resistance zone
+            if self.zone_breakout_confirmation_enabled:
+                latest_close = latest_candle["close"]
+                if latest_close >= poi_low:
+                    self.logger.debug(
+                        f"[{symbol}] Pattern FAILED at Step 4 (Zone Breakout): latest close {latest_close:.6f} >= zone low {poi_low:.6f}"
+                    )
+                    return None
+
+                self.logger.debug(
+                    f"[{symbol}] Step 4 PASSED: Latest close {latest_close:.6f} < zone low {poi_low:.6f} (bearish breakout)"
+                )
+            else:
+                self.logger.debug(
+                    f"[{symbol}] Step 4 SKIPPED: Zone breakout confirmation disabled"
+                )
 
             # Pattern detected - SHORT entry
             # SL at top of Candle A (with buffer)
