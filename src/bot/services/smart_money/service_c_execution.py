@@ -710,6 +710,32 @@ class ExecutionService:
                 f"[{symbol}] DISPLACEMENT CANDLE DETECTED - BULLISH: body={body_size:.6f}, low={candle['low']:.6f}, close={candle['close']:.6f}"
             )
 
+            # Step 3: 50% Range Respect - ALL candles after displacement candle must respect 50% of its range
+            # Skip the latest candle (still forming) - check up to len(df) - 2
+            displacement_candle_range = candle["high"] - candle["low"]
+            range_50_level = candle["low"] + (displacement_candle_range * 0.5)
+            check_end_idx = len(df) - 1  # Exclude latest candle
+            
+            self.logger.debug(
+                f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), skipping latest candle"
+            )
+            self.logger.debug(
+                f"[{symbol}] Displacement candle range: {displacement_candle_range:.6f}, 50% range level: {range_50_level:.6f}"
+            )
+            
+            for check_idx in range(candle_idx + 1, check_end_idx):
+                check_candle = df.iloc[check_idx]
+                # Must respect 50% of the range (not go below 50% range level)
+                if check_candle["low"] < range_50_level:
+                    self.logger.debug(
+                        f"[{symbol}] Displacement FAILED at Step 3: Candle {check_idx} broke 50% range level ({check_candle['low']:.6f} < {range_50_level:.6f})"
+                    )
+                    return None
+            
+            self.logger.debug(
+                f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (latest candle skipped)"
+            )
+
             # SL at bottom of displacement candle (with buffer)
             pattern_sl = candle["low"]
 
@@ -804,6 +830,32 @@ class ExecutionService:
 
             self.logger.debug(
                 f"[{symbol}] DISPLACEMENT CANDLE DETECTED - BEARISH: body={body_size:.6f}, high={candle['high']:.6f}, close={candle['close']:.6f}"
+            )
+
+            # Step 3: 50% Range Respect - ALL candles after displacement candle must respect 50% of its range
+            # Skip the latest candle (still forming) - check up to len(df) - 2
+            displacement_candle_range = candle["high"] - candle["low"]
+            range_50_level = candle["high"] - (displacement_candle_range * 0.5)
+            check_end_idx = len(df) - 1  # Exclude latest candle
+            
+            self.logger.debug(
+                f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), skipping latest candle"
+            )
+            self.logger.debug(
+                f"[{symbol}] Displacement candle range: {displacement_candle_range:.6f}, 50% range level: {range_50_level:.6f}"
+            )
+            
+            for check_idx in range(candle_idx + 1, check_end_idx):
+                check_candle = df.iloc[check_idx]
+                # Must respect 50% of the range (not go above 50% range level)
+                if check_candle["high"] > range_50_level:
+                    self.logger.debug(
+                        f"[{symbol}] Displacement FAILED at Step 3: Candle {check_idx} broke 50% range level ({check_candle['high']:.6f} > {range_50_level:.6f})"
+                    )
+                    return None
+            
+            self.logger.debug(
+                f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (latest candle skipped)"
             )
 
             # SL at top of displacement candle (with buffer)
