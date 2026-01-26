@@ -105,9 +105,11 @@ class LiquidationService:
         )
         self.fvg_atr_multiplier = strategy_config.get("fvg_atr_multiplier", 0.15)
         self.fvg_atr_period = strategy_config.get("fvg_atr_period", 20)
-        
+
         # Ranged market POI zone configuration
-        self.ranged_max_resistance_zones = redis_config.get("ranged_max_resistance_zones", 3)
+        self.ranged_max_resistance_zones = redis_config.get(
+            "ranged_max_resistance_zones", 3
+        )
         self.ranged_max_support_zones = redis_config.get("ranged_max_support_zones", 3)
 
         # API setup (for data fetching)
@@ -364,10 +366,12 @@ class LiquidationService:
                 # For ranged markets, use wick-based zones (tighter precision)
                 # Configurable number of resistance and support zones
                 poi_zones = create_poi_zones_from_swings(
-                    df, swing_highs, swing_lows, 
-                    max_resistance_zones=self.ranged_max_resistance_zones, 
+                    df,
+                    swing_highs,
+                    swing_lows,
+                    max_resistance_zones=self.ranged_max_resistance_zones,
                     max_support_zones=self.ranged_max_support_zones,
-                    direction="ranged"
+                    direction="ranged",
                 )
 
                 # Log the created zones

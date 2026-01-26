@@ -247,10 +247,9 @@ export default function TradeDashboard() {
 
 
   return (
-    <div className="min-h-screen bg-gray-50 p-6">
-      <div className="max-w-7xl">
-        {/* Recent Trades Section */}
-        <div className="flex gap-6">
+    <div>
+      {/* Recent Trades Section */}
+      <div className="flex gap-6">
 
           {/* Trades Table - Left side (main content) */}
           <div className="flex-1">
@@ -643,7 +642,6 @@ export default function TradeDashboard() {
             </div>
           </div>
         </div>
-      </div>
     </div>
   );
 }

@@ -54,8 +54,10 @@ class ExecutionService:
         self.key_prefix = redis_config.get("key_prefix", "smc")
         self.execution_ttl = 3600  # 1 hour TTL for execution data
 
-        # Service configuration
-        self.analysis_interval_seconds = 60  # Run every 1 minute
+        # Service configuration - get execution interval from config
+        self.analysis_interval_seconds = redis_config.get(
+            "execution_interval_seconds", 60
+        )  # Default: 60 seconds (1 minute)
 
         # Market configuration
         market_config = self.config.get("market", {})
@@ -83,7 +85,7 @@ class ExecutionService:
         self.failed_auction_candles = smc_config.get(
             "failed_auction_candles", 3
         )  # Number of candles from LATEST going back that must respect swing level
-        
+
         # Displacement Candle Pattern config
         self.displacement_enabled = smc_config.get("displacement_enabled", True)
         self.displacement_scan_candles = smc_config.get(
@@ -92,9 +94,7 @@ class ExecutionService:
         self.displacement_engulf_candles = smc_config.get(
             "displacement_engulf_candles", 3
         )  # How many previous candles must be engulfed
-        self.displacement_atr_period = smc_config.get(
-            "displacement_atr_period", 14
-        )
+        self.displacement_atr_period = smc_config.get("displacement_atr_period", 14)
         self.displacement_atr_multiplier = smc_config.get(
             "displacement_atr_multiplier", 1.5
         )  # Body must be >= ATR × 1.5 (50% above average)
@@ -104,7 +104,7 @@ class ExecutionService:
         self.displacement_min_close_distance = smc_config.get(
             "displacement_min_close_distance", 0.002
         )
-        
+
         # Stop Loss Configuration
         self.sl_type = smc_config.get(
             "sl_type", "behind_candle"
@@ -113,7 +113,7 @@ class ExecutionService:
         self.sl_buffer_percent = smc_config.get(
             "sl_buffer_percent", 0.002
         )  # 0.2% extra distance
-        
+
         self.confirmation_margin_percent = smc_config.get(
             "confirmation_margin_percent", 0.0015
         )
@@ -188,7 +188,7 @@ class ExecutionService:
         file_handler = RotatingFileHandler(
             log_dir / "service_c_execution.log",
             maxBytes=100 * 1024 * 1024,  # 100 MB
-            backupCount=5
+            backupCount=5,
         )
         file_handler.setFormatter(formatter)
         logger.addHandler(file_handler)
@@ -363,7 +363,7 @@ class ExecutionService:
             # Step 2: Swing validation - previous N candles must respect swing level
             lookback_start = max(0, candle_a_idx - self.wick_respect_candles)
             failed_auction_level = candle_a["low"] * (1 - self.wick_respect_tolerance)
-            
+
             # Calculate 50% wick level for respect validation
             # 50% of lower wick = low + (lower_wick * 0.5)
             wick_50_level = candle_a["low"] + (candle_a_lower_wick * 0.5)
@@ -384,7 +384,9 @@ class ExecutionService:
                     )
                     return None
 
-            self.logger.debug(f"[{symbol}] Step 2 PASSED: All prior candles respect 50% wick level")
+            self.logger.debug(
+                f"[{symbol}] Step 2 PASSED: All prior candles respect 50% wick level"
+            )
 
             # Step 3: Failed auction check - ALL candles after Candle A must respect 50% wick level
             # Skip the latest candle (still forming) - check up to len(df) - 2
@@ -394,9 +396,7 @@ class ExecutionService:
             self.logger.debug(
                 f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), skipping latest candle"
             )
-            self.logger.debug(
-                f"[{symbol}] 50% wick level: {wick_50_level:.6f}"
-            )
+            self.logger.debug(f"[{symbol}] 50% wick level: {wick_50_level:.6f}")
 
             for check_idx in range(candle_a_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
@@ -407,7 +407,9 @@ class ExecutionService:
                     )
                     return None
 
-            self.logger.debug(f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (latest candle skipped)")
+            self.logger.debug(
+                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (latest candle skipped)"
+            )
 
             # Get latest candle (needed for result dictionary)
             latest_candle = df.iloc[-1]
@@ -502,7 +504,7 @@ class ExecutionService:
 
             # Step 2: Swing validation - previous N candles must respect 50% wick level
             lookback_start = max(0, candle_a_idx - self.wick_respect_candles)
-            
+
             # Calculate 50% wick level for respect validation
             # 50% of upper wick = high - (upper_wick * 0.5)
             wick_50_level = candle_a["high"] - (candle_a_upper_wick * 0.5)
@@ -523,7 +525,9 @@ class ExecutionService:
                     )
                     return None
 
-            self.logger.debug(f"[{symbol}] Step 2 PASSED: All prior candles respect 50% wick level")
+            self.logger.debug(
+                f"[{symbol}] Step 2 PASSED: All prior candles respect 50% wick level"
+            )
 
             # Step 3: Failed auction check - ALL candles after Candle A must respect 50% wick level
             # Skip the latest candle (still forming) - check up to len(df) - 2
@@ -533,9 +537,7 @@ class ExecutionService:
             self.logger.debug(
                 f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), skipping latest candle"
             )
-            self.logger.debug(
-                f"[{symbol}] 50% wick level: {wick_50_level:.6f}"
-            )
+            self.logger.debug(f"[{symbol}] 50% wick level: {wick_50_level:.6f}")
 
             for check_idx in range(candle_a_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
@@ -546,7 +548,9 @@ class ExecutionService:
                     )
                     return None
 
-            self.logger.debug(f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (latest candle skipped)")
+            self.logger.debug(
+                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (latest candle skipped)"
+            )
 
             # Get latest candle (needed for result dictionary)
             latest_candle = df.iloc[-1]
@@ -603,17 +607,17 @@ class ExecutionService:
         """Calculate ATR based on full candle range (high - low)."""
         if len(df) < period:
             period = len(df)
-        
+
         ranges = []
         for i in range(1, period + 1):
             if i <= len(df):
                 c = df.iloc[-i]
                 candle_range = c["high"] - c["low"]
                 ranges.append(candle_range)
-        
+
         if not ranges:
             return 0.0
-        
+
         return sum(ranges) / len(ranges)
 
     def _check_displacement_candle(
@@ -637,10 +641,10 @@ class ExecutionService:
         Bearish: High near/at resistance zone (not above it), closes below zone
         """
         candle_idx = df.index.get_loc(candle.name)
-        
+
         # Calculate body size
         body_size = abs(candle["close"] - candle["open"])
-        
+
         # Calculate ATR based on full candle range (high - low) of last N candles
         range_atr = self._calculate_range_atr(df, self.displacement_atr_period)
         min_body_required = range_atr * self.displacement_atr_multiplier
@@ -667,7 +671,7 @@ class ExecutionService:
             self.logger.debug(
                 f"[{symbol}] Displacement Step 1 PASSED: Strong body {body_size:.6f} >= {min_body_required:.6f}"
             )
-            
+
             # Check engulfing: close must be above ALL highs of previous N candles
             engulf_count = self.displacement_engulf_candles
             if candle_idx >= engulf_count:
@@ -678,7 +682,7 @@ class ExecutionService:
                             f"[{symbol}] Displacement FAILED: Close {candle['close']:.6f} not above prev candle {candle_idx - i} high {prev_candle['high']:.6f}"
                         )
                         return None
-                
+
                 self.logger.debug(
                     f"[{symbol}] Displacement Step 1b PASSED: Close engulfs all {engulf_count} previous candles highs"
                 )
@@ -719,14 +723,14 @@ class ExecutionService:
             displacement_candle_range = candle["high"] - candle["low"]
             range_50_level = candle["low"] + (displacement_candle_range * 0.5)
             check_end_idx = len(df) - 1  # Exclude latest candle
-            
+
             self.logger.debug(
                 f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), skipping latest candle"
             )
             self.logger.debug(
                 f"[{symbol}] Displacement candle range: {displacement_candle_range:.6f}, 50% range level: {range_50_level:.6f}"
             )
-            
+
             for check_idx in range(candle_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
                 # Must respect 50% of the range (not go below 50% range level)
@@ -735,7 +739,7 @@ class ExecutionService:
                         f"[{symbol}] Displacement FAILED at Step 3: Candle {check_idx} broke 50% range level ({check_candle['low']:.6f} < {range_50_level:.6f})"
                     )
                     return None
-            
+
             self.logger.debug(
                 f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (latest candle skipped)"
             )
@@ -789,7 +793,7 @@ class ExecutionService:
             self.logger.debug(
                 f"[{symbol}] Displacement Step 1 PASSED: Strong body {body_size:.6f} >= {min_body_required:.6f}"
             )
-            
+
             # Check engulfing: close must be below ALL lows of previous N candles
             engulf_count = self.displacement_engulf_candles
             if candle_idx >= engulf_count:
@@ -800,7 +804,7 @@ class ExecutionService:
                             f"[{symbol}] Displacement FAILED: Close {candle['close']:.6f} not below prev candle {candle_idx - i} low {prev_candle['low']:.6f}"
                         )
                         return None
-                
+
                 self.logger.debug(
                     f"[{symbol}] Displacement Step 1b PASSED: Close engulfs all {engulf_count} previous candles lows"
                 )
@@ -841,14 +845,14 @@ class ExecutionService:
             displacement_candle_range = candle["high"] - candle["low"]
             range_50_level = candle["high"] - (displacement_candle_range * 0.5)
             check_end_idx = len(df) - 1  # Exclude latest candle
-            
+
             self.logger.debug(
                 f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), skipping latest candle"
             )
             self.logger.debug(
                 f"[{symbol}] Displacement candle range: {displacement_candle_range:.6f}, 50% range level: {range_50_level:.6f}"
             )
-            
+
             for check_idx in range(candle_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
                 # Must respect 50% of the range (not go above 50% range level)
@@ -857,7 +861,7 @@ class ExecutionService:
                         f"[{symbol}] Displacement FAILED at Step 3: Candle {check_idx} broke 50% range level ({check_candle['high']:.6f} > {range_50_level:.6f})"
                     )
                     return None
-            
+
             self.logger.debug(
                 f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (latest candle skipped)"
             )
@@ -930,12 +934,14 @@ class ExecutionService:
             # Check last N candles for displacement pattern
             # Skip the developing candle (-1) AND immediate previous candle (-2) - start from -3
             scan_count = min(self.displacement_scan_candles, len(df) - 3)
-            
+
             self.logger.debug(
                 f"[{symbol}] Checking last {scan_count} candles for displacement pattern (skipping developing candle and immediate previous candle)"
             )
 
-            for i in range(3, scan_count + 3):  # Start from -3 (skip -1 and -2), go back scan_count candles
+            for i in range(
+                3, scan_count + 3
+            ):  # Start from -3 (skip -1 and -2), go back scan_count candles
                 candle = df.iloc[-i]
 
                 self.logger.debug(
@@ -1005,9 +1011,7 @@ class ExecutionService:
             self.logger.debug(f"[{symbol}] Pattern detection lookback: {df}")
 
             # Look back at candles for potential swing points (excluding developing candle AND immediate previous candle)
-            lookback_candles = df.iloc[
-                -(self.pattern_detection_lookback + 1) : -2
-            ]
+            lookback_candles = df.iloc[-(self.pattern_detection_lookback + 1) : -2]
 
             # Ensure attrs are copied to the sliced dataframe
             if hasattr(df, "attrs"):
@@ -1120,11 +1124,11 @@ class ExecutionService:
                 # SL behind liquidity zone (POI zone)
                 zone_low = zone_data.get("low", 0)
                 zone_high = zone_data.get("high", 0)
-                
+
                 if direction == "long":
                     # Long trade: SL below zone low (behind the liquidity zone)
                     sl_price = zone_low * (1 - self.sl_buffer_percent)
-                    
+
                     # Validate that SL is below entry price
                     if sl_price >= entry_price:
                         self.logger.warning(
@@ -1134,7 +1138,7 @@ class ExecutionService:
                             f"   Zone low: {zone_low:.6f}, Zone high: {zone_high:.6f}"
                         )
                         return False
-                    
+
                     sl_distance = entry_price - sl_price
                     tp_price = entry_price + (sl_distance * tp_multiplier)
                     self.logger.info(
@@ -1143,7 +1147,7 @@ class ExecutionService:
                 else:  # short
                     # Short trade: SL above zone high (behind the liquidity zone)
                     sl_price = zone_high * (1 + self.sl_buffer_percent)
-                    
+
                     # Validate that SL is above entry price
                     if sl_price <= entry_price:
                         self.logger.warning(
@@ -1153,7 +1157,7 @@ class ExecutionService:
                             f"   Zone low: {zone_low:.6f}, Zone high: {zone_high:.6f}"
                         )
                         return False
-                    
+
                     sl_distance = sl_price - entry_price
                     tp_price = entry_price - (sl_distance * tp_multiplier)
                     self.logger.info(
@@ -1520,7 +1524,9 @@ class ExecutionService:
                 },
                 # Additional context
                 "trend_direction": "bullish" if direction == "long" else "bearish",
-                "pattern_type": trade_data.get("pattern_type", "swing_point"),  # "swing_point" or "displacement"
+                "pattern_type": trade_data.get(
+                    "pattern_type", "swing_point"
+                ),  # "swing_point" or "displacement"
                 "zone_touch_type": "A(in_zone) B(in_zone)",  # Both candles in zone
                 # Performance tracking
                 "unrealized_pnl": 0.0,
@@ -1826,7 +1832,7 @@ class ExecutionService:
                         candle_ref = "Candle A"
                     else:
                         candle_ref = "Displacement candle"
-                    
+
                     if trade_direction == "long":
                         self.logger.info(
                             f"   Pattern SL Level: ${pattern_sl_price:.6f} (from {candle_ref} low)"

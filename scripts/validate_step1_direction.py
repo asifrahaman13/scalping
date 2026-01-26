@@ -193,7 +193,9 @@ class DirectionValidator:
 
         # Get minimum swing count and exhaustion threshold from config
         min_swing_count = self.config["redis"].get("min_swing_count", 2)
-        trend_exhaustion_threshold = self.config["redis"].get("trend_exhaustion_threshold", 0.4)
+        trend_exhaustion_threshold = self.config["redis"].get(
+            "trend_exhaustion_threshold", 0.4
+        )
 
         # Log classification reason and filter swings based on direction
         if direction == "bullish":
@@ -206,9 +208,12 @@ class DirectionValidator:
             print("\n📊 Filtered swings (bullish criteria):")
             print(f"   Higher Highs: {len(filtered_highs)}")
             print(f"   Higher Lows (unbroken): {len(filtered_lows)}")
-            
+
             # Validate minimum swing count
-            if len(filtered_highs) < min_swing_count or len(filtered_lows) < min_swing_count:
+            if (
+                len(filtered_highs) < min_swing_count
+                or len(filtered_lows) < min_swing_count
+            ):
                 print(
                     f"\n⚠️ DOWNGRADED TO RANGED: Not enough valid swings "
                     f"(need {min_swing_count} highs AND {min_swing_count} lows, "
@@ -216,21 +221,25 @@ class DirectionValidator:
                 )
                 direction = "ranged"
                 criteria_type = "ranged (downgraded - insufficient swings)"
-            
+
             # Check for trend exhaustion (only if still bullish)
             if direction == "bullish" and len(filtered_highs) >= 2:
                 first_high_price = filtered_highs[0][1]
                 last_high_idx = filtered_highs[-1][0]
                 last_high_price = filtered_highs[-1][1]
                 trend_range = last_high_price - first_high_price
-                exhaustion_level = last_high_price - (trend_range * trend_exhaustion_threshold)
-                
-                print(f"\n🔍 TREND EXHAUSTION CHECK:")
+                exhaustion_level = last_high_price - (
+                    trend_range * trend_exhaustion_threshold
+                )
+
+                print("\n🔍 TREND EXHAUSTION CHECK:")
                 print(f"   First High: {first_high_price:.8f}")
                 print(f"   Last High: {last_high_price:.8f} (candle {last_high_idx})")
                 print(f"   Trend Range: {trend_range:.8f}")
-                print(f"   Exhaustion Level: {exhaustion_level:.8f} ({trend_exhaustion_threshold * 100:.0f}% retracement)")
-                
+                print(
+                    f"   Exhaustion Level: {exhaustion_level:.8f} ({trend_exhaustion_threshold * 100:.0f}% retracement)"
+                )
+
                 exhaustion_found = False
                 for check_idx in range(last_high_idx + 1, len(df)):
                     candle_low = df.iloc[check_idx]["low"]
@@ -243,10 +252,10 @@ class DirectionValidator:
                         criteria_type = "ranged (downgraded - trend exhausted)"
                         exhaustion_found = True
                         break
-                
+
                 if not exhaustion_found:
-                    print(f"   ✅ No exhaustion - trend still valid")
-                
+                    print("   ✅ No exhaustion - trend still valid")
+
         elif direction == "bearish":
             print(f"   ✅ BEARISH (DTD={delta_per_hour:.4f}% <= -{dtd_threshold}%)")
             criteria_type = "bearish"
@@ -257,9 +266,12 @@ class DirectionValidator:
             print("\n📊 Filtered swings (bearish criteria):")
             print(f"   Lower Highs (unbroken): {len(filtered_highs)}")
             print(f"   Lower Lows: {len(filtered_lows)}")
-            
+
             # Validate minimum swing count
-            if len(filtered_highs) < min_swing_count or len(filtered_lows) < min_swing_count:
+            if (
+                len(filtered_highs) < min_swing_count
+                or len(filtered_lows) < min_swing_count
+            ):
                 print(
                     f"\n⚠️ DOWNGRADED TO RANGED: Not enough valid swings "
                     f"(need {min_swing_count} highs AND {min_swing_count} lows, "
@@ -267,21 +279,25 @@ class DirectionValidator:
                 )
                 direction = "ranged"
                 criteria_type = "ranged (downgraded - insufficient swings)"
-            
+
             # Check for trend exhaustion (only if still bearish)
             if direction == "bearish" and len(filtered_lows) >= 2:
                 first_low_price = filtered_lows[0][1]
                 last_low_idx = filtered_lows[-1][0]
                 last_low_price = filtered_lows[-1][1]
                 trend_range = first_low_price - last_low_price
-                exhaustion_level = last_low_price + (trend_range * trend_exhaustion_threshold)
-                
-                print(f"\n🔍 TREND EXHAUSTION CHECK:")
+                exhaustion_level = last_low_price + (
+                    trend_range * trend_exhaustion_threshold
+                )
+
+                print("\n🔍 TREND EXHAUSTION CHECK:")
                 print(f"   First Low: {first_low_price:.8f}")
                 print(f"   Last Low: {last_low_price:.8f} (candle {last_low_idx})")
                 print(f"   Trend Range: {trend_range:.8f}")
-                print(f"   Exhaustion Level: {exhaustion_level:.8f} ({trend_exhaustion_threshold * 100:.0f}% retracement)")
-                
+                print(
+                    f"   Exhaustion Level: {exhaustion_level:.8f} ({trend_exhaustion_threshold * 100:.0f}% retracement)"
+                )
+
                 exhaustion_found = False
                 for check_idx in range(last_low_idx + 1, len(df)):
                     candle_high = df.iloc[check_idx]["high"]
@@ -294,10 +310,10 @@ class DirectionValidator:
                         criteria_type = "ranged (downgraded - trend exhausted)"
                         exhaustion_found = True
                         break
-                
+
                 if not exhaustion_found:
-                    print(f"   ✅ No exhaustion - trend still valid")
-                
+                    print("   ✅ No exhaustion - trend still valid")
+
         else:  # ranged
             print(f"   ⚠️ RANGED (DTD={delta_per_hour:.4f}% within ±{dtd_threshold}%)")
             criteria_type = "ranged"

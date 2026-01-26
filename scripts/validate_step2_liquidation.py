@@ -59,7 +59,7 @@ class LiquidationValidator:
 
         # Redis setup
         redis_config = self.config.get("redis", {})
-        
+
         # Get timeframe from config if not provided, or use provided timeframe
         if timeframe is None:
             self.timeframe = redis_config.get("analysis_timeframe", "4h")
@@ -75,9 +75,11 @@ class LiquidationValidator:
 
         # Service configuration
         self.key_prefix = redis_config.get("key_prefix", "smc")
-        
+
         # Ranged market POI zone configuration
-        self.ranged_max_resistance_zones = redis_config.get("ranged_max_resistance_zones", 3)
+        self.ranged_max_resistance_zones = redis_config.get(
+            "ranged_max_resistance_zones", 3
+        )
         self.ranged_max_support_zones = redis_config.get("ranged_max_support_zones", 3)
 
         # Store precision for symbols (will be calculated as needed)
@@ -109,14 +111,14 @@ class LiquidationValidator:
                 return yaml.safe_load(file)
         except Exception as e:
             raise ValueError(f"Failed to load config from {self.config_path}: {e}")
-    
+
     def _timeframe_to_hours(self, timeframe: str) -> float:
         """Convert timeframe string to hours."""
         timeframe_map = {
-            "1m": 1/60,
-            "5m": 5/60,
-            "15m": 15/60,
-            "30m": 30/60,
+            "1m": 1 / 60,
+            "5m": 5 / 60,
+            "15m": 15 / 60,
+            "30m": 30 / 60,
             "1h": 1.0,
             "4h": 4.0,
             "1d": 24.0,
@@ -196,8 +198,10 @@ class LiquidationValidator:
 
         print(f"🔍 Finding {direction} FVG events (fair value gaps)...")
         print(f"   ATR({fvg_atr_period}) = {atr:.6f}")
-        print(f"   Min gap threshold = {fvg_atr_multiplier} × ATR = {min_gap_threshold:.6f}")
-        print(f"   Gap must NOT have been tested by subsequent candles")
+        print(
+            f"   Min gap threshold = {fvg_atr_multiplier} × ATR = {min_gap_threshold:.6f}"
+        )
+        print("   Gap must NOT have been tested by subsequent candles")
 
         # Use the core FVG module with ATR-based validation
         fvg_zones = find_fair_value_gaps(
@@ -221,13 +225,15 @@ class LiquidationValidator:
 
                 print(f"\n  ✅ FVG #{i}: {fvg_type.upper()}")
                 print(f"     Candle Index: {candle_idx}")
-                print(f"     Gap Size: {gap_size:.6f} (threshold: {min_gap_threshold:.6f})")
+                print(
+                    f"     Gap Size: {gap_size:.6f} (threshold: {min_gap_threshold:.6f})"
+                )
                 print(f"     Gap Range: [{gap_bottom:.6f}, {gap_top:.6f}]")
                 print(f"     Zone Type: {zone_type}")
-                print(f"     Status: UNTESTED (valid for entry)")
+                print("     Status: UNTESTED (valid for entry)")
         else:
-            print(f"\n  📊 No valid FVG zones found")
-            print(f"     Either no gaps >= threshold, or all gaps have been tested")
+            print("\n  📊 No valid FVG zones found")
+            print("     Either no gaps >= threshold, or all gaps have been tested")
 
         return fvg_zones
 
@@ -241,10 +247,12 @@ class LiquidationValidator:
         # For ranged markets, use wick-based zones (tighter precision)
         # Configurable number of resistance and support zones
         poi_zones = create_poi_zones_from_swings(
-            df, swing_highs, swing_lows,
+            df,
+            swing_highs,
+            swing_lows,
             max_resistance_zones=self.ranged_max_resistance_zones,
             max_support_zones=self.ranged_max_support_zones,
-            direction="ranged"
+            direction="ranged",
         )
 
         # Print results for validation

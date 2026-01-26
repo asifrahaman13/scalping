@@ -10,7 +10,7 @@ These gaps often act as areas where price tends to return (fill the gap).
 FVG Types:
 - BULLISH FVG: Upward displacement creates gap BELOW C3 (support zone)
   Condition: C3.low > C1.high (price jumped UP, gap exists below)
-  
+
 - BEARISH FVG: Downward displacement creates gap ABOVE C3 (resistance zone)
   Condition: C1.low > C3.high (price dropped DOWN, gap exists above)
 
@@ -45,7 +45,7 @@ def find_fair_value_gaps(
     1. BULLISH FVG (support): C3.low > C1.high (upward gap, price jumped UP)
        - C2 should be bullish (displacement candle)
        - Creates SUPPORT zone (price may bounce when retesting)
-       
+
     2. BEARISH FVG (resistance): C1.low > C3.high (downward gap, price dropped DOWN)
        - C2 should be bearish (displacement candle)
        - Creates RESISTANCE zone (price may reject when retesting)
@@ -86,7 +86,7 @@ def find_fair_value_gaps(
         for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
             c1 = df.iloc[i - 2]  # Reference candle
             c2 = df.iloc[i - 1]  # Displacement candle (the aggressive move)
-            c3 = df.iloc[i]      # Confirmation candle
+            c3 = df.iloc[i]  # Confirmation candle
 
             # ═══════════════════════════════════════════════════════════════════
             # BULLISH FVG CHECK (Upward gap - creates SUPPORT)
@@ -95,12 +95,12 @@ def find_fair_value_gaps(
             if find_bullish:
                 # Check if C2 is a bullish displacement candle (strong up move)
                 c2_is_bullish = c2["close"] > c2["open"]
-                
+
                 if c2_is_bullish:
                     # Bullish FVG: C3.low > C1.high (gap exists below C3)
                     # Price jumped UP, leaving a gap between C1's high and C3's low
                     gap_bottom = float(c1["high"])  # Lower boundary of gap
-                    gap_top = float(c3["low"])      # Upper boundary of gap
+                    gap_top = float(c3["low"])  # Upper boundary of gap
                     gap_size = gap_top - gap_bottom
 
                     if gap_size >= min_gap_threshold:
@@ -115,7 +115,7 @@ def find_fair_value_gaps(
                                     "fvg_type": "bullish",
                                     "fvg_candle_idx": i,
                                     "gap_size": gap_size,
-                                    "gap_top": gap_top,      # C3.low
+                                    "gap_top": gap_top,  # C3.low
                                     "gap_bottom": gap_bottom,  # C1.high
                                     "c1_high": gap_bottom,
                                     "c3_low": gap_top,
@@ -152,12 +152,12 @@ def find_fair_value_gaps(
             if find_bearish:
                 # Check if C2 is a bearish displacement candle (strong down move)
                 c2_is_bearish = c2["close"] < c2["open"]
-                
+
                 if c2_is_bearish:
                     # Bearish FVG: C1.low > C3.high (gap exists above C3)
                     # Price dropped DOWN, leaving a gap between C3's high and C1's low
                     gap_bottom = float(c3["high"])  # Lower boundary of gap
-                    gap_top = float(c1["low"])      # Upper boundary of gap
+                    gap_top = float(c1["low"])  # Upper boundary of gap
                     gap_size = gap_top - gap_bottom
 
                     if gap_size >= min_gap_threshold:
@@ -172,7 +172,7 @@ def find_fair_value_gaps(
                                     "fvg_type": "bearish",
                                     "fvg_candle_idx": i,
                                     "gap_size": gap_size,
-                                    "gap_top": gap_top,      # C1.low
+                                    "gap_top": gap_top,  # C1.low
                                     "gap_bottom": gap_bottom,  # C3.high
                                     "c1_low": gap_top,
                                     "c3_high": gap_bottom,

@@ -7,9 +7,10 @@ redis:
   db: 0
   password: null  # Set if Redis requires authentication
   key_prefix: "smc"  # Prefix for all SMC-related keys
-  direction_ttl: 3000  # 5 minutes TTL for direction data
-  liquidation_ttl: 1800  # 30 minutes TTL for liquidation zone data
+  direction_ttl: 30000  # 5 minutes TTL for direction data
+  liquidation_ttl: 180000  # 30 minutes TTL for liquidation zone data
   analysis_interval_seconds: 600  # How often Service A analyzes market structure (10 minutes)
+  execution_interval_seconds: 180  # How often Service C executes pattern detection (1 minute)
   validation_candles: 70  # Number of candles to use for validation scripts
   
   # Analysis timeframe for Service A (Direction) and Service B (Liquidation)
@@ -495,7 +496,7 @@ strategy:
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
 
     # Position sizing
-    trade_amount_usdt: 30.0  # Fixed trade amount in USDT per trade
+    trade_amount_usdt: 10.0  # Fixed trade amount in USDT per trade
     
     # Stop Loss Configuration
     sl_type: "liquidity_zone"  # "behind_candle" or "liquidity_zone"
