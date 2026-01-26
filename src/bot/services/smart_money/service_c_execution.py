@@ -383,16 +383,18 @@ class ExecutionService:
             self.logger.debug(f"[{symbol}] Step 2 PASSED: All prior candles respect 50% wick level")
 
             # Step 3: Failed auction check - ALL candles after Candle A must respect 50% wick level
-            candles_after_a = len(df) - 1 - candle_a_idx
+            # Skip the latest candle (still forming) - check up to len(df) - 2
+            check_end_idx = len(df) - 1  # Exclude latest candle (still forming)
+            candles_after_a = check_end_idx - candle_a_idx
 
             self.logger.debug(
-                f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {len(df) - 1})"
+                f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), skipping latest candle"
             )
             self.logger.debug(
                 f"[{symbol}] 50% wick level: {wick_50_level:.6f}"
             )
 
-            for check_idx in range(candle_a_idx + 1, len(df)):
+            for check_idx in range(candle_a_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
                 # Must respect 50% of the wick (not go below 50% wick level)
                 if check_candle["low"] < wick_50_level:
@@ -401,7 +403,7 @@ class ExecutionService:
                     )
                     return None
 
-            self.logger.debug(f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level")
+            self.logger.debug(f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (latest candle skipped)")
 
             # Get latest candle (needed for result dictionary)
             latest_candle = df.iloc[-1]
@@ -520,16 +522,18 @@ class ExecutionService:
             self.logger.debug(f"[{symbol}] Step 2 PASSED: All prior candles respect 50% wick level")
 
             # Step 3: Failed auction check - ALL candles after Candle A must respect 50% wick level
-            candles_after_a = len(df) - 1 - candle_a_idx
+            # Skip the latest candle (still forming) - check up to len(df) - 2
+            check_end_idx = len(df) - 1  # Exclude latest candle (still forming)
+            candles_after_a = check_end_idx - candle_a_idx
 
             self.logger.debug(
-                f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {len(df) - 1})"
+                f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), skipping latest candle"
             )
             self.logger.debug(
                 f"[{symbol}] 50% wick level: {wick_50_level:.6f}"
             )
 
-            for check_idx in range(candle_a_idx + 1, len(df)):
+            for check_idx in range(candle_a_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
                 # Must respect 50% of the wick (not go above 50% wick level)
                 if check_candle["high"] > wick_50_level:
@@ -538,7 +542,7 @@ class ExecutionService:
                     )
                     return None
 
-            self.logger.debug(f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level")
+            self.logger.debug(f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (latest candle skipped)")
 
             # Get latest candle (needed for result dictionary)
             latest_candle = df.iloc[-1]
@@ -868,13 +872,14 @@ class ExecutionService:
 
         try:
             # Check last N candles for displacement pattern
-            scan_count = min(self.displacement_scan_candles, len(df) - 1)
+            # Skip the latest candle (still forming) - start from -2
+            scan_count = min(self.displacement_scan_candles, len(df) - 2)
             
             self.logger.debug(
-                f"[{symbol}] Checking last {scan_count} candles for displacement pattern"
+                f"[{symbol}] Checking last {scan_count} candles for displacement pattern (skipping latest candle)"
             )
 
-            for i in range(1, scan_count + 1):
+            for i in range(2, scan_count + 2):  # Start from -2 (skip latest), go back scan_count candles
                 candle = df.iloc[-i]
 
                 self.logger.debug(
