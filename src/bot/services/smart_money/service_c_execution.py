@@ -1422,6 +1422,10 @@ class ExecutionService:
                 "pattern_candle": trade_data["pattern_candle"],
                 "pattern_sl_price": trade_data["pattern_sl_price"],
                 "pattern_timestamp": trade_data["pattern_candle"]["timestamp"],
+                # Displacement candle details (if pattern is displacement)
+                "displacement_candle": trade_data.get("displacement_candle"),
+                # Swing candle details (if pattern is swing_point)
+                "swing_candle": trade_data.get("swing_candle"),
                 # Market conditions
                 "market_price_at_execution": market_price,
                 "slippage_percent": (
@@ -1448,7 +1452,7 @@ class ExecutionService:
                 },
                 # Additional context
                 "trend_direction": "bullish" if direction == "long" else "bearish",
-                "pattern_type": "reversal",
+                "pattern_type": trade_data.get("pattern_type", "swing_point"),  # "swing_point" or "displacement"
                 "zone_touch_type": "A(in_zone) B(in_zone)",  # Both candles in zone
                 # Performance tracking
                 "unrealized_pnl": 0.0,

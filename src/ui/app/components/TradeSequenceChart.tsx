@@ -18,6 +18,7 @@ interface Trade {
   symbol?: string;
   position_status?: string;
   direction?: string;
+  pattern_type?: string;  // "swing_point" or "displacement"
   entry_price?: number;
   stop_loss_price?: number;
   take_profit_price?: number;
@@ -36,6 +37,7 @@ interface TradeBar {
   pnlPercent: number;
   status: 'win' | 'loss';
   symbol: string;
+  pattern_type?: string;  // "swing_point" or "displacement"
   date: string;
   time: string;
 }
@@ -133,6 +135,7 @@ export default function TradeSequenceChart({ trades }: TradeSequenceChartProps) 
       pnlPercent: pnlPercent,
       status: trade.position_status as 'win' | 'loss',
       symbol: trade.symbol || 'Unknown',
+      pattern_type: trade.pattern_type,
       date: formatted.date,
       time: formatted.time,
     };
@@ -210,6 +213,17 @@ export default function TradeSequenceChart({ trades }: TradeSequenceChartProps) 
             </span>
           </div>
           <p className="text-sm text-gray-900 font-medium">{data.symbol}</p>
+          {data.pattern_type && (
+            <p className="text-xs text-gray-600 mb-1">
+              Pattern: <span className={`font-semibold ${
+                data.pattern_type === 'swing_point' 
+                  ? 'text-purple-600' 
+                  : 'text-orange-600'
+              }`}>
+                {data.pattern_type === 'swing_point' ? 'Swing Point' : 'Displacement'}
+              </span>
+            </p>
+          )}
           <p className={`text-lg font-bold ${data.pnl >= 0 ? 'text-green-600' : 'text-red-600'}`}>
             {data.pnl >= 0 ? '+' : ''}{data.pnl.toFixed(2)} USDT
           </p>

@@ -13,6 +13,7 @@ interface TradeRecord {
   timestamp: string;
   market_structure?: string;
   trend_direction?: string;
+  pattern_type?: string;  // "swing_point" or "displacement"
   poi_zone?: {
     low: number;
     high: number;
@@ -282,6 +283,9 @@ export default function TradeDashboard() {
                           Direction
                         </th>
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-28">
+                          Pattern
+                        </th>
+                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-28">
                           Entry Price
                         </th>
                         <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-28">
@@ -336,6 +340,19 @@ export default function TradeDashboard() {
                             <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${getDirectionColor(trade.direction)}`}>
                               {trade.direction.toUpperCase()}
                             </span>
+                          </td>
+                          <td className="px-4 py-4">
+                            {trade.pattern_type ? (
+                              <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
+                                trade.pattern_type === 'swing_point' 
+                                  ? 'bg-purple-100 text-purple-800' 
+                                  : 'bg-orange-100 text-orange-800'
+                              }`}>
+                                {trade.pattern_type === 'swing_point' ? 'Swing Point' : 'Displacement'}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-gray-400">N/A</span>
+                            )}
                           </td>
                           <td className="px-4 py-4">
                             <div className="text-sm font-medium text-gray-900">
