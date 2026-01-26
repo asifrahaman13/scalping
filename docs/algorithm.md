@@ -1555,6 +1555,8 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │  4. Low must NOT go BELOW the zone (poi_low)                                   │
 │  5. Low must be CLOSE to zone (within tolerance: 0.25% above zone high is OK)  │
 │  6. Close must be ABOVE the zone + min_close_distance                          │
+│  7. 50% RANGE RESPECT: ALL candles after displacement (excluding latest) must  │
+│     have lows >= 50% of displacement candle range                              │
 │                                                                                │
 │                       ┌─────────┐                                              │
 │                       │         │ ← Close above zone (min 0.2% margin)         │
@@ -1567,9 +1569,27 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │  ═══════════════════════════════════════════════════ Zone Low (poi_low)        │
 │                        ✗ Low must NOT go below this line                       │
 │                                                                                │
+│  STEP 3: 50% RANGE RESPECT (All candles AFTER displacement)                    │
+│  ──────────────────────────────────────────────────────────────                │
+│  • Calculate: range = displacement_candle.high - displacement_candle.low        │
+│  • 50% level = displacement_candle.low + (range × 0.5)                          │
+│  • ALL candles after displacement (excluding latest) must have:                 │
+│    low >= 50% range level                                                       │
+│                                                                                │
+│                       ┌─────────┐ ← Displacement candle                         │
+│                       │         │   high                                        │
+│                       │  STRONG │                                               │
+│                       │  BODY   │                                               │
+│  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─└─────────┘─ ─ ─ ─ ─ ─ ─ ─ ─ 50% range level            │
+│                       │         │                                               │
+│                       │────────│ ← Displacement candle                          │
+│                       │        │   low                                          │
+│                       │        │                                                │
+│                       All subsequent lows must stay ABOVE 50% level            │
+│                                                                                │
 │  RESULT:                                                                       │
 │  • Direction: LONG                                                             │
-│  • Stop Loss: poi_low (zone lower boundary)                                    │
+│  • Stop Loss: displacement_candle.low (with buffer)                             │
 │                                                                                │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -1588,6 +1608,8 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │  4. High must NOT go ABOVE the zone (poi_high)                                 │
 │  5. High must be CLOSE to zone (within tolerance: 0.25% below zone low is OK)  │
 │  6. Close must be BELOW the zone - min_close_distance                          │
+│  7. 50% RANGE RESPECT: ALL candles after displacement (excluding latest) must  │
+│     have highs <= 50% of displacement candle range                              │
 │                                                                                │
 │                        ✗ High must NOT go above this line                      │
 │  ═══════════════════════════════════════════════════ Zone High (poi_high)      │
@@ -1600,9 +1622,26 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │                       │         │ ← Close below zone (min 0.2% margin)         │
 │                       └─────────┘                                              │
 │                                                                                │
+│  STEP 3: 50% RANGE RESPECT (All candles AFTER displacement)                    │
+│  ──────────────────────────────────────────────────────────────                │
+│  • Calculate: range = displacement_candle.high - displacement_candle.low        │
+│  • 50% level = displacement_candle.high - (range × 0.5)                           │
+│  • ALL candles after displacement (excluding latest) must have:                 │
+│    high <= 50% range level                                                       │
+│                                                                                │
+│                       ┌─────────┐ ← Displacement candle                         │
+│                       │         │   high                                         │
+│  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─│────────│─ ─ ─ ─ ─ ─ ─ ─ ─ 50% range level            │
+│                       │  STRONG │                                               │
+│                       │  BODY   │                                               │
+│                       │         │ ← Displacement candle                          │
+│                       └─────────┘   low                                          │
+│                                                                                │
+│                       All subsequent highs must stay BELOW 50% level           │
+│                                                                                │
 │  RESULT:                                                                       │
 │  • Direction: SHORT                                                            │
-│  • Stop Loss: poi_high (zone upper boundary)                                   │
+│  • Stop Loss: displacement_candle.high (with buffer)                           │
 │                                                                                │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
