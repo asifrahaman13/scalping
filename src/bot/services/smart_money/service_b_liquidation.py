@@ -91,7 +91,8 @@ class LiquidationService:
         # Market configuration
         market_config = self.config.get("market", {})
         self.symbols = market_config.get("symbols", ["BTCUSDT"])
-        self.timeframe = "30m"  # 30-minute candles for liquidation analysis
+        # Get analysis timeframe from config (used for liquidation zone analysis)
+        self.timeframe = redis_config.get("analysis_timeframe", "4h")
 
         # Liquidation zone parameters
         self.lookback_candles = 20  # Candles to analyze for liquidation zones
@@ -104,6 +105,10 @@ class LiquidationService:
         )
         self.fvg_atr_multiplier = strategy_config.get("fvg_atr_multiplier", 0.15)
         self.fvg_atr_period = strategy_config.get("fvg_atr_period", 20)
+        
+        # Ranged market POI zone configuration
+        self.ranged_max_resistance_zones = redis_config.get("ranged_max_resistance_zones", 3)
+        self.ranged_max_support_zones = redis_config.get("ranged_max_support_zones", 3)
 
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
@@ -357,11 +362,11 @@ class LiquidationService:
                 )
                 # Use shared utility function for consistent POI zone creation
                 # For ranged markets, use wick-based zones (tighter precision)
-                # Only 1 support and 1 resistance zone for ranged markets
+                # Configurable number of resistance and support zones
                 poi_zones = create_poi_zones_from_swings(
                     df, swing_highs, swing_lows, 
-                    max_resistance_zones=1, 
-                    max_support_zones=1,
+                    max_resistance_zones=self.ranged_max_resistance_zones, 
+                    max_support_zones=self.ranged_max_support_zones,
                     direction="ranged"
                 )
 

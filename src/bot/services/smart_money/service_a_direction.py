@@ -87,7 +87,8 @@ class DirectionService:
         # Market configuration
         market_config = self.config.get("market", {})
         self.symbols = market_config.get("symbols", ["BTCUSDT"])
-        self.timeframe = "30m"  # 30-minute candles for market structure
+        # Get analysis timeframe from config (used for direction analysis)
+        self.timeframe = redis_config.get("analysis_timeframe", "4h")
 
         # Direction determination parameters
         self.candles_required = self.config["redis"]["validation_candles"]
