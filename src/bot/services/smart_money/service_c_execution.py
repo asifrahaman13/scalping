@@ -924,14 +924,14 @@ class ExecutionService:
 
         try:
             # Check last N candles for displacement pattern
-            # Skip the latest candle (still forming) - start from -2
-            scan_count = min(self.displacement_scan_candles, len(df) - 2)
+            # Skip the developing candle (-1) AND immediate previous candle (-2) - start from -3
+            scan_count = min(self.displacement_scan_candles, len(df) - 3)
             
             self.logger.debug(
-                f"[{symbol}] Checking last {scan_count} candles for displacement pattern (skipping latest candle)"
+                f"[{symbol}] Checking last {scan_count} candles for displacement pattern (skipping developing candle and immediate previous candle)"
             )
 
-            for i in range(2, scan_count + 2):  # Start from -2 (skip latest), go back scan_count candles
+            for i in range(3, scan_count + 3):  # Start from -3 (skip -1 and -2), go back scan_count candles
                 candle = df.iloc[-i]
 
                 self.logger.debug(
@@ -998,9 +998,11 @@ class ExecutionService:
                 f"[{symbol}] Scanning zone [{poi_low:.6f}, {poi_high:.6f}] for {direction} swing points"
             )
 
-            # Look back at candles for potential swing points (excluding latest candle)
+            self.logger.debug(f"[{symbol}] Pattern detection lookback: {df}")
+
+            # Look back at candles for potential swing points (excluding developing candle AND immediate previous candle)
             lookback_candles = df.iloc[
-                -(self.pattern_detection_lookback + 1) : -1
+                -(self.pattern_detection_lookback + 1) : -2
             ]
 
             # Ensure attrs are copied to the sliced dataframe
