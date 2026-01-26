@@ -105,6 +105,10 @@ class ExecutionService:
             "displacement_min_close_distance", 0.002
         )
         
+        # Stop Loss Configuration
+        self.sl_type = smc_config.get(
+            "sl_type", "behind_candle"
+        )  # "behind_candle" or "liquidity_zone"
         # SL buffer - extra distance from pattern SL level for breathing room
         self.sl_buffer_percent = smc_config.get(
             "sl_buffer_percent", 0.002
@@ -1111,44 +1115,94 @@ class ExecutionService:
                 self.logger.error(f"❌ [{symbol}] Failed to get live price: {e}")
                 return False
 
-            # Calculate SL and TP using pattern SL level (from candle high/low) and live entry price
-            # Apply SL buffer for extra breathing room
-            if direction == "long":
-                # Long trade: SL below candle low (with buffer for breathing room)
-                sl_price = pattern_sl_price * (1 - self.sl_buffer_percent)
-
-                # Validate that SL is below entry price
-                if sl_price >= entry_price:
-                    self.logger.warning(
-                        f"⚠️ [{symbol}] Invalid LONG setup - Pattern SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
+            # Calculate SL and TP based on SL type configuration
+            if self.sl_type == "liquidity_zone":
+                # SL behind liquidity zone (POI zone)
+                zone_low = zone_data.get("low", 0)
+                zone_high = zone_data.get("high", 0)
+                
+                if direction == "long":
+                    # Long trade: SL below zone low (behind the liquidity zone)
+                    sl_price = zone_low * (1 - self.sl_buffer_percent)
+                    
+                    # Validate that SL is below entry price
+                    if sl_price >= entry_price:
+                        self.logger.warning(
+                            f"⚠️ [{symbol}] Invalid LONG setup - Zone SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
+                        )
+                        self.logger.warning(
+                            f"   Zone low: {zone_low:.6f}, Zone high: {zone_high:.6f}"
+                        )
+                        return False
+                    
+                    sl_distance = entry_price - sl_price
+                    tp_price = entry_price + (sl_distance * tp_multiplier)
+                    self.logger.info(
+                        f"   SL Type: Liquidity Zone (behind zone low: {zone_low:.6f})"
                     )
-                    self.logger.warning(
-                        f"   Pattern SL from candle low: {pattern_sl_price:.6f}"
+                else:  # short
+                    # Short trade: SL above zone high (behind the liquidity zone)
+                    sl_price = zone_high * (1 + self.sl_buffer_percent)
+                    
+                    # Validate that SL is above entry price
+                    if sl_price <= entry_price:
+                        self.logger.warning(
+                            f"⚠️ [{symbol}] Invalid SHORT setup - Zone SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
+                        )
+                        self.logger.warning(
+                            f"   Zone low: {zone_low:.6f}, Zone high: {zone_high:.6f}"
+                        )
+                        return False
+                    
+                    sl_distance = sl_price - entry_price
+                    tp_price = entry_price - (sl_distance * tp_multiplier)
+                    self.logger.info(
+                        f"   SL Type: Liquidity Zone (behind zone high: {zone_high:.6f})"
                     )
-                    return False
+            else:  # sl_type == "behind_candle" (default)
+                # SL at pattern candle extreme (current implementation)
+                if direction == "long":
+                    # Long trade: SL below candle low (with buffer for breathing room)
+                    sl_price = pattern_sl_price * (1 - self.sl_buffer_percent)
 
-                sl_distance = entry_price - sl_price  # Distance from entry to SL
-                tp_price = entry_price + (
-                    sl_distance * tp_multiplier
-                )  # TP at multiplier distance above
-            else:  # short
-                # Short trade: SL above candle high (with buffer for breathing room)
-                sl_price = pattern_sl_price * (1 + self.sl_buffer_percent)
+                    # Validate that SL is below entry price
+                    if sl_price >= entry_price:
+                        self.logger.warning(
+                            f"⚠️ [{symbol}] Invalid LONG setup - Pattern SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
+                        )
+                        self.logger.warning(
+                            f"   Pattern SL from candle low: {pattern_sl_price:.6f}"
+                        )
+                        return False
 
-                # Validate that SL is above entry price
-                if sl_price <= entry_price:
-                    self.logger.warning(
-                        f"⚠️ [{symbol}] Invalid SHORT setup - Pattern SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
+                    sl_distance = entry_price - sl_price  # Distance from entry to SL
+                    tp_price = entry_price + (
+                        sl_distance * tp_multiplier
+                    )  # TP at multiplier distance above
+                    self.logger.info(
+                        f"   SL Type: Behind Candle (candle low: {pattern_sl_price:.6f})"
                     )
-                    self.logger.warning(
-                        f"   Pattern SL from candle high: {pattern_sl_price:.6f}"
-                    )
-                    return False
+                else:  # short
+                    # Short trade: SL above candle high (with buffer for breathing room)
+                    sl_price = pattern_sl_price * (1 + self.sl_buffer_percent)
 
-                sl_distance = sl_price - entry_price  # Distance from entry to SL
-                tp_price = entry_price - (
-                    sl_distance * tp_multiplier
-                )  # TP at multiplier distance below
+                    # Validate that SL is above entry price
+                    if sl_price <= entry_price:
+                        self.logger.warning(
+                            f"⚠️ [{symbol}] Invalid SHORT setup - Pattern SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
+                        )
+                        self.logger.warning(
+                            f"   Pattern SL from candle high: {pattern_sl_price:.6f}"
+                        )
+                        return False
+
+                    sl_distance = sl_price - entry_price  # Distance from entry to SL
+                    tp_price = entry_price - (
+                        sl_distance * tp_multiplier
+                    )  # TP at multiplier distance below
+                    self.logger.info(
+                        f"   SL Type: Behind Candle (candle high: {pattern_sl_price:.6f})"
+                    )
 
             # Check if symbol already has an open position
             try:
@@ -1178,14 +1232,26 @@ class ExecutionService:
 
             self.logger.info(f"📈 [{symbol}] Executing {direction.upper()} trade")
             self.logger.info(f"   Live Entry Price: ${entry_price:.6f} (from API)")
-            if direction == "long":
-                self.logger.info(
-                    f"   SL: ${sl_price:.6f} (Candle low: ${pattern_sl_price:.6f} - {self.sl_buffer_percent * 100:.2f}% buffer)"
-                )
-            else:
-                self.logger.info(
-                    f"   SL: ${sl_price:.6f} (Candle high: ${pattern_sl_price:.6f} + {self.sl_buffer_percent * 100:.2f}% buffer)"
-                )
+            if self.sl_type == "liquidity_zone":
+                zone_low = zone_data.get("low", 0)
+                zone_high = zone_data.get("high", 0)
+                if direction == "long":
+                    self.logger.info(
+                        f"   SL: ${sl_price:.6f} (Zone low: ${zone_low:.6f} - {self.sl_buffer_percent * 100:.2f}% buffer)"
+                    )
+                else:
+                    self.logger.info(
+                        f"   SL: ${sl_price:.6f} (Zone high: ${zone_high:.6f} + {self.sl_buffer_percent * 100:.2f}% buffer)"
+                    )
+            else:  # behind_candle
+                if direction == "long":
+                    self.logger.info(
+                        f"   SL: ${sl_price:.6f} (Candle low: ${pattern_sl_price:.6f} - {self.sl_buffer_percent * 100:.2f}% buffer)"
+                    )
+                else:
+                    self.logger.info(
+                        f"   SL: ${sl_price:.6f} (Candle high: ${pattern_sl_price:.6f} + {self.sl_buffer_percent * 100:.2f}% buffer)"
+                    )
             self.logger.info(f"   SL Distance: {sl_distance:.6f} (entry to SL)")
             self.logger.info(
                 f"   TP: ${tp_price:.6f} ({sl_distance * tp_multiplier:.6f} reward, {tp_multiplier}x multiplier)"
