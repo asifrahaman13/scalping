@@ -460,7 +460,7 @@ strategy:
     enabled: true
 
     # Data requirements
-    candles_required: 10  # Total candles to fetch (includes current forming candle)
+    candles_required: 13  # Total candles to fetch (includes current forming candle)
     analysis_candles: 8   # Candles to use for pattern analysis (excluding current forming candle)
 
     # Pattern detection
