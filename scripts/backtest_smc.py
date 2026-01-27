@@ -305,7 +305,6 @@ class SMCBacktester:
         try:
             # Fetch 5-minute candles from entry time to window end (or 24 hours max)
             max_check_time = min(entry_time + timedelta(hours=24), window_end)
-            current_time = entry_time
 
             # Fetch 5-minute candles in batches
             batch_size = 500

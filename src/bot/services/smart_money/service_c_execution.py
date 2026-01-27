@@ -4,7 +4,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 import pandas as pd
@@ -141,6 +141,17 @@ class ExecutionService:
         self.tp_multiplier_ranged = risk_config.get("tp_multiplier_ranged", 1.0)
         self.sl_multiplier = 1.0  # SL at candle low/high
 
+        # Adaptive TP multiplier: R:R from sl_distance/ATR (see config and docs/algorithm.md)
+        adaptive_cfg = risk_config.get("adaptive_tp_multiplier", {})
+        self.adaptive_tp_enabled = adaptive_cfg.get("enabled", False)
+        self.adaptive_tp_atr_period = adaptive_cfg.get("atr_period", 14)
+        self.adaptive_tp_default = adaptive_cfg.get("default_multiplier", 1.3)
+        raw_brackets = adaptive_cfg.get("brackets", [])
+        self.adaptive_tp_brackets = sorted(
+            raw_brackets,
+            key=lambda b: float(b.get("max_sl_atr_ratio", 0)),
+        )
+
         # API setup
         self._setup_api()
 
@@ -162,6 +173,37 @@ class ExecutionService:
             return self.tp_multiplier_bearish
         else:  # ranged or any other
             return self.tp_multiplier_ranged
+
+    def _get_adaptive_tp_multiplier(self, sl_distance: float, atr: float) -> float:
+        """
+        Get TP multiplier (Reward:Risk) from config brackets using SL distance vs ATR.
+
+        When adaptive TP is enabled, the TP multiplier is chosen from
+        risk_management.adaptive_tp_multiplier.brackets by comparing
+        ratio = sl_distance / atr to each bracket's max_sl_atr_ratio.
+        The first bracket where ratio < max_sl_atr_ratio is used; if none
+        match, default_multiplier is returned.
+
+        Rationale: Tighter stops (smaller sl_distance relative to ATR) imply
+        higher expected follow-through, so we use a higher R:R target.
+
+        Args:
+            sl_distance: Absolute distance from entry to stop loss (same units as price).
+            atr: Average True Range (or range-ATR) over the configured period.
+
+        Returns:
+            TP multiplier to use for TP = entry ± (sl_distance × multiplier).
+            If brackets are empty or ATR is missing/invalid, returns
+            adaptive_tp_default (from config).
+        """
+        if not self.adaptive_tp_brackets or atr is None or atr <= 0:
+            return self.adaptive_tp_default
+        ratio = sl_distance / atr
+        for b in self.adaptive_tp_brackets:
+            max_ratio = float(b.get("max_sl_atr_ratio", 0))
+            if ratio < max_ratio:
+                return float(b.get("tp_multiplier", self.adaptive_tp_default))
+        return self.adaptive_tp_default
 
     def _setup_logger(self) -> logging.Logger:
         """Setup logging for the execution service."""
@@ -358,7 +400,6 @@ class ExecutionService:
 
             # Step 2: Swing validation - previous N candles must respect swing level
             lookback_start = max(0, candle_a_idx - self.wick_respect_candles)
-            failed_auction_level = candle_a["low"] * (1 - self.wick_respect_tolerance)
 
             # Calculate 50% wick level for respect validation
             # 50% of lower wick = low + (lower_wick * 0.5)
@@ -1096,6 +1137,8 @@ class ExecutionService:
             # Get market structure for TP multiplier (bullish/bearish/ranged)
             market_structure = trade_data.get("market_structure", "ranged")
             tp_multiplier = self._get_tp_multiplier(market_structure)
+            tp_multiplier_source = "fixed"  # set to "adaptive" when adaptive TP is used
+            atr_used = trade_data.get("atr")
             self.logger.debug(
                 f"[{symbol}] Market structure: {market_structure}, TP multiplier: {tp_multiplier}"
             )
@@ -1136,6 +1179,16 @@ class ExecutionService:
                         return False
 
                     sl_distance = entry_price - sl_price
+                    if self.adaptive_tp_enabled:
+                        atr = trade_data.get("atr")
+                        if atr is not None and atr > 0:
+                            tp_multiplier = self._get_adaptive_tp_multiplier(
+                                sl_distance, atr
+                            )
+                            tp_multiplier_source = "adaptive"
+                            self.logger.debug(
+                                f"[{symbol}] Adaptive TP: sl_dist/ATR={sl_distance / atr:.3f} -> multiplier {tp_multiplier}"
+                            )
                     tp_price = entry_price + (sl_distance * tp_multiplier)
                     self.logger.info(
                         f"   SL Type: Liquidity Zone (behind zone low: {zone_low:.6f})"
@@ -1155,6 +1208,16 @@ class ExecutionService:
                         return False
 
                     sl_distance = sl_price - entry_price
+                    if self.adaptive_tp_enabled:
+                        atr = trade_data.get("atr")
+                        if atr is not None and atr > 0:
+                            tp_multiplier = self._get_adaptive_tp_multiplier(
+                                sl_distance, atr
+                            )
+                            tp_multiplier_source = "adaptive"
+                            self.logger.debug(
+                                f"[{symbol}] Adaptive TP: sl_dist/ATR={sl_distance / atr:.3f} -> multiplier {tp_multiplier}"
+                            )
                     tp_price = entry_price - (sl_distance * tp_multiplier)
                     self.logger.info(
                         f"   SL Type: Liquidity Zone (behind zone high: {zone_high:.6f})"
@@ -1176,6 +1239,16 @@ class ExecutionService:
                         return False
 
                     sl_distance = entry_price - sl_price  # Distance from entry to SL
+                    if self.adaptive_tp_enabled:
+                        atr = trade_data.get("atr")
+                        if atr is not None and atr > 0:
+                            tp_multiplier = self._get_adaptive_tp_multiplier(
+                                sl_distance, atr
+                            )
+                            tp_multiplier_source = "adaptive"
+                            self.logger.debug(
+                                f"[{symbol}] Adaptive TP: sl_dist/ATR={sl_distance / atr:.3f} -> multiplier {tp_multiplier}"
+                            )
                     tp_price = entry_price + (
                         sl_distance * tp_multiplier
                     )  # TP at multiplier distance above
@@ -1197,6 +1270,16 @@ class ExecutionService:
                         return False
 
                     sl_distance = sl_price - entry_price  # Distance from entry to SL
+                    if self.adaptive_tp_enabled:
+                        atr = trade_data.get("atr")
+                        if atr is not None and atr > 0:
+                            tp_multiplier = self._get_adaptive_tp_multiplier(
+                                sl_distance, atr
+                            )
+                            tp_multiplier_source = "adaptive"
+                            self.logger.debug(
+                                f"[{symbol}] Adaptive TP: sl_dist/ATR={sl_distance / atr:.3f} -> multiplier {tp_multiplier}"
+                            )
                     tp_price = entry_price - (
                         sl_distance * tp_multiplier
                     )  # TP at multiplier distance below
@@ -1326,7 +1409,13 @@ class ExecutionService:
             if order_result:
                 self.logger.info(f"✅ [{symbol}] Order executed successfully")
 
-                # Store trade data in Redis
+                # sl_atr_ratio and adaptive TP info for MongoDB/frontend
+                sl_atr_ratio = (
+                    (sl_distance / atr_used) if atr_used and atr_used > 0 else None
+                )
+                # Store trade data in Redis (and passed to MongoDB)
+                # Use UTC for timestamps so analytics (e.g. session win rate) classify correctly
+                _utc_now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                 execution_data = {
                     "symbol": symbol,
                     "direction": direction,
@@ -1334,9 +1423,16 @@ class ExecutionService:
                     "sl_price": sl_price,
                     "tp_price": tp_price,
                     "quantity": quantity,
-                    "timestamp": datetime.now().isoformat(),
+                    "timestamp": _utc_now,
                     "pattern_candle": trade_data["pattern_candle"],
                     "order_result": order_result,
+                    # SL/TP levels and adaptive TP (for MongoDB + frontend)
+                    "pattern_sl_price": pattern_sl_price,
+                    "sl_distance": sl_distance,
+                    "atr": atr_used,
+                    "sl_atr_ratio": sl_atr_ratio,
+                    "tp_multiplier_used": tp_multiplier,
+                    "tp_multiplier_source": tp_multiplier_source,
                 }
 
                 redis_key = self._get_redis_key(symbol)
@@ -1430,14 +1526,15 @@ class ExecutionService:
             else:
                 order_id = None
 
-            # Build comprehensive trade record
+            # Build comprehensive trade record (UTC timestamps for session/analytics)
+            _utc_ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             trade_record = {
                 # Basic trade information
                 "symbol": symbol,
                 "direction": direction,
                 "order_type": "MARKET",
-                "timestamp": datetime.now().isoformat(),
-                "execution_timestamp": datetime.now().isoformat(),
+                "timestamp": _utc_ts,
+                "execution_timestamp": _utc_ts,
                 # Entry details
                 "entry_price": execution_data["entry_price"],
                 "quantity": execution_data["quantity"],
@@ -1449,6 +1546,11 @@ class ExecutionService:
                 "sl_distance": sl_distance,
                 "tp_distance": tp_distance,
                 "risk_reward_ratio": risk_reward,
+                # Adaptive TP and SL/ATR (for frontend / show_sl_tp_levels parity)
+                "atr": execution_data.get("atr"),
+                "sl_atr_ratio": execution_data.get("sl_atr_ratio"),
+                "tp_multiplier_used": execution_data.get("tp_multiplier_used"),
+                "tp_multiplier_source": execution_data.get("tp_multiplier_source"),
                 # POI Zone information (comprehensive)
                 "poi_zone": {
                     "low": zone_data.get("low", 0),
@@ -1530,8 +1632,8 @@ class ExecutionService:
                 "status": "open",  # open, closed, cancelled
                 "exit_reason": None,
                 # Audit trail
-                "created_at": datetime.now().isoformat(),
-                "last_updated": datetime.now().isoformat(),
+                "created_at": _utc_ts,
+                "last_updated": _utc_ts,
             }
 
             # Save to MongoDB (storage is guaranteed to be initialized at this point)
@@ -1838,6 +1940,11 @@ class ExecutionService:
                             f"   Pattern SL Level: ${pattern_sl_price:.6f} (from {candle_ref} high)"
                         )
 
+                    # ATR for adaptive TP multiplier (sl_distance/ATR → R:R).
+                    # Used in _execute_trade when adaptive_tp_enabled; see docs/algorithm.md.
+                    pattern["atr"] = self._calculate_range_atr(
+                        df_analysis, self.adaptive_tp_atr_period
+                    )
                     # Execute trade
                     success = await self._execute_trade(symbol, pattern, zone)
 

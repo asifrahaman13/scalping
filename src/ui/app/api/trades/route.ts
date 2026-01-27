@@ -30,6 +30,12 @@ interface TradeRecord {
   position_status?: string;
   comment?: string;
   order_id?: string;
+  // SL/TP levels and adaptive TP (from Service C)
+  pattern_sl_price?: number;
+  atr?: number;
+  sl_atr_ratio?: number;
+  tp_multiplier_used?: number;
+  tp_multiplier_source?: string;  // "adaptive" | "fixed"
 }
 
 export async function GET(request: NextRequest) {

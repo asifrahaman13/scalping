@@ -22,6 +22,22 @@ interface WinLossStreakChartProps {
   trades: Trade[];
 }
 
+const IST = 'Asia/Kolkata';
+
+/** YYYY-MM-DD for the trade's date in IST (so "Jan 28" matches the bucket). */
+function getISTDateKey(timestamp: string): string {
+  return new Date(timestamp).toLocaleDateString('en-CA', { timeZone: IST });
+}
+
+/** Display label for the trade's date in IST (e.g. "Jan 28"). */
+function getISTDisplayDate(timestamp: string): string {
+  return new Date(timestamp).toLocaleDateString('en-US', {
+    timeZone: IST,
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
 interface DayData {
   date: string;
   displayDate: string;
@@ -37,14 +53,10 @@ export default function WinLossStreakChart({ trades }: WinLossStreakChartProps) 
     (t) => t.position_status === 'win' || t.position_status === 'loss'
   );
 
-  // Group trades by day
+  // Group trades by IST day so "Jan 28" shows trades that happened on 28th in India
   const groupedByDay = closedTrades.reduce((acc: Record<string, DayData>, trade) => {
-    const date = new Date(trade.timestamp);
-    const dateKey = date.toISOString().split('T')[0]; // YYYY-MM-DD
-    const displayDate = date.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-    });
+    const dateKey = getISTDateKey(trade.timestamp);
+    const displayDate = getISTDisplayDate(trade.timestamp);
 
     if (!acc[dateKey]) {
       acc[dateKey] = {

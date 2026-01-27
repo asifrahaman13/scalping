@@ -28,6 +28,12 @@ interface TradeRecord {
   position_status?: string;
   order_id?: string;
   comment?: string;
+  // SL/TP levels and adaptive TP (from Service C, saved in MongoDB)
+  pattern_sl_price?: number;
+  atr?: number;
+  sl_atr_ratio?: number;
+  tp_multiplier_used?: number;
+  tp_multiplier_source?: string;  // "adaptive" | "fixed"
 }
 
 interface PaginationInfo {
@@ -358,11 +364,16 @@ export default function TradeDashboard() {
                               {trade.entry_price ? formatCurrency(trade.entry_price) : 'N/A'}
                             </div>
                             <div className="text-xs text-gray-500">
-                              SL: {trade.stop_loss_price ? formatCurrency(trade.stop_loss_price) : 'N/A'}
+                              SL: {trade.stop_loss_price != null ? formatCurrency(trade.stop_loss_price) : 'N/A'}
                             </div>
                             <div className="text-xs text-gray-500">
-                              TP: {trade.take_profit_price ? formatCurrency(trade.take_profit_price) : 'N/A'}
+                              TP: {trade.take_profit_price != null ? formatCurrency(trade.take_profit_price) : 'N/A'}
                             </div>
+                            {trade.pattern_sl_price != null && (
+                              <div className="text-xs text-gray-400 mt-0.5" title="Pattern candle SL level">
+                                Pattern SL: {formatCurrency(trade.pattern_sl_price)}
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-4">
                             <div className="text-xs text-gray-600">
@@ -385,15 +396,25 @@ export default function TradeDashboard() {
                           </td>
                           <td className="px-4 py-4">
                             <div className="text-sm font-medium text-gray-900">
-                              {trade.risk_reward_ratio ? (
+                              {trade.risk_reward_ratio != null ? (
                                 <div className="space-y-1">
                                   <div>{trade.risk_reward_ratio.toFixed(2)}</div>
                                   <div className="text-xs text-gray-500">
-                                    TP Dist: {trade.tp_distance ? formatCurrency(trade.tp_distance) : 'N/A'}
+                                    TP Dist: {trade.tp_distance != null ? formatCurrency(trade.tp_distance) : 'N/A'}
                                   </div>
                                   <div className="text-xs text-gray-500">
-                                    SL Dist: {trade.sl_distance ? formatCurrency(trade.sl_distance) : 'N/A'}
+                                    SL Dist: {trade.sl_distance != null ? formatCurrency(trade.sl_distance) : 'N/A'}
                                   </div>
+                                  {(trade.tp_multiplier_used != null || trade.tp_multiplier_source) && (
+                                    <div className="text-xs text-gray-500 mt-0.5">
+                                      TP mult: {trade.tp_multiplier_used ?? '—'} ({trade.tp_multiplier_source ?? 'fixed'})
+                                    </div>
+                                  )}
+                                  {trade.sl_atr_ratio != null && trade.atr != null && (
+                                    <div className="text-xs text-gray-400" title="SL distance / ATR and ATR">
+                                      SL/ATR: {trade.sl_atr_ratio.toFixed(3)} · ATR: {formatCurrency(trade.atr)}
+                                    </div>
+                                  )}
                                 </div>
                               ) : (
                                 'N/A'

@@ -1829,6 +1829,26 @@ Different market directions result in different zone types and trade setups:
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+#### Adaptive TP Multiplier (Reward:Risk from SL distance vs ATR)
+
+When `risk_management.adaptive_tp_multiplier.enabled` is `true`, the TP multiplier is chosen **dynamically** from a configurable table instead of using the fixed `tp_multiplier_bullish` / `tp_multiplier_bearish` / `tp_multiplier_ranged` values.
+
+**Logic (at pattern detection / execution time):**
+
+1. **sl_distance** = absolute distance from entry to stop loss (same as used for TP).
+2. **ATR** = average of the last `atr_period` candle ranges `(high - low)` on the execution timeframe.
+3. **ratio** = sl_distance / ATR.
+4. **Lookup**: use the **first** bracket where `ratio < max_sl_atr_ratio`; its `tp_multiplier` is the R:R used. If no bracket matches (e.g. ratio ≥ last `max_sl_atr_ratio`), use `default_multiplier`.
+
+**Rationale:** Tighter stops (smaller sl_distance relative to ATR) imply higher conviction and expected follow-through, so we use a higher Reward:Risk. Wider stops (ratio closer to or above 1× ATR) use a lower R:R.
+
+**Example:** ratio = 0.25 → first bracket with `max_sl_atr_ratio > 0.25` is 0.3 → `tp_multiplier = 3` (3:1 R:R).  
+**Example:** ratio = 1.5 → no bracket matches → `default_multiplier = 1.3`.
+
+**Config:** See `risk_management.adaptive_tp_multiplier` in `config.yaml` (enabled, atr_period, default_multiplier, brackets). Brackets are specified as a list of `{max_sl_atr_ratio, tp_multiplier}`; the code sorts them by `max_sl_atr_ratio` ascending for lookup.
+
+When adaptive TP is **disabled**, the fixed TP multipliers per market type are used as before.
+
 #### Position Sizing
 
 ```
@@ -1931,10 +1951,22 @@ strategy:
 
 ```yaml
 risk_management:
-  tp_multiplier: 1.0                  # TP = 1.0 × SL distance
-  sl_min_percent: 0.002               # 0.2% minimum stop
-  sl_max_percent: 0.06                # 6.0% maximum stop
-  rr_min_ratio: 0.45                  # Minimum 1:1.4 RR
+  # Fixed TP multipliers (used when adaptive_tp_multiplier.enabled is false)
+  tp_multiplier_bullish: 1.5          # TP multiplier for bullish market
+  tp_multiplier_bearish: 1.5         # TP multiplier for bearish market
+  tp_multiplier_ranged: 1.5          # TP multiplier for ranged market
+
+  # Adaptive TP Multiplier: dynamic R:R from sl_distance/ATR (see algorithm section above)
+  adaptive_tp_multiplier:
+    enabled: true
+    atr_period: 14                   # ATR period for (high - low) range
+    default_multiplier: 1.3          # Used when ratio >= last bracket or ATR unavailable
+    brackets:                         # First bracket where ratio < max_sl_atr_ratio is used
+      - max_sl_atr_ratio: 0.1
+        tp_multiplier: 10
+      - max_sl_atr_ratio: 0.2
+        tp_multiplier: 5
+      # ... (see config.yaml for full table)
 ```
 
 ---
