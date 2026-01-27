@@ -98,26 +98,25 @@ export default function TradeSequenceChart({ trades }: TradeSequenceChartProps) 
     .filter((t) => t.position_status === 'win' || t.position_status === 'loss')
     .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
-  // Format date to IST (same as TradeDashboard)
+  // Format date/time in IST (backend stores UTC). Same convention as TradeDashboard.
   const formatToIST = (timestamp: string) => {
     try {
       const date = new Date(timestamp);
-      // Create IST time by subtracting the offset
-      const istDate = new Date(date.getTime() - (5.5 * 60 * 60 * 1000));
-      
-      const day = istDate.getDate();
-      const month = istDate.toLocaleString('en-IN', { month: 'short' });
-      const year = istDate.getFullYear();
-      const hours = istDate.getHours();
-      const minutes = istDate.getMinutes().toString().padStart(2, '0');
-      const seconds = istDate.getSeconds().toString().padStart(2, '0');
-      const ampm = hours >= 12 ? 'pm' : 'am';
-      const displayHours = hours % 12 || 12;
-      
-      return {
-        date: `${day} ${month} ${year}`,
-        time: `${displayHours}:${minutes}:${seconds} ${ampm}`,
-      };
+      const tz = 'Asia/Kolkata';
+      const datePart = date.toLocaleDateString('en-IN', {
+        timeZone: tz,
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+      const timePart = date.toLocaleTimeString('en-IN', {
+        timeZone: tz,
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true,
+      });
+      return { date: datePart, time: timePart };
     } catch {
       return { date: 'Unknown', time: '' };
     }

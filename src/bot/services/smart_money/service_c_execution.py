@@ -81,6 +81,9 @@ class ExecutionService:
         self.wick_respect_candles = smc_config.get(
             "wick_respect_candles", 10
         )  # Number of candles BEFORE Candle A that must respect swing level
+        self.wick_respect_ratio = smc_config.get(
+            "wick_respect_ratio", 0.5
+        )  # Ratio of wick for respect level (0.5 = 50%). Steps 2 & 3 use this.
 
         # Displacement Candle Pattern config
         self.displacement_enabled = smc_config.get("displacement_enabled", True)
@@ -401,51 +404,53 @@ class ExecutionService:
             # Step 2: Swing validation - previous N candles must respect swing level
             lookback_start = max(0, candle_a_idx - self.wick_respect_candles)
 
-            # Calculate 50% wick level for respect validation
-            # 50% of lower wick = low + (lower_wick * 0.5)
-            wick_50_level = candle_a["low"] + (candle_a_lower_wick * 0.5)
+            # Wick respect level: configurable ratio of the wick (default 0.5 = 50%)
+            # Bullish: level = low + (lower_wick * wick_respect_ratio)
+            wick_respect_level = candle_a["low"] + (
+                candle_a_lower_wick * self.wick_respect_ratio
+            )
+            wick_pct = int(self.wick_respect_ratio * 100)
 
             self.logger.debug(
                 f"[{symbol}] Step 2: Checking {candle_a_idx - lookback_start} candles BEFORE Candle A (idx {lookback_start} to {candle_a_idx - 1})"
             )
             self.logger.debug(
-                f"[{symbol}] Swing level: {candle_a['low']:.6f}, 50% wick level: {wick_50_level:.6f}"
+                f"[{symbol}] Swing level: {candle_a['low']:.6f}, {wick_pct}% wick level: {wick_respect_level:.6f}"
             )
 
             for check_idx in range(lookback_start, candle_a_idx):
                 check_candle = df.iloc[check_idx]
-                # Must respect 50% of the wick (not go below 50% wick level)
-                if check_candle["low"] < wick_50_level:
+                if check_candle["low"] < wick_respect_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks 50% wick level ({check_candle['low']:.6f} < {wick_50_level:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks {wick_pct}% wick level ({check_candle['low']:.6f} < {wick_respect_level:.6f})"
                     )
                     return None
 
             self.logger.debug(
-                f"[{symbol}] Step 2 PASSED: All prior candles respect 50% wick level"
+                f"[{symbol}] Step 2 PASSED: All prior candles respect {wick_pct}% wick level"
             )
 
-            # Step 3: Failed auction check - ALL candles after Candle A must respect 50% wick level
-            # Include the developing candle (latest candle) in the validation
+            # Step 3: Failed auction check - ALL candles after Candle A must respect wick level
             check_end_idx = len(df)  # Include latest candle (developing candle)
             candles_after_a = check_end_idx - candle_a_idx - 1
 
             self.logger.debug(
                 f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), including developing candle"
             )
-            self.logger.debug(f"[{symbol}] 50% wick level: {wick_50_level:.6f}")
+            self.logger.debug(
+                f"[{symbol}] {wick_pct}% wick level: {wick_respect_level:.6f}"
+            )
 
             for check_idx in range(candle_a_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
-                # Must respect 50% of the wick (not go below 50% wick level)
-                if check_candle["low"] < wick_50_level:
+                if check_candle["low"] < wick_respect_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke 50% wick level ({check_candle['low']:.6f} < {wick_50_level:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke {wick_pct}% wick level ({check_candle['low']:.6f} < {wick_respect_level:.6f})"
                     )
                     return None
 
             self.logger.debug(
-                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (including developing candle)"
+                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect {wick_pct}% wick level (including developing candle)"
             )
 
             # Get latest candle (needed for result dictionary)
@@ -539,54 +544,56 @@ class ExecutionService:
                 f"[{symbol}] Step 1b PASSED: Candle A close {candle_a_close:.6f} <= zone high {poi_high:.6f}"
             )
 
-            # Step 2: Swing validation - previous N candles must respect 50% wick level
+            # Step 2: Swing validation - previous N candles must respect wick level
             lookback_start = max(0, candle_a_idx - self.wick_respect_candles)
 
-            # Calculate 50% wick level for respect validation
-            # 50% of upper wick = high - (upper_wick * 0.5)
-            wick_50_level = candle_a["high"] - (candle_a_upper_wick * 0.5)
+            # Wick respect level: configurable ratio of the wick (default 0.5 = 50%)
+            # Bearish: level = high - (upper_wick * wick_respect_ratio)
+            wick_respect_level = candle_a["high"] - (
+                candle_a_upper_wick * self.wick_respect_ratio
+            )
+            wick_pct = int(self.wick_respect_ratio * 100)
 
             self.logger.debug(
                 f"[{symbol}] Step 2: Checking {candle_a_idx - lookback_start} candles BEFORE Candle A (idx {lookback_start} to {candle_a_idx - 1})"
             )
             self.logger.debug(
-                f"[{symbol}] Swing level: {candle_a['high']:.6f}, 50% wick level: {wick_50_level:.6f}"
+                f"[{symbol}] Swing level: {candle_a['high']:.6f}, {wick_pct}% wick level: {wick_respect_level:.6f}"
             )
 
             for check_idx in range(lookback_start, candle_a_idx):
                 check_candle = df.iloc[check_idx]
-                # Must respect 50% of the wick (not go above 50% wick level)
-                if check_candle["high"] > wick_50_level:
+                if check_candle["high"] > wick_respect_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks 50% wick level ({check_candle['high']:.6f} > {wick_50_level:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks {wick_pct}% wick level ({check_candle['high']:.6f} > {wick_respect_level:.6f})"
                     )
                     return None
 
             self.logger.debug(
-                f"[{symbol}] Step 2 PASSED: All prior candles respect 50% wick level"
+                f"[{symbol}] Step 2 PASSED: All prior candles respect {wick_pct}% wick level"
             )
 
-            # Step 3: Failed auction check - ALL candles after Candle A must respect 50% wick level
-            # Include the developing candle (latest candle) in the validation
+            # Step 3: Failed auction check - ALL candles after Candle A must respect wick level
             check_end_idx = len(df)  # Include latest candle (developing candle)
             candles_after_a = check_end_idx - candle_a_idx - 1
 
             self.logger.debug(
                 f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), including developing candle"
             )
-            self.logger.debug(f"[{symbol}] 50% wick level: {wick_50_level:.6f}")
+            self.logger.debug(
+                f"[{symbol}] {wick_pct}% wick level: {wick_respect_level:.6f}"
+            )
 
             for check_idx in range(candle_a_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
-                # Must respect 50% of the wick (not go above 50% wick level)
-                if check_candle["high"] > wick_50_level:
+                if check_candle["high"] > wick_respect_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke 50% wick level ({check_candle['high']:.6f} > {wick_50_level:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke {wick_pct}% wick level ({check_candle['high']:.6f} > {wick_respect_level:.6f})"
                     )
                     return None
 
             self.logger.debug(
-                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (including developing candle)"
+                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect {wick_pct}% wick level (including developing candle)"
             )
 
             # Get latest candle (needed for result dictionary)
@@ -1616,6 +1623,7 @@ class ExecutionService:
                     "pattern_detection_lookback": self.pattern_detection_lookback,
                     "confirmation_margin_percent": self.confirmation_margin_percent,
                     "wick_respect_tolerance": self.wick_respect_tolerance,
+                    "wick_respect_ratio": self.wick_respect_ratio,
                     "tp_multiplier": self._get_tp_multiplier(
                         trade_data.get("market_structure", "ranged")
                     ),

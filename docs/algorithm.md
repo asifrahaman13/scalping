@@ -1324,11 +1324,11 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │  • candle_a.close >= poi_low (zone lower boundary)                             │
 │  • Ensures body stays within or above the POI zone                             │
 │                                                                                │
-│  STEP 2: SWING VALIDATION - 50% WICK RESPECT (Previous N candles)              │
+│  STEP 2: SWING VALIDATION - WICK RESPECT (Previous N candles)                    │
 │  ────────────────────────────────────────────────────────────────              │
 │  • Check N candles BEFORE Candle A (N = wick_respect_candles, default: 10)     │
-│  • Calculate 50% wick level: candle_a.low + (lower_wick × 0.5)                 │
-│  • ALL must have: low >= 50% wick level                                        │
+│  • Wick level = candle_a.low + (lower_wick × wick_respect_ratio), default 50%  │
+│  • ALL must have: low >= wick level (wick_respect_ratio configurable, def 0.5)│
 │  • Confirms Candle A is a valid swing low point                                │
 │                                                                                │
 │            │                                                                   │
@@ -1345,11 +1345,11 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │                                               │  ← Strong lower wick           │
 │                                               │                                │
 │                                                                                │
-│  STEP 3: FAILED AUCTION - 50% WICK RESPECT (All candles AFTER Candle A)        │
+│  STEP 3: FAILED AUCTION - WICK RESPECT (All candles AFTER Candle A)             │
 │  ──────────────────────────────────────────────────────────────────────        │
-│  • ALL candles after Candle A must respect 50% wick level                      │
-│  • wick_50_level = candle_a.low + (lower_wick × 0.5)                           │
-│  • If any candle.low < wick_50_level → Pattern INVALID                         │
+│  • ALL candles after Candle A must respect wick level (wick_respect_ratio)     │
+│  • wick_level = candle_a.low + (lower_wick × wick_respect_ratio), default 0.5  │
+│  • If any candle.low < wick_level → Pattern INVALID                            │
 │                                                                                │
 │                                                   │                            │
 │                                               ┌───┴────┐                       │
@@ -1414,11 +1414,11 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │  • candle_a.close <= poi_high (zone upper boundary)                            │
 │  • Ensures body stays within or below the POI zone                             │
 │                                                                                │
-│  STEP 2: SWING VALIDATION - 50% WICK RESPECT (Previous N candles)              │
+│  STEP 2: SWING VALIDATION - WICK RESPECT (Previous N candles)                    │
 │  ────────────────────────────────────────────────────────────────              │
 │  • Check N candles BEFORE Candle A (N = wick_respect_candles, default: 10)     │
-│  • Calculate 50% wick level: candle_a.high - (upper_wick × 0.5)                │
-│  • ALL must have: high <= 50% wick level                                       │
+│  • Wick level = candle_a.high - (upper_wick × wick_respect_ratio), default 50% │
+│  • ALL must have: high <= wick level (wick_respect_ratio configurable, def 0.5) │
 │  • Confirms Candle A is a valid swing high point                               │
 │                                                                                │
 │                                               │  ← Strong upper wick           │
@@ -1433,12 +1433,12 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │        └───┬───┘  │      │                                                     │
 │            │      └──────┘                                                     │
 │                                                                                │
-│  STEP 3: FAILED AUCTION - 50% WICK RESPECT (All candles AFTER Candle A)        │
+│  STEP 3: FAILED AUCTION - WICK RESPECT (All candles AFTER Candle A)             │
 │  ──────────────────────────────────────────────────────────────────────        │
-│  • ALL candles after Candle A must respect 50% wick level                      │
-│  • INCLUDES the developing candle (latest candle, still forming)              │
-│  • wick_50_level = candle_a.high - (upper_wick × 0.5)                          │
-│  • If any candle.high > wick_50_level → Pattern INVALID                        │
+│  • ALL candles after Candle A must respect wick level (wick_respect_ratio)     │
+│  • INCLUDES the developing candle (latest candle, still forming)                │
+│  • wick_level = candle_a.high - (upper_wick × wick_respect_ratio), default 0.5  │
+│  • If any candle.high > wick_level → Pattern INVALID                            │
 │                                                                                │
 │                                               │  ← Strong upper wick           │
 │  ─────────────────────────────────────────────│───── Candle A high             │
@@ -1939,6 +1939,7 @@ strategy:
     pattern_detection_lookback: 3     # Candles to scan for patterns (configurable)
     strong_wick_ratio: 0.35           # Strong wick ratio for Candle A (configurable)
     wick_respect_candles: 10          # Number of candles BEFORE Candle A that must respect swing level (configurable)
+    wick_respect_ratio: 0.5           # Ratio of wick for respect level in Steps 2 & 3 (0.5 = 50%, configurable)
     confirmation_margin_percent: 0.0015  # Confirmation buffer (configurable)
     wick_respect_tolerance: 0.0       # Tolerance for wick validation (configurable)
     zone_breakout_confirmation_enabled: false  # Enable/disable Step 4 (configurable)
@@ -2115,7 +2116,7 @@ risk_management:
 │  │  ├── Step 1.5: Swing validation (prev 5 candles respect level)                   │   │
 │  │  ├── Step 2: Confirmation (B closes beyond A + margin)                           │   │
 │  │  └── Step 3: Failed auction (all candles after A, including developing,        │   │
-│  │              must respect 50% wick/range level)                                   │   │
+│  │              must respect wick level via wick_respect_ratio, default 50%)       │   │
 │  └─────────────────────────────────────────────────────────────────────────────────┘   │
 │            │                                                                            │
 │            ▼ (if pattern valid)                                                         │

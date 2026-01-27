@@ -512,6 +512,7 @@ strategy:
     # Wick validation applied to previous N candles + failed auction check
     strong_wick_ratio: 0.3  # Strong wick ratio for Candle A (35% of candle range)
     wick_respect_candles: 10  # Number of candles BEFORE Candle A that must respect the swing level
+    wick_respect_ratio: 0.5  # Ratio of wick used for respect level (0.5 = 50%). Candles must not breach this level (Steps 2 & 3).
 
     # Fair Value Gap (FVG) Detection Parameters
     # Gap validation: gap_size >= fvg_atr_multiplier × ATR(fvg_atr_period)

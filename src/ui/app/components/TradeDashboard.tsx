@@ -219,22 +219,18 @@ export default function TradeDashboard() {
 
   const formatDate = (timestamp: string) => {
     try {
-      // Parse the timestamp and manually convert to IST
+      // Backend stores UTC (Z). Format in IST so "recent trades" shows correct time.
       const date = new Date(timestamp);
-
-      // Create IST time by subtracting the offset
-      const istDate = new Date(date.getTime() - (5.5 * 60 * 60 * 1000));
-
-      const day = istDate.getDate();
-      const month = istDate.toLocaleString('en-IN', { month: 'short' });
-      const year = istDate.getFullYear();
-      const hours = istDate.getHours();
-      const minutes = istDate.getMinutes().toString().padStart(2, '0');
-      const seconds = istDate.getSeconds().toString().padStart(2, '0');
-      const ampm = hours >= 12 ? 'pm' : 'am';
-      const displayHours = hours % 12 || 12;
-
-      return `${day} ${month} ${year}, ${displayHours}:${minutes}:${seconds} ${ampm}`;
+      return date.toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true,
+      });
     } catch {
       return timestamp;
     }
