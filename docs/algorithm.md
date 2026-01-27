@@ -1432,6 +1432,7 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │  STEP 3: FAILED AUCTION - 50% WICK RESPECT (All candles AFTER Candle A)        │
 │  ──────────────────────────────────────────────────────────────────────        │
 │  • ALL candles after Candle A must respect 50% wick level                      │
+│  • INCLUDES the developing candle (latest candle, still forming)              │
 │  • wick_50_level = candle_a.high - (upper_wick × 0.5)                          │
 │  • If any candle.high > wick_50_level → Pattern INVALID                        │
 │                                                                                │
@@ -1441,11 +1442,11 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │                                           │   A   │ ← body                     │
 │  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─└───────┘─ ─ 50% wick level          │
 │                               └──────┘  │                                      │
-│                               │      │└─┬──┘      │       All subsequent       │
-│                               │      ││    │  └────────┘  highs stay BELOW     │
-│                                   │   ┌────┐  │        │  50% wick level       │
-│                               ┌───┴──┐│    │  │        │                       │
-│                                       └────┘  └───┬────┘                       │
+│                               │      │└─┬──┘      │  [Developing]              │
+│                               │      ││    │  └────────┘  All subsequent       │
+│                                   │   ┌────┐  │        │  highs stay BELOW     │
+│                               ┌───┴──┐│    │  │        │  50% wick level       │
+│                                       └────┘  └───┬────┘  (including developing)│
 │                                                   │                            │
 │                                                                                │
 │  STEP 4: ZONE BREAKOUT CONFIRMATION (Optional - Configurable)                   │
@@ -1555,8 +1556,8 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │  4. Low must NOT go BELOW the zone (poi_low)                                   │
 │  5. Low must be CLOSE to zone (within tolerance: 0.25% above zone high is OK)  │
 │  6. Close must be ABOVE the zone + min_close_distance                          │
-│  7. 50% RANGE RESPECT: ALL candles after displacement (excluding latest) must  │
-│     have lows >= 50% of displacement candle range                              │
+│  7. 50% RANGE RESPECT: ALL candles after displacement (INCLUDING developing) │
+│     must have lows >= 50% of displacement candle range                         │
 │                                                                                │
 │                       ┌─────────┐                                              │
 │                       │         │ ← Close above zone (min 0.2% margin)         │
@@ -1573,7 +1574,7 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │  ──────────────────────────────────────────────────────────────                │
 │  • Calculate: range = displacement_candle.high - displacement_candle.low        │
 │  • 50% level = displacement_candle.low + (range × 0.5)                          │
-│  • ALL candles after displacement (excluding latest) must have:                 │
+│  • ALL candles after displacement (INCLUDING developing candle) must have:     │
 │    low >= 50% range level                                                       │
 │                                                                                │
 │                       ┌─────────┐ ← Displacement candle                         │
@@ -1608,8 +1609,8 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │  4. High must NOT go ABOVE the zone (poi_high)                                 │
 │  5. High must be CLOSE to zone (within tolerance: 0.25% below zone low is OK)  │
 │  6. Close must be BELOW the zone - min_close_distance                          │
-│  7. 50% RANGE RESPECT: ALL candles after displacement (excluding latest) must  │
-│     have highs <= 50% of displacement candle range                              │
+│  7. 50% RANGE RESPECT: ALL candles after displacement (INCLUDING developing)   │
+│     must have highs <= 50% of displacement candle range                        │
 │                                                                                │
 │                        ✗ High must NOT go above this line                      │
 │  ═══════════════════════════════════════════════════ Zone High (poi_high)      │
@@ -1626,7 +1627,7 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 │  ──────────────────────────────────────────────────────────────                │
 │  • Calculate: range = displacement_candle.high - displacement_candle.low        │
 │  • 50% level = displacement_candle.high - (range × 0.5)                           │
-│  • ALL candles after displacement (excluding latest) must have:                 │
+│  • ALL candles after displacement (INCLUDING developing candle) must have:     │
 │    high <= 50% range level                                                       │
 │                                                                                │
 │                       ┌─────────┐ ← Displacement candle                         │
@@ -2065,7 +2066,8 @@ risk_management:
 │  │  ├── Step 1: Wick ratio check (lower_wick/range >= min_wick_ratio)               │   │
 │  │  ├── Step 1.5: Swing validation (prev 5 candles respect level)                   │   │
 │  │  ├── Step 2: Confirmation (B closes beyond A + margin)                           │   │
-│  │  └── Step 3: Failed auction (no subsequent break)                                │   │
+│  │  └── Step 3: Failed auction (all candles after A, including developing,        │   │
+│  │              must respect 50% wick/range level)                                   │   │
 │  └─────────────────────────────────────────────────────────────────────────────────┘   │
 │            │                                                                            │
 │            ▼ (if pattern valid)                                                         │

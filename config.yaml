@@ -469,7 +469,7 @@ strategy:
     # Wick validation applied to previous N candles + failed auction check
     min_wick_ratio: 0.0  # Minimum wick ratio for valid swing points (0.0 = 0%)
     strong_wick_ratio: 0.35  # Strong wick ratio for Candle A (45% of candle range)
-    wick_respect_candles: 6  # Number of candles BEFORE Candle A that must respect the swing level
+    wick_respect_candles: 10  # Number of candles BEFORE Candle A that must respect the swing level
     failed_auction_candles: 3  # Number of candles from LATEST going back that must respect the swing level
 
     # Fair Value Gap (FVG) Detection Parameters
@@ -499,7 +499,7 @@ strategy:
     trade_amount_usdt: 10.0  # Fixed trade amount in USDT per trade
     
     # Stop Loss Configuration
-    sl_type: "liquidity_zone"  # "behind_candle" or "liquidity_zone"
+    sl_type: "behind_candle"  # "behind_candle" or "liquidity_zone"
     # - "behind_candle": SL at pattern candle extreme (current implementation)
     # - "liquidity_zone": SL behind the POI zone (below zone low for longs, above zone high for shorts)
     sl_buffer_percent: 0.0000  # 0.05% extra distance from candle high/low. No buffer for now to test.

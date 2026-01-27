@@ -389,12 +389,12 @@ class ExecutionService:
             )
 
             # Step 3: Failed auction check - ALL candles after Candle A must respect 50% wick level
-            # Skip the latest candle (still forming) - check up to len(df) - 2
-            check_end_idx = len(df) - 1  # Exclude latest candle (still forming)
-            candles_after_a = check_end_idx - candle_a_idx
+            # Include the developing candle (latest candle) in the validation
+            check_end_idx = len(df)  # Include latest candle (developing candle)
+            candles_after_a = check_end_idx - candle_a_idx - 1
 
             self.logger.debug(
-                f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), skipping latest candle"
+                f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), including developing candle"
             )
             self.logger.debug(f"[{symbol}] 50% wick level: {wick_50_level:.6f}")
 
@@ -408,7 +408,7 @@ class ExecutionService:
                     return None
 
             self.logger.debug(
-                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (latest candle skipped)"
+                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (including developing candle)"
             )
 
             # Get latest candle (needed for result dictionary)
@@ -530,12 +530,12 @@ class ExecutionService:
             )
 
             # Step 3: Failed auction check - ALL candles after Candle A must respect 50% wick level
-            # Skip the latest candle (still forming) - check up to len(df) - 2
-            check_end_idx = len(df) - 1  # Exclude latest candle (still forming)
-            candles_after_a = check_end_idx - candle_a_idx
+            # Include the developing candle (latest candle) in the validation
+            check_end_idx = len(df)  # Include latest candle (developing candle)
+            candles_after_a = check_end_idx - candle_a_idx - 1
 
             self.logger.debug(
-                f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), skipping latest candle"
+                f"[{symbol}] Step 3: Checking {candles_after_a} candles AFTER Candle A (idx {candle_a_idx + 1} to {check_end_idx - 1}), including developing candle"
             )
             self.logger.debug(f"[{symbol}] 50% wick level: {wick_50_level:.6f}")
 
@@ -549,7 +549,7 @@ class ExecutionService:
                     return None
 
             self.logger.debug(
-                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (latest candle skipped)"
+                f"[{symbol}] Step 3 PASSED: All {candles_after_a} candles after A respect 50% wick level (including developing candle)"
             )
 
             # Get latest candle (needed for result dictionary)
@@ -719,13 +719,13 @@ class ExecutionService:
             )
 
             # Step 3: 50% Range Respect - ALL candles after displacement candle must respect 50% of its range
-            # Skip the latest candle (still forming) - check up to len(df) - 2
+            # Include the developing candle (latest candle) in the validation
             displacement_candle_range = candle["high"] - candle["low"]
             range_50_level = candle["low"] + (displacement_candle_range * 0.5)
-            check_end_idx = len(df) - 1  # Exclude latest candle
+            check_end_idx = len(df)  # Include latest candle (developing candle)
 
             self.logger.debug(
-                f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), skipping latest candle"
+                f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), including developing candle"
             )
             self.logger.debug(
                 f"[{symbol}] Displacement candle range: {displacement_candle_range:.6f}, 50% range level: {range_50_level:.6f}"
@@ -741,7 +741,7 @@ class ExecutionService:
                     return None
 
             self.logger.debug(
-                f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (latest candle skipped)"
+                f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (including developing candle)"
             )
 
             # SL at bottom of displacement candle (with buffer)
@@ -841,13 +841,13 @@ class ExecutionService:
             )
 
             # Step 3: 50% Range Respect - ALL candles after displacement candle must respect 50% of its range
-            # Skip the latest candle (still forming) - check up to len(df) - 2
+            # Include the developing candle (latest candle) in the validation
             displacement_candle_range = candle["high"] - candle["low"]
             range_50_level = candle["high"] - (displacement_candle_range * 0.5)
-            check_end_idx = len(df) - 1  # Exclude latest candle
+            check_end_idx = len(df)  # Include latest candle (developing candle)
 
             self.logger.debug(
-                f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), skipping latest candle"
+                f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), including developing candle"
             )
             self.logger.debug(
                 f"[{symbol}] Displacement candle range: {displacement_candle_range:.6f}, 50% range level: {range_50_level:.6f}"
@@ -863,7 +863,7 @@ class ExecutionService:
                     return None
 
             self.logger.debug(
-                f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (latest candle skipped)"
+                f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (including developing candle)"
             )
 
             # SL at top of displacement candle (with buffer)
