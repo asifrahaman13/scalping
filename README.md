@@ -146,7 +146,7 @@ strategy:
     candles_required: 10
     analysis_candles: 8
     pattern_detection_lookback: 2
-    min_wick_ratio: 0.0
+    strong_wick_ratio: 0.35
     confirmation_margin_percent: 0.0015
     wick_respect_tolerance: 0.0
     execution_timeframe: "15m"

@@ -1908,7 +1908,7 @@ strategy:
     candles_required: 10              # Total candles to fetch
     analysis_candles: 8               # Candles for analysis
     pattern_detection_lookback: 3     # Candles to scan for patterns
-    min_wick_ratio: 0.0               # Minimum wick size (0 = disabled)
+    strong_wick_ratio: 0.35           # Strong wick ratio for Candle A
     confirmation_margin_percent: 0.0015  # 0.15% confirmation buffer
     wick_respect_tolerance: 0.0       # Tolerance for wick validation
     zone_breakout_confirmation_enabled: true  # Enable/disable Step 4: Zone breakout confirmation
@@ -2063,7 +2063,7 @@ risk_management:
 │  ┌─────────────────────────────────────────────────────────────────────────────────┐   │
 │  │                         PATTERN VALIDATION                                       │   │
 │  │  _check_reversal_pattern(candle_a, candle_b, direction, df)                      │   │
-│  │  ├── Step 1: Wick ratio check (lower_wick/range >= min_wick_ratio)               │   │
+│  │  ├── Step 1: Strong wick check (lower_wick/range >= strong_wick_ratio)             │   │
 │  │  ├── Step 1.5: Swing validation (prev 5 candles respect level)                   │   │
 │  │  ├── Step 2: Confirmation (B closes beyond A + margin)                           │   │
 │  │  └── Step 3: Failed auction (all candles after A, including developing,        │   │
