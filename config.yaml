@@ -49,9 +49,9 @@ risk_management:
   risk_reward_ratio: 0.7       # Minimum RR ratio
 
   # Smart Money Concept TP Multiplier (per market type)
-  tp_multiplier_bullish: 1.0    # TP multiplier for bullish market
-  tp_multiplier_bearish: 1.0    # TP multiplier for bearish market
-  tp_multiplier_ranged: 1.0     # TP multiplier for ranged market
+  tp_multiplier_bullish: 1.5    # TP multiplier for bullish market
+  tp_multiplier_bearish: 1.5    # TP multiplier for bearish market
+  tp_multiplier_ranged: 1.5     # TP multiplier for ranged market
 
 market:
   timeframe: "15m"  # Base timeframe for analysis

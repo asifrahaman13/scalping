@@ -77,21 +77,22 @@ python bot/services/smart_money/service_c_execution.py
 
 #### Service A: Direction Analysis
 - **Purpose**: Analyzes market structure and determines bullish/bearish/ranged direction
-- **Timeframe**: 30-minute candles
-- **Output**: Direction data stored in Redis with 50-minute TTL
-- **Interval**: Runs every 10 minutes
+- **Timeframe**: Configurable (default: 4h, via `redis.analysis_timeframe`)
+- **Output**: Direction data stored in Redis with configurable TTL (default: 5 minutes, via `redis.direction_ttl`)
+- **Interval**: Configurable (default: 10 minutes, via `redis.analysis_interval_seconds`)
 
 #### Service B: Liquidation Zones
 - **Purpose**: Identifies Points of Interest (POI) using BOS and FVG analysis
 - **Dependencies**: Requires direction data from Service A
-- **Output**: POI zone data stored in Redis with 30-minute TTL
-- **Interval**: Runs continuously, processes symbols with direction data
+- **Timeframe**: Configurable (default: 4h, via `redis.analysis_timeframe`)
+- **Output**: POI zone data stored in Redis with configurable TTL (default: 30 minutes, via `redis.liquidation_ttl`)
+- **Interval**: Configurable (default: 10 minutes, via `redis.analysis_interval_seconds`)
 
 #### Service C: Pattern Execution
 - **Purpose**: Monitors POI zones and executes trades on reversal patterns
 - **Dependencies**: Requires POI zone data from Service B
-- **Timeframe**: Configurable (default: 15-minute candles)
-- **Interval**: Runs every 60 seconds
+- **Timeframe**: Configurable (default: 15-minute candles, via `strategy.smart_money_execution.execution_timeframe`)
+- **Interval**: Configurable (default: 3 minutes, via `redis.execution_interval_seconds`)
 
 ## 🧪 Validation & Testing
 
@@ -103,7 +104,7 @@ The system includes comprehensive validation scripts to test each service indepe
 ```bash
 # Validate direction analysis for specific symbols
 uv run python scripts/validate_step1_direction.py --symbol BTCUSDT
-python scripts/validate_step1_direction.py --symbol ETHUSDT --timeframe 30m
+python scripts/validate_step1_direction.py --symbol ETHUSDT --timeframe 4h
 
 # Validate multiple symbols
 python scripts/validate_step1_direction.py --symbol BTCUSDT --symbol ETHUSDT
@@ -122,7 +123,7 @@ python scripts/validate_step1_direction.py --symbol BTCUSDT --test-redis
 ```bash
 # Validate POI zone detection
 uv run python scripts/validate_step2_liquidation.py --symbol BTCUSDT
-python scripts/validate_step2_liquidation.py --symbol ETHUSDT --timeframe 30m
+python scripts/validate_step2_liquidation.py --symbol ETHUSDT --timeframe 4h
 
 # Test FVG detection specifically
 python scripts/validate_step2_liquidation.py --symbol ADAUSDT
@@ -200,7 +201,7 @@ symbols:
 strategy:
   smart_money_execution:
     enabled: true
-    execution_timeframe: "15m"  # 5m, 15m, 30m, 1h
+    execution_timeframe: "15m"  # Configurable: 5m, 15m, 30m, 1h, etc.
     candles_required: 10
     pattern_detection_lookback: 2
 
@@ -208,8 +209,12 @@ strategy:
 redis:
   host: "localhost"
   port: 6379
-  direction_ttl: 3000  # 50 minutes
-  liquidation_ttl: 1800  # 30 minutes
+  analysis_timeframe: "4h"        # Configurable timeframe for Service A & B
+  analysis_interval_seconds: 600  # Configurable interval for Service A & B (default: 10 min)
+  execution_interval_seconds: 180  # Configurable interval for Service C (default: 3 min)
+  direction_ttl: 30000           # Configurable TTL for direction data (default: 5 min)
+  liquidation_ttl: 180000         # Configurable TTL for liquidation zones (default: 30 min)
+  validation_candles: 70          # Configurable number of candles for analysis
 
 # Risk management
 risk_management:

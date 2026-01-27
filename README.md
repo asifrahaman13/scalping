@@ -45,10 +45,10 @@ The Smart Money Concept trading system consists of three specialized microservic
 ```
 
 ### Service A: Direction Analysis
-- Analyzes 30-minute candles for market structure
+- Analyzes configurable timeframe candles for market structure (default: 4h)
 - Identifies swing highs/lows and break of structure events
 - Determines overall market direction (bullish/bearish/ranged)
-- Publishes direction data to Redis with TTL
+- Publishes direction data to Redis with configurable TTL
 
 ### Service B: Liquidation Zones
 - Consumes direction data from Service A
@@ -58,9 +58,10 @@ The Smart Money Concept trading system consists of three specialized microservic
 
 ### Service C: Pattern Execution
 - Monitors symbols with active POI zones from Service B
-- Fetches configurable timeframe candles (default: 15m)
+- Fetches configurable execution timeframe candles (default: 15m)
 - Detects reversal patterns within POI zones
 - Executes trades with automatic SL/TP placement
+- Runs at configurable intervals (default: 3 minutes)
 
 ## 🚀 Quick Start
 
@@ -149,7 +150,7 @@ strategy:
     strong_wick_ratio: 0.35
     confirmation_margin_percent: 0.0015
     wick_respect_tolerance: 0.0
-    execution_timeframe: "15m"
+    execution_timeframe: "15m"  # Configurable: 5m, 15m, 30m, etc.
 ```
 
 ### Risk Management
@@ -166,8 +167,12 @@ redis:
   host: "localhost"
   port: 6379
   db: 0
-  direction_ttl: 3000
-  liquidation_ttl: 1800
+  analysis_timeframe: "4h"        # Configurable timeframe for Service A & B
+  analysis_interval_seconds: 600  # Configurable interval for Service A & B (default: 10 min)
+  execution_interval_seconds: 180 # Configurable interval for Service C (default: 3 min)
+  direction_ttl: 30000           # Configurable TTL for direction data (default: 5 min)
+  liquidation_ttl: 180000         # Configurable TTL for liquidation zones (default: 30 min)
+  validation_candles: 70         # Configurable number of candles for analysis
 ```
 
 ## 🧪 Validation & Testing
@@ -223,7 +228,7 @@ python scripts/monitor_services.py
 ### Service A Endpoints
 - **Direction Analysis**: Analyzes market structure and publishes direction
 - **Redis Keys**: `smc:direction:{symbol}` with direction data
-- **Update Frequency**: Every 10 minutes
+- **Update Frequency**: Configurable interval (default: 10 minutes, via `redis.analysis_interval_seconds`)
 
 ### Service B Endpoints
 - **POI Zone Detection**: Finds BOS and FVG zones
@@ -233,7 +238,7 @@ python scripts/monitor_services.py
 ### Service C Endpoints
 - **Pattern Execution**: Monitors zones and executes trades
 - **Dependencies**: Requires zone data from Service B
-- **Execution Frequency**: Every 60 seconds
+- **Execution Frequency**: Configurable interval (default: 3 minutes, via `redis.execution_interval_seconds`)
 
 ## 🔒 Security & Risk Management
 

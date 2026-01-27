@@ -42,10 +42,13 @@ The system consists of three independent microservices communicating via Redis:
 │   SERVICE A         │     │   SERVICE B         │     │   SERVICE C         │
 │   Direction         │────▶│   Liquidation       │────▶│   Execution         │
 │                     │     │                     │     │                     │
-│ • 30m candles       │     │ • 30m candles       │     │ • 15m candles       │
-│ • 120 candle window │     │ • POI zones         │     │ • Pattern detection │
-│ • DTD algorithm     │     │ • FVG detection     │     │ • Order execution   │
-│ • Every 10 min      │     │ • Every 10 min      │     │ • Every 1 min       │
+│ • Configurable      │     │ • Configurable      │     │ • Configurable      │
+│   timeframe candles │     │   timeframe candles │     │   execution         │
+│ • N candle window   │     │ • POI zones         │     │   timeframe candles │
+│ • DTD algorithm     │     │ • FVG detection     │     │ • Pattern detection │
+│ • Configurable      │     │ • Configurable      │     │ • Order execution   │
+│   interval          │     │   interval          │     │ • Configurable      │
+│                     │     │                     │     │   interval          │
 └─────────────────────┘     └─────────────────────┘     └─────────────────────┘
          │                           │                           │
          └───────────────────────────┴───────────────────────────┘
@@ -65,9 +68,9 @@ The system consists of three independent microservices communicating via Redis:
 
 | Service | Timeframe | Interval | Input | Output |
 |---------|-----------|----------|-------|--------|
-| **A: Direction** | 30m | 10 min | Raw candles | Direction + Filtered swings |
-| **B: Liquidation** | 30m | 10 min | Direction data | POI zones + FVG zones |
-| **C: Execution** | 15m | 1 min | POI zones | Trade orders |
+| **A: Direction** | Configurable (default: 4h) | Configurable (default: 10 min) | Raw candles | Direction + Filtered swings |
+| **B: Liquidation** | Configurable (default: 4h) | Configurable (default: 10 min) | Direction data | POI zones + FVG zones |
+| **C: Execution** | Configurable (default: 15m) | Configurable (default: 3 min) | POI zones | Trade orders |
 
 ---
 
@@ -186,7 +189,8 @@ Instead of counting patterns (HH/HL/LL/LH), DTD measures the **slope** of price 
 │ STEP 1: DETECT RAW SWING POINTS                                                │
 ├────────────────────────────────────────────────────────────────────────────────┤
 │                                                                                │
-│   Input: 120 candles of 30-minute data                                         │
+│   Input: N candles of configurable timeframe data (configured via              │
+│          redis.validation_candles and redis.analysis_timeframe)              │
 │   Output: List of swing_highs, List of swing_lows                              │
 │                                                                                │
 │   swing_highs = [(idx1, price1), (idx2, price2), ...]                          │
@@ -232,11 +236,10 @@ Instead of counting patterns (HH/HL/LL/LH), DTD measures the **slope** of price 
 │                                                                                │
 │   delta_per_hour = delta_per_candle / candle_time_hours                        │
 │                                                                                │
-│   For 30-minute candles: candle_time_hours = 0.5                               │
-│   delta_per_hour = 0.2432% / 0.5 = 0.4864% per hour                            │
-│                                                                                │
-│   This normalizes across different timeframes:                                 │
+│   The candle_time_hours is configured via redis.candle_time_hours            │
+│   and matches the analysis timeframe. Examples:                                │
 │   - 15m candles: candle_time_hours = 0.25                                      │
+│   - 30m candles: candle_time_hours = 0.5                                      │
 │   - 1h candles: candle_time_hours = 1.0                                        │
 │   - 4h candles: candle_time_hours = 4.0                                        │
 │                                                                                │
@@ -290,10 +293,11 @@ Instead of counting patterns (HH/HL/LL/LH), DTD measures the **slope** of price 
 
 | Parameter | Config Path | Default | Description |
 |-----------|-------------|---------|-------------|
-| `candle_time_hours` | `redis.candle_time_hours` | 0.5 | Duration of one candle in hours (30m = 0.5h) |
-| `dtd_threshold_per_hour` | `redis.dtd_threshold_per_hour` | 0.05 | Minimum % change per hour for trend classification |
+| `candle_time_hours` | `redis.candle_time_hours` | 4.0 | Duration of one candle in hours (matches analysis_timeframe) |
+| `dtd_threshold_per_hour` | `redis.dtd_threshold_per_hour` | 0.005 | Minimum % change per hour for trend classification |
 | `min_swing_count` | `redis.min_swing_count` | 2 | Min valid swing highs AND lows required for bullish/bearish |
-| `validation_candles` | `redis.validation_candles` | 70 | Number of candles to analyze (70 × 30m = 35 hours) |
+| `validation_candles` | `redis.validation_candles` | 70 | Number of candles to analyze (N candles × timeframe duration) |
+| `analysis_timeframe` | `redis.analysis_timeframe` | "4h" | Timeframe for market structure analysis (Service A & B) |
 
 #### Minimum Swing Count Validation
 
@@ -542,8 +546,8 @@ Service A publishes direction data with key format: `smc:direction:{symbol}`
   "symbol": "BTCUSDT",
   "direction": "bullish",
   "timestamp": "2026-01-25T12:00:00Z",
-  "timeframe": "30m",
-  "candles_analyzed": 120,
+  "timeframe": "4h",
+  "candles_analyzed": 70,
   "filtered_highs": [
     {"index": 10, "price": 42500.0},
     {"index": 25, "price": 43200.0},
@@ -1895,9 +1899,14 @@ All shared analysis logic resides in `src/bot/core/`:
 
 ```yaml
 redis:
-  candle_time_hours: 0.5          # Candle duration (30m = 0.5h)
-  dtd_threshold_per_hour: 0.05    # ±0.05% threshold for trend
-  validation_candles: 120         # Analysis window (120 × 30m = 60h)
+  analysis_timeframe: "4h"        # Timeframe for market structure analysis (configurable)
+  candle_time_hours: 4.0          # Candle duration (matches analysis_timeframe, configurable)
+  dtd_threshold_per_hour: 0.005  # Threshold for trend classification (configurable)
+  validation_candles: 70          # Number of candles to analyze (configurable)
+  analysis_interval_seconds: 600  # Service A & B execution interval (configurable)
+  execution_interval_seconds: 180 # Service C execution interval (configurable)
+  direction_ttl: 30000           # TTL for direction data in seconds (configurable)
+  liquidation_ttl: 180000        # TTL for liquidation zone data in seconds (configurable)
 ```
 
 ### Pattern Detection Parameters
@@ -1905,15 +1914,17 @@ redis:
 ```yaml
 strategy:
   smart_money_execution:
-    candles_required: 10              # Total candles to fetch
-    analysis_candles: 8               # Candles for analysis
-    pattern_detection_lookback: 3     # Candles to scan for patterns
-    strong_wick_ratio: 0.35           # Strong wick ratio for Candle A
-    confirmation_margin_percent: 0.0015  # 0.15% confirmation buffer
-    wick_respect_tolerance: 0.0       # Tolerance for wick validation
-    zone_breakout_confirmation_enabled: true  # Enable/disable Step 4: Zone breakout confirmation
-    execution_timeframe: "15m"        # Execution timeframe
-    trade_amount_usdt: 50.0           # Position size in USDT
+    candles_required: 10              # Total candles to fetch (configurable)
+    analysis_candles: 8               # Candles for analysis (configurable)
+    pattern_detection_lookback: 3     # Candles to scan for patterns (configurable)
+    strong_wick_ratio: 0.35           # Strong wick ratio for Candle A (configurable)
+    wick_respect_candles: 10          # Number of candles BEFORE Candle A that must respect swing level (configurable)
+    confirmation_margin_percent: 0.0015  # Confirmation buffer (configurable)
+    wick_respect_tolerance: 0.0       # Tolerance for wick validation (configurable)
+    zone_breakout_confirmation_enabled: false  # Enable/disable Step 4 (configurable)
+    execution_timeframe: "15m"        # Execution timeframe (configurable: 5m, 15m, 30m, etc.)
+    trade_amount_usdt: 10.0           # Position size in USDT (configurable)
+    sl_type: "behind_candle"          # Stop loss type: "behind_candle" or "liquidity_zone" (configurable)
 ```
 
 ### Risk Management Parameters
@@ -1936,13 +1947,15 @@ risk_management:
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-│ PHASE 1: MARKET STRUCTURE ANALYSIS (Service A - Every 10 minutes)                       │
+│ PHASE 1: MARKET STRUCTURE ANALYSIS (Service A - Configurable interval)                 │
 ├─────────────────────────────────────────────────────────────────────────────────────────┤
 │                                                                                         │
 │  ┌───────────────────┐                                                                  │
 │  │ CoinDCX API       │                                                                  │
 │  │ GET /candles      │                                                                  │
-│  │ 30m × 120 candles │                                                                  │
+│  │ Configurable      │                                                                  │
+│  │ timeframe × N     │                                                                  │
+│  │ candles           │                                                                  │
 │  └─────────┬─────────┘                                                                  │
 │            │                                                                            │
 │            ▼                                                                            │
@@ -1957,11 +1970,11 @@ risk_management:
 │            ▼                                                                            │
 │  ┌─────────────────────────────────────────────────────────────────────────────────┐   │
 │  │                         DTD CALCULATION                                          │   │
-│  │  analyze_market_structure(df, candle_time=0.5, threshold=0.05)                   │   │
+│  │  analyze_market_structure(df, candle_time=config, threshold=config)              │   │
 │  │  ├── start = first swing low                                                     │   │
 │  │  ├── end = last swing high                                                       │   │
 │  │  ├── delta_per_candle = (end-start)/start × 100 / span                           │   │
-│  │  ├── delta_per_hour = delta_per_candle / 0.5                                     │   │
+│  │  ├── delta_per_hour = delta_per_candle / candle_time_hours                       │   │
 │  │  └── direction = bullish|bearish|ranged                                          │   │
 │  └─────────────────────────────────────────────────────────────────────────────────┘   │
 │            │                                                                            │
@@ -1980,13 +1993,13 @@ risk_management:
 │  ┌───────────────────┐                                                                  │
 │  │ Redis SETEX       │                                                                  │
 │  │ smc:direction:SYM │                                                                  │
-│  │ TTL: 3000s        │                                                                  │
+│  │ TTL: Configurable (redis.direction_ttl, default: 30000s)                            │
 │  └───────────────────┘                                                                  │
 │                                                                                         │
 └─────────────────────────────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-│ PHASE 2: LIQUIDATION ZONE ANALYSIS (Service B - Every 10 minutes)                       │
+│ PHASE 2: LIQUIDATION ZONE ANALYSIS (Service B - Configurable interval)                 │
 ├─────────────────────────────────────────────────────────────────────────────────────────┤
 │                                                                                         │
 │  ┌───────────────────┐                                                                  │
@@ -2027,13 +2040,13 @@ risk_management:
 │  ┌───────────────────┐                                                                  │
 │  │ Redis SETEX       │                                                                  │
 │  │ smc:liquidation:SYM│                                                                 │
-│  │ TTL: 1800s        │                                                                  │
+│  │ TTL: Configurable (redis.liquidation_ttl, default: 180000s)                          │
 │  └───────────────────┘                                                                  │
 │                                                                                         │
 └─────────────────────────────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-│ PHASE 3: TRADE EXECUTION (Service C - Every 1 minute)                                   │
+│ PHASE 3: TRADE EXECUTION (Service C - Configurable interval)                            │
 ├─────────────────────────────────────────────────────────────────────────────────────────┤
 │                                                                                         │
 │  ┌───────────────────┐                                                                  │
@@ -2046,7 +2059,10 @@ risk_management:
 │  ┌───────────────────┐                                                                  │
 │  │ CoinDCX API       │                                                                  │
 │  │ GET /candles      │                                                                  │
-│  │ 15m × 10 candles  │                                                                  │
+│  │ Configurable      │                                                                  │
+│  │ execution         │                                                                  │
+│  │ timeframe × N     │                                                                  │
+│  │ candles           │                                                                  │
 │  └─────────┬─────────┘                                                                  │
 │            │                                                                            │
 │            ▼                                                                            │
