@@ -75,16 +75,12 @@ class ExecutionService:
             "pattern_detection_lookback", 4
         )
         # Wick validation applied to previous N candles + failed auction check
-        self.min_wick_ratio = smc_config.get("min_wick_ratio", 0.2)
         self.strong_wick_ratio = smc_config.get(
             "strong_wick_ratio", 0.3
         )  # Strong wick ratio for Candle A (30% of range)
         self.wick_respect_candles = smc_config.get(
             "wick_respect_candles", 10
         )  # Number of candles BEFORE Candle A that must respect swing level
-        self.failed_auction_candles = smc_config.get(
-            "failed_auction_candles", 3
-        )  # Number of candles from LATEST going back that must respect swing level
 
         # Displacement Candle Pattern config
         self.displacement_enabled = smc_config.get("displacement_enabled", True)
