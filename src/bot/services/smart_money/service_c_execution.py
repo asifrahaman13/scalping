@@ -86,24 +86,8 @@ class ExecutionService:
             "wick_respect_ratio", 0.5
         )  # Ratio of wick for respect level (0.5 = 50%). Steps 2 & 3 use this.
 
-        # Displacement Candle Pattern config
-        self.displacement_enabled = smc_config.get("displacement_enabled", True)
-        self.displacement_scan_candles = smc_config.get(
-            "displacement_scan_candles", 5
-        )  # How many recent candles to scan for pattern
-        self.displacement_engulf_candles = smc_config.get(
-            "displacement_engulf_candles", 3
-        )  # How many previous candles must be engulfed
-        self.displacement_atr_period = smc_config.get("displacement_atr_period", 14)
-        self.displacement_atr_multiplier = smc_config.get(
-            "displacement_atr_multiplier", 1.5
-        )  # Body must be >= ATR × 1.5 (50% above average)
-        self.displacement_zone_tolerance = smc_config.get(
-            "displacement_zone_tolerance", 0.0025
-        )  # 0.25% tolerance for proximity to zone
-        self.displacement_min_close_distance = smc_config.get(
-            "displacement_min_close_distance", 0.002
-        )
+        # Displacement Candle Pattern (legacy, disabled by default – entry type removed)
+        self.displacement_enabled = False
 
         # Breakout Candle: Zone-touch + close-through (simple breakout-confirmation entry)
         self.breakout_candle_enabled = smc_config.get("breakout_candle_enabled", False)
@@ -121,6 +105,12 @@ class ExecutionService:
         )
         self.breakout_candle_min_body_ratio = float(
             smc_config.get("breakout_candle_min_body_ratio", 0.8)
+        )
+        self.breakout_candle_respect_candles = int(
+            smc_config.get("breakout_candle_respect_candles", 3)
+        )
+        self.breakout_candle_respect_tolerance = float(
+            smc_config.get("breakout_candle_respect_tolerance", 0.0015)
         )
 
         # Stop Loss Configuration
@@ -335,7 +325,7 @@ class ExecutionService:
             return data
         except Exception as e:
             raise ValueError(f"Failed to load config from {self.config_path}: {e}")
-            return {}
+         
 
     def _setup_api(self) -> None:
         """Setup CoinDCX API with credentials from environment."""
@@ -480,16 +470,23 @@ class ExecutionService:
                 f"[{symbol}] Step 1a PASSED: Strong lower wick ({lower_wick_ratio:.3f} >= {self.strong_wick_ratio})"
             )
 
-            # Step 1b: Candle A body must NOT be below support zone
-            candle_a_close = candle_a["close"]
-            if candle_a_close < poi_low:
+            # Step 1b: Rejection geometry - body OUTSIDE zone, wick INTO zone
+            body_low = min(candle_a["open"], candle_a["close"])
+            body_high = max(candle_a["open"], candle_a["close"])
+
+            # For bullish reversal at a SUPPORT zone [poi_low, poi_high]:
+            # - Body must be entirely ABOVE the zone (no body inside) → body_low >= poi_high
+            # - Lower wick must touch INSIDE the zone → low ∈ [poi_low, poi_high]
+            if body_low < poi_high or not (poi_low <= candle_a["low"] <= poi_high):
                 self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 1b (Body Position): close {candle_a_close:.6f} < zone low {poi_low:.6f}"
+                    f"[{symbol}] Pattern FAILED at Step 1b (Body/Wick Position, bullish): "
+                    f"body_low={body_low:.6f}, zone=[{poi_low:.6f},{poi_high:.6f}], "
+                    f"low={candle_a['low']:.6f} (body must be above zone, wick inside zone)"
                 )
                 return None
 
             self.logger.debug(
-                f"[{symbol}] Step 1b PASSED: Candle A close {candle_a_close:.6f} >= zone low {poi_low:.6f}"
+                f"[{symbol}] Step 1b PASSED (bullish): body above zone, wick inside zone"
             )
 
             # Step 2: Swing validation - previous N candles must respect swing level
@@ -509,11 +506,15 @@ class ExecutionService:
                 f"[{symbol}] Swing level: {candle_a['low']:.6f}, {wick_pct}% wick level: {wick_respect_level:.6f}"
             )
 
+            tolerance = float(self.wick_respect_tolerance)
+            effective_level = wick_respect_level * (1 - tolerance)
+
             for check_idx in range(lookback_start, candle_a_idx):
                 check_candle = df.iloc[check_idx]
-                if check_candle["low"] < wick_respect_level:
+                if check_candle["low"] < effective_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks {wick_pct}% wick level ({check_candle['low']:.6f} < {wick_respect_level:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks {wick_pct}% wick level "
+                        f"({check_candle['low']:.6f} < effective level {effective_level:.6f})"
                     )
                     return None
 
@@ -532,11 +533,15 @@ class ExecutionService:
                 f"[{symbol}] {wick_pct}% wick level: {wick_respect_level:.6f}"
             )
 
+            tolerance = float(self.wick_respect_tolerance)
+            effective_level = wick_respect_level * (1 - tolerance)
+
             for check_idx in range(candle_a_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
-                if check_candle["low"] < wick_respect_level:
+                if check_candle["low"] < effective_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke {wick_pct}% wick level ({check_candle['low']:.6f} < {wick_respect_level:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke {wick_pct}% wick level "
+                        f"({check_candle['low']:.6f} < effective level {effective_level:.6f})"
                     )
                     return None
 
@@ -623,16 +628,23 @@ class ExecutionService:
                 f"[{symbol}] Step 1a PASSED: Strong upper wick ({upper_wick_ratio:.3f} >= {self.strong_wick_ratio})"
             )
 
-            # Step 1b: Candle A body must NOT be above resistance zone
-            candle_a_close = candle_a["close"]
-            if candle_a_close > poi_high:
+            # Step 1b: Rejection geometry - body OUTSIDE zone, wick INTO zone
+            body_low = min(candle_a["open"], candle_a["close"])
+            body_high = max(candle_a["open"], candle_a["close"])
+
+            # For bearish reversal at a RESISTANCE zone [poi_low, poi_high]:
+            # - Body must be entirely BELOW the zone (no body inside) → body_high <= poi_low
+            # - Upper wick must touch INSIDE the zone → high ∈ [poi_low, poi_high]
+            if body_high > poi_low or not (poi_low <= candle_a["high"] <= poi_high):
                 self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 1b (Body Position): close {candle_a_close:.6f} > zone high {poi_high:.6f}"
+                    f"[{symbol}] Pattern FAILED at Step 1b (Body/Wick Position, bearish): "
+                    f"body_high={body_high:.6f}, zone=[{poi_low:.6f},{poi_high:.6f}], "
+                    f"high={candle_a['high']:.6f} (body must be below zone, wick inside zone)"
                 )
                 return None
 
             self.logger.debug(
-                f"[{symbol}] Step 1b PASSED: Candle A close {candle_a_close:.6f} <= zone high {poi_high:.6f}"
+                f"[{symbol}] Step 1b PASSED (bearish): body below zone, wick inside zone"
             )
 
             # Step 2: Swing validation - previous N candles must respect wick level
@@ -652,11 +664,15 @@ class ExecutionService:
                 f"[{symbol}] Swing level: {candle_a['high']:.6f}, {wick_pct}% wick level: {wick_respect_level:.6f}"
             )
 
+            tolerance = float(self.wick_respect_tolerance)
+            effective_level = wick_respect_level * (1 + tolerance)
+
             for check_idx in range(lookback_start, candle_a_idx):
                 check_candle = df.iloc[check_idx]
-                if check_candle["high"] > wick_respect_level:
+                if check_candle["high"] > effective_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks {wick_pct}% wick level ({check_candle['high']:.6f} > {wick_respect_level:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 2: Candle {check_idx} breaks {wick_pct}% wick level "
+                        f"({check_candle['high']:.6f} > effective level {effective_level:.6f})"
                     )
                     return None
 
@@ -675,11 +691,15 @@ class ExecutionService:
                 f"[{symbol}] {wick_pct}% wick level: {wick_respect_level:.6f}"
             )
 
+            tolerance = float(self.wick_respect_tolerance)
+            effective_level = wick_respect_level * (1 + tolerance)
+
             for check_idx in range(candle_a_idx + 1, check_end_idx):
                 check_candle = df.iloc[check_idx]
-                if check_candle["high"] > wick_respect_level:
+                if check_candle["high"] > effective_level:
                     self.logger.debug(
-                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke {wick_pct}% wick level ({check_candle['high']:.6f} > {wick_respect_level:.6f})"
+                        f"[{symbol}] Pattern FAILED at Step 3: Candle {check_idx} broke {wick_pct}% wick level "
+                        f"({check_candle['high']:.6f} > effective level {effective_level:.6f})"
                     )
                     return None
 
@@ -755,352 +775,7 @@ class ExecutionService:
 
         return sum(ranges) / len(ranges)
 
-    def _check_displacement_candle(
-        self,
-        candle,
-        direction: str,
-        df,
-        symbol: str,
-        poi_low: float,
-        poi_high: float,
-    ):
-        """Check if a candle is a valid displacement candle for entry.
-
-        Displacement Candle Pattern:
-        - A strong candle (body >= ATR × multiplier, i.e. 50%+ above average)
-        - Close to or at the POI zone (with tolerance)
-        - Low/High must NOT go beyond the zone
-        - Closes outside the zone in the favorable direction
-
-        Bullish: Low near/at support zone (not below it), closes above zone
-        Bearish: High near/at resistance zone (not above it), closes below zone
-        """
-        candle_idx = df.index.get_loc(candle.name)
-
-        # Calculate body size
-        body_size = abs(candle["close"] - candle["open"])
-
-        # Calculate ATR based on full candle range (high - low) of last N candles
-        range_atr = self._calculate_range_atr(df, self.displacement_atr_period)
-        min_body_required = range_atr * self.displacement_atr_multiplier
-
-        if direction == "bullish":
-            self.logger.debug(
-                f"[{symbol}] Checking DISPLACEMENT candle at idx {candle_idx} for BULLISH entry"
-            )
-
-            # Must be a bullish candle
-            if candle["close"] <= candle["open"]:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: Not a bullish candle"
-                )
-                return None
-
-            # Check strong move (body >= ATR × multiplier)
-            if body_size < min_body_required:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: Body {body_size:.6f} < required {min_body_required:.6f} (range_ATR={range_atr:.6f} × {self.displacement_atr_multiplier})"
-                )
-                return None
-
-            self.logger.debug(
-                f"[{symbol}] Displacement Step 1 PASSED: Strong body {body_size:.6f} >= {min_body_required:.6f}"
-            )
-
-            # Check engulfing: close must be above ALL highs of previous N candles
-            engulf_count = self.displacement_engulf_candles
-            if candle_idx >= engulf_count:
-                for i in range(1, engulf_count + 1):
-                    prev_candle = df.iloc[candle_idx - i]
-                    if candle["close"] <= prev_candle["high"]:
-                        self.logger.debug(
-                            f"[{symbol}] Displacement FAILED: Close {candle['close']:.6f} not above prev candle {candle_idx - i} high {prev_candle['high']:.6f}"
-                        )
-                        return None
-
-                self.logger.debug(
-                    f"[{symbol}] Displacement Step 1b PASSED: Close engulfs all {engulf_count} previous candles highs"
-                )
-
-            # Low must NOT go below the zone (poi_low)
-            if candle["low"] < poi_low:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: Low {candle['low']:.6f} went BELOW zone low {poi_low:.6f}"
-                )
-                return None
-
-            # Low must be within tolerance of zone high (can be slightly above zone)
-            max_low_level = poi_high * (1 + self.displacement_zone_tolerance)
-            if candle["low"] > max_low_level:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: Low {candle['low']:.6f} too far from zone (max: {max_low_level:.6f}, tolerance: {self.displacement_zone_tolerance * 100:.2f}%)"
-                )
-                return None
-
-            self.logger.debug(
-                f"[{symbol}] Displacement Step 2 PASSED: Low {candle['low']:.6f} within zone proximity [{poi_low:.6f}, {max_low_level:.6f}]"
-            )
-
-            # Close must be above the zone
-            min_close_level = poi_high * (1 + self.displacement_min_close_distance)
-            if candle["close"] <= min_close_level:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: Close {candle['close']:.6f} not above zone + margin {min_close_level:.6f}"
-                )
-                return None
-
-            self.logger.debug(
-                f"[{symbol}] DISPLACEMENT CANDLE DETECTED - BULLISH: body={body_size:.6f}, low={candle['low']:.6f}, close={candle['close']:.6f}"
-            )
-
-            # Step 3: 50% Range Respect - ALL candles after displacement candle must respect 50% of its range
-            # Include the developing candle (latest candle) in the validation
-            displacement_candle_range = candle["high"] - candle["low"]
-            range_50_level = candle["low"] + (displacement_candle_range * 0.5)
-            check_end_idx = len(df)  # Include latest candle (developing candle)
-
-            self.logger.debug(
-                f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), including developing candle"
-            )
-            self.logger.debug(
-                f"[{symbol}] Displacement candle range: {displacement_candle_range:.6f}, 50% range level: {range_50_level:.6f}"
-            )
-
-            for check_idx in range(candle_idx + 1, check_end_idx):
-                check_candle = df.iloc[check_idx]
-                # Must respect 50% of the range (not go below 50% range level)
-                if check_candle["low"] < range_50_level:
-                    self.logger.debug(
-                        f"[{symbol}] Displacement FAILED at Step 3: Candle {check_idx} broke 50% range level ({check_candle['low']:.6f} < {range_50_level:.6f})"
-                    )
-                    return None
-
-            self.logger.debug(
-                f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (including developing candle)"
-            )
-
-            # SL at bottom of displacement candle (with buffer)
-            pattern_sl = candle["low"]
-
-            return {
-                "direction": "long",
-                "pattern_type": "displacement",
-                "pattern_sl_price": pattern_sl,
-                "displacement_candle": {
-                    "timestamp": str(candle.name),
-                    "open": float(candle["open"]),
-                    "high": float(candle["high"]),
-                    "low": float(candle["low"]),
-                    "close": float(candle["close"]),
-                    "volume": float(candle["volume"]),
-                    "body_size": float(body_size),
-                    "range_atr": float(range_atr),
-                },
-                "pattern_candle": {
-                    "timestamp": str(candle.name),
-                    "open": float(candle["open"]),
-                    "high": float(candle["high"]),
-                    "low": float(candle["low"]),
-                    "close": float(candle["close"]),
-                    "volume": float(candle["volume"]),
-                },
-            }
-
-        elif direction == "bearish":
-            self.logger.debug(
-                f"[{symbol}] Checking DISPLACEMENT candle at idx {candle_idx} for BEARISH entry"
-            )
-
-            # Must be a bearish candle
-            if candle["close"] >= candle["open"]:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: Not a bearish candle"
-                )
-                return None
-
-            # Check strong move (body >= ATR × multiplier)
-            if body_size < min_body_required:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: Body {body_size:.6f} < required {min_body_required:.6f} (range_ATR={range_atr:.6f} × {self.displacement_atr_multiplier})"
-                )
-                return None
-
-            self.logger.debug(
-                f"[{symbol}] Displacement Step 1 PASSED: Strong body {body_size:.6f} >= {min_body_required:.6f}"
-            )
-
-            # Check engulfing: close must be below ALL lows of previous N candles
-            engulf_count = self.displacement_engulf_candles
-            if candle_idx >= engulf_count:
-                for i in range(1, engulf_count + 1):
-                    prev_candle = df.iloc[candle_idx - i]
-                    if candle["close"] >= prev_candle["low"]:
-                        self.logger.debug(
-                            f"[{symbol}] Displacement FAILED: Close {candle['close']:.6f} not below prev candle {candle_idx - i} low {prev_candle['low']:.6f}"
-                        )
-                        return None
-
-                self.logger.debug(
-                    f"[{symbol}] Displacement Step 1b PASSED: Close engulfs all {engulf_count} previous candles lows"
-                )
-
-            # High must NOT go above the zone (poi_high)
-            if candle["high"] > poi_high:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: High {candle['high']:.6f} went ABOVE zone high {poi_high:.6f}"
-                )
-                return None
-
-            # High must be within tolerance of zone low (can be slightly below zone)
-            min_high_level = poi_low * (1 - self.displacement_zone_tolerance)
-            if candle["high"] < min_high_level:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: High {candle['high']:.6f} too far from zone (min: {min_high_level:.6f}, tolerance: {self.displacement_zone_tolerance * 100:.2f}%)"
-                )
-                return None
-
-            self.logger.debug(
-                f"[{symbol}] Displacement Step 2 PASSED: High {candle['high']:.6f} within zone proximity [{min_high_level:.6f}, {poi_high:.6f}]"
-            )
-
-            # Close must be below the zone
-            max_close_level = poi_low * (1 - self.displacement_min_close_distance)
-            if candle["close"] >= max_close_level:
-                self.logger.debug(
-                    f"[{symbol}] Displacement FAILED: Close {candle['close']:.6f} not below zone - margin {max_close_level:.6f}"
-                )
-                return None
-
-            self.logger.debug(
-                f"[{symbol}] DISPLACEMENT CANDLE DETECTED - BEARISH: body={body_size:.6f}, high={candle['high']:.6f}, close={candle['close']:.6f}"
-            )
-
-            # Step 3: 50% Range Respect - ALL candles after displacement candle must respect 50% of its range
-            # Include the developing candle (latest candle) in the validation
-            displacement_candle_range = candle["high"] - candle["low"]
-            range_50_level = candle["high"] - (displacement_candle_range * 0.5)
-            check_end_idx = len(df)  # Include latest candle (developing candle)
-
-            self.logger.debug(
-                f"[{symbol}] Displacement Step 3: Checking candles AFTER displacement candle (idx {candle_idx + 1} to {check_end_idx - 1}), including developing candle"
-            )
-            self.logger.debug(
-                f"[{symbol}] Displacement candle range: {displacement_candle_range:.6f}, 50% range level: {range_50_level:.6f}"
-            )
-
-            for check_idx in range(candle_idx + 1, check_end_idx):
-                check_candle = df.iloc[check_idx]
-                # Must respect 50% of the range (not go above 50% range level)
-                if check_candle["high"] > range_50_level:
-                    self.logger.debug(
-                        f"[{symbol}] Displacement FAILED at Step 3: Candle {check_idx} broke 50% range level ({check_candle['high']:.6f} > {range_50_level:.6f})"
-                    )
-                    return None
-
-            self.logger.debug(
-                f"[{symbol}] Displacement Step 3 PASSED: All candles after displacement candle respect 50% range level (including developing candle)"
-            )
-
-            # SL at top of displacement candle (with buffer)
-            pattern_sl = candle["high"]
-
-            return {
-                "direction": "short",
-                "pattern_type": "displacement",
-                "pattern_sl_price": pattern_sl,
-                "displacement_candle": {
-                    "timestamp": str(candle.name),
-                    "open": float(candle["open"]),
-                    "high": float(candle["high"]),
-                    "low": float(candle["low"]),
-                    "close": float(candle["close"]),
-                    "volume": float(candle["volume"]),
-                    "body_size": float(body_size),
-                    "range_atr": float(range_atr),
-                },
-                "pattern_candle": {
-                    "timestamp": str(candle.name),
-                    "open": float(candle["open"]),
-                    "high": float(candle["high"]),
-                    "low": float(candle["low"]),
-                    "close": float(candle["close"]),
-                    "volume": float(candle["volume"]),
-                },
-            }
-
-        return None
-
-    def _detect_displacement_pattern_in_zone(
-        self,
-        df: pd.DataFrame,
-        direction: str,
-        poi_low: float,
-        poi_high: float,
-        symbol: str,
-    ) -> Optional[Dict]:
-        """
-        Detect displacement candle pattern within a specific POI zone.
-
-        Scans the last N candles for a strong displacement candle that:
-        - Cuts through the POI zone
-        - Closes outside the zone in the favorable direction
-
-        Args:
-            df: DataFrame with candle data
-            direction: "bullish" or "bearish" from Service A
-            poi_low: Lower boundary of POI zone
-            poi_high: Upper boundary of POI zone
-            symbol: Trading pair symbol
-
-        Returns:
-            Dict with pattern details or None
-        """
-        if not self.displacement_enabled:
-            return None
-
-        self.logger.debug(
-            f"[{symbol}] Displacement pattern detection: direction={direction}, zone=[{poi_low:.6f}, {poi_high:.6f}]"
-        )
-
-        if len(df) < 3:
-            return None
-
-        try:
-            # Check last N candles for displacement pattern
-            # Skip the developing candle (-1) AND immediate previous candle (-2) - start from -3
-            scan_count = min(self.displacement_scan_candles, len(df) - 3)
-
-            self.logger.debug(
-                f"[{symbol}] Checking last {scan_count} candles for displacement pattern (skipping developing candle and immediate previous candle)"
-            )
-
-            for i in range(
-                3, scan_count + 3
-            ):  # Start from -3 (skip -1 and -2), go back scan_count candles
-                candle = df.iloc[-i]
-
-                self.logger.debug(
-                    f"[{symbol}] Checking candle {-i}: O={candle['open']:.6f} H={candle['high']:.6f} L={candle['low']:.6f} C={candle['close']:.6f}"
-                )
-
-                result = self._check_displacement_candle(
-                    candle, direction, df, symbol, poi_low, poi_high
-                )
-
-                if result:
-                    self.logger.debug(
-                        f"[{symbol}] Displacement pattern FOUND at candle {-i}"
-                    )
-                    return result
-
-            self.logger.debug(
-                f"[{symbol}] No displacement pattern found in last {scan_count} candles"
-            )
-            return None
-
-        except Exception as e:
-            self.logger.debug(f"Error detecting displacement pattern: {e}")
-            return None
+   
 
     def _detect_breakout_candle_in_zone(
         self,
@@ -1175,6 +850,43 @@ class ExecutionService:
                             f"(body={body_size:.6f}, range={candle_range:.6f})"
                         )
                         continue
+
+                # Respect filter: N candles BEFORE breakout must respect zone boundary
+                respect_n = max(0, self.breakout_candle_respect_candles)
+                closed_idx = closed_df.index.get_loc(candle.name)
+                if respect_n > 0:
+                    if closed_idx < respect_n:
+                        self.logger.debug(
+                            f"[{symbol}] BreakoutCandle FAILED respect filter: not enough prior candles "
+                            f"(have {closed_idx}, need {respect_n})"
+                        )
+                        continue
+
+                    prior_start = closed_idx - respect_n
+                    prior_slice = closed_df.iloc[prior_start:closed_idx]
+
+                    if market_direction == "bullish":
+                        # Support zone: prior upper wicks must NOT cross above zone high (with small tolerance)
+                        respect_level = poi_high * (
+                            1 + self.breakout_candle_respect_tolerance
+                        )
+                        if (prior_slice["high"] > respect_level).any():
+                            self.logger.debug(
+                                f"[{symbol}] BreakoutCandle FAILED respect filter (bullish): "
+                                f"some prior highs > respect_level {respect_level:.6f}"
+                            )
+                            continue
+                    elif market_direction == "bearish":
+                        # Resistance zone: prior lower wicks must NOT cross below zone low (with small tolerance)
+                        respect_level = poi_low * (
+                            1 - self.breakout_candle_respect_tolerance
+                        )
+                        if (prior_slice["low"] < respect_level).any():
+                            self.logger.debug(
+                                f"[{symbol}] BreakoutCandle FAILED respect filter (bearish): "
+                                f"some prior lows < respect_level {respect_level:.6f}"
+                            )
+                            continue
 
                 # Touch zone (including wicks): candle range overlaps zone range
                 touches_zone = (candle_low <= poi_high) and (candle_high >= poi_low)
@@ -2217,15 +1929,6 @@ class ExecutionService:
                         self.logger.debug(
                             f"[{symbol}] No swing point pattern, trying next..."
                         )
-
-                # Try Pattern 3: Displacement Candle Pattern (if enabled and no pattern yet)
-                if (
-                    not pattern or pattern.get("direction") is None
-                ) and self.displacement_enabled:
-                    self.logger.debug(f"[{symbol}] Trying displacement pattern...")
-                    pattern = self._detect_displacement_pattern_in_zone(
-                        df_analysis, direction, poi_low, poi_high, symbol
-                    )
 
                 if pattern and pattern.get("direction") is not None:
                     # Add comprehensive zone information to pattern
