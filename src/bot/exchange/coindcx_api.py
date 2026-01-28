@@ -17,7 +17,6 @@ import hashlib
 import time
 import json
 import os
-import math
 from typing import List, Optional, Dict, Any
 import pandas as pd
 
@@ -335,14 +334,12 @@ class CoinDCXAPI:
                 instrument = market_info.get("instrument", {})
                 if "price_increment" in instrument:
                     price_increment = float(instrument["price_increment"])
-                    # Convert price_increment to decimal places (handles scientific notation e.g. 1e-06)
-                    # e.g., 0.001 = 3, 0.0001 = 4, 1e-06 = 6
+                    # Convert price_increment to decimal places
+                    # e.g., 0.001 = 3 decimal places, 0.0001 = 4 decimal places
                     if price_increment >= 1.0:
                         precision = 0
-                    elif price_increment <= 0:
-                        precision = 8  # fallback for invalid increment
                     else:
-                        precision = max(1, math.ceil(-math.log10(price_increment)))
+                        precision = len(str(price_increment).split(".")[-1].rstrip("0"))
                     self.logger.debug(
                         f"Using futures price_increment {price_increment} -> precision {precision} for {symbol}"
                     )

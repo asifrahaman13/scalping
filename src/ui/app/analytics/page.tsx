@@ -12,7 +12,7 @@ interface TradeRecord {
   timestamp: string;
   symbol?: string;
   direction?: string;
-  pattern_type?: string;  // "swing_point" or "displacement"
+  pattern_type?: string;  // "swing_point" | "displacement" | "breakout_candle"
   entry_price?: number;
   stop_loss_price?: number;
   take_profit_price?: number;

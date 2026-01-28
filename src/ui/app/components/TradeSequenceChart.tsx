@@ -18,7 +18,7 @@ interface Trade {
   symbol?: string;
   position_status?: string;
   direction?: string;
-  pattern_type?: string;  // "swing_point" or "displacement"
+  pattern_type?: string;  // "swing_point" | "displacement" | "breakout_candle"
   entry_price?: number;
   stop_loss_price?: number;
   take_profit_price?: number;
@@ -37,7 +37,7 @@ interface TradeBar {
   pnlPercent: number;
   status: 'win' | 'loss';
   symbol: string;
-  pattern_type?: string;  // "swing_point" or "displacement"
+  pattern_type?: string;  // "swing_point" | "displacement" | "breakout_candle"
   date: string;
   time: string;
 }
@@ -215,11 +215,19 @@ export default function TradeSequenceChart({ trades }: TradeSequenceChartProps) 
           {data.pattern_type && (
             <p className="text-xs text-gray-600 mb-1">
               Pattern: <span className={`font-semibold ${
-                data.pattern_type === 'swing_point' 
-                  ? 'text-purple-600' 
-                  : 'text-orange-600'
+                data.pattern_type === 'swing_point'
+                  ? 'text-purple-600'
+                  : data.pattern_type === 'displacement'
+                    ? 'text-orange-600'
+                    : 'text-blue-600'
               }`}>
-                {data.pattern_type === 'swing_point' ? 'Swing Point' : 'Displacement'}
+                {data.pattern_type === 'swing_point'
+                  ? 'Swing Point'
+                  : data.pattern_type === 'displacement'
+                    ? 'Displacement'
+                    : data.pattern_type === 'breakout_candle'
+                      ? 'Breakout Candle'
+                      : data.pattern_type}
               </span>
             </p>
           )}

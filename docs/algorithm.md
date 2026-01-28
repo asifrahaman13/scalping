@@ -1653,10 +1653,43 @@ A simpler, independent entry pattern that detects strong candles near the POI zo
 
 #### Pattern Detection Priority
 
-1. **Swing Point Pattern** - Checked first (more conservative, multi-candle validation)
-2. **Displacement Pattern** - Checked if swing point not found (single strong candle)
+Execution checks in order; each pattern can be **enabled/disabled** in `config.yaml` under `strategy.smart_money_execution`:
+
+| Order | Pattern | Config key | Default |
+|-------|---------|------------|---------|
+| 1 | **Breakout Candle (Zone-touch + close-through)** | `breakout_candle_enabled` | `true` |
+| 2 | **Swing Point Pattern** | `swing_point_enabled` | `true` |
+| 3 | **Displacement Pattern** | `displacement_enabled` | `false` |
+
+Only enabled patterns are tried; if one returns a valid signal, the rest are skipped for that zone.
 
 ---
+
+### Alternative Entry: Breakout Candle (Zone-touch + close-through)
+
+A simple entry trigger designed for “confirming” a move out of the POI zone using the **last N closed 15m candles** (excluding the latest/developing candle).
+
+- **Bearish market**: find a **bearish** candle that **touches** the POI zone (wicks included) and **closes below** the zone  
+  \(\text{low} \le \text{poi\_high} \land \text{high} \ge \text{poi\_low}\) and \(\text{close} < \text{poi\_low}\) → **SHORT**
+- **Bullish market**: find a **bullish** candle that **touches** the POI zone (wicks included) and **closes above** the zone  
+  \(\text{low} \le \text{poi\_high} \land \text{high} \ge \text{poi\_low}\) and \(\text{close} > \text{poi\_high}\) → **LONG**
+- **Strength filter 1 (range vs ATR)**: candle range \((\text{high} - \text{low})\) must be at least `breakout_candle_atr_multiplier × ATR(breakout_candle_atr_period)`.
+- **Strength filter 2 (body vs wicks)**: candle body fraction \(\frac{|\text{close}-\text{open}|}{\text{high}-\text{low}}\) must be **≥ `breakout_candle_min_body_ratio`** (e.g. 0.8 → body is ≥ 80% of the full range), to avoid long upper/lower wicks.
+
+**Risk rules for Breakout Candle**
+
+- **Stop loss**: at the **other extreme** of the trigger candle  
+  - Long: SL = candle.low  
+  - Short: SL = candle.high
+- **Take profit**: uses `breakout_candle_tp_multiplier` (or the breakout-specific adaptive TP table) depending on configuration.
+
+#### Configuration
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `breakout_candle_enabled` | `false` | Enable/disable Breakout Candle |
+| `breakout_candle_scan_candles` | `2` | Scan this many **closed** candles (excluding developing candle) |
+| `breakout_candle_tp_multiplier` | `3.0` | Fixed TP multiplier used for Breakout Candle |
 
 ### Execution by Market Type
 
@@ -1831,7 +1864,7 @@ Different market directions result in different zone types and trade setups:
 
 #### Adaptive TP Multiplier (Reward:Risk from SL distance % of entry)
 
-When `risk_management.adaptive_tp_multiplier.enabled` is `true`, the TP multiplier is chosen **dynamically** from a configurable table based on **SL distance as a percentage of entry price**, instead of using the fixed `tp_multiplier_bullish` / `tp_multiplier_bearish` / `tp_multiplier_ranged` values.
+When `risk_management.tp_multiplier_by_pattern.<pattern>.enabled` is `true`, the TP multiplier is chosen **dynamically** from a configurable table based on **SL distance as a percentage of entry price**, instead of using the fixed `tp_multiplier_bullish` / `tp_multiplier_bearish` / `tp_multiplier_ranged` values.
 
 **Logic (at execution time):**
 
@@ -1844,7 +1877,7 @@ When `risk_management.adaptive_tp_multiplier.enabled` is `true`, the TP multipli
 **Example:** distance_pct = 0.25% → first bracket with `max_sl_distance_pct > 0.25` is 0.3 → `tp_multiplier = 3` (3:1 R:R).  
 **Example:** distance_pct = 1.2% → no bracket matches → `default_multiplier = 1.3`.
 
-**Config:** See `risk_management.adaptive_tp_multiplier` in `config.yaml` (enabled, `max_sl_distance_pct_cap`, default_multiplier, brackets). Brackets are specified as a list of `{max_sl_distance_pct, tp_multiplier}` where `max_sl_distance_pct` is in **percent** (e.g. 0.1 = 0.1%, 1 = 1%). The code sorts them by `max_sl_distance_pct` ascending for lookup.
+**Config:** See `risk_management.adaptive_tp_multiplier.max_sl_distance_pct_cap` for the shared clamp, and `risk_management.tp_multiplier_by_pattern` for per-pattern tables. Brackets are specified as a list of `{max_sl_distance_pct, tp_multiplier}` where `max_sl_distance_pct` is in **percent** (e.g. 0.1 = 0.1%, 1 = 1%). Brackets are checked in ascending order.
 
 When adaptive TP is **disabled**, the fixed TP multipliers per market type are used as before.
 
@@ -1935,6 +1968,9 @@ strategy:
   smart_money_execution:
     candles_required: 10              # Total candles to fetch (configurable)
     analysis_candles: 8               # Candles for analysis (configurable)
+    swing_point_enabled: true         # Enable/disable swing point pattern (checked first)
+    displacement_enabled: false      # Enable/disable displacement pattern (checked second)
+    breakout_candle_enabled: false  # Enable/disable Breakout Candle (checked third)
     pattern_detection_lookback: 3     # Candles to scan for patterns (configurable)
     strong_wick_ratio: 0.35           # Strong wick ratio for Candle A (configurable)
     wick_respect_candles: 10          # Number of candles BEFORE Candle A that must respect swing level (configurable)
@@ -1956,18 +1992,36 @@ risk_management:
   tp_multiplier_bearish: 1.5         # TP multiplier for bearish market
   tp_multiplier_ranged: 1.5          # TP multiplier for ranged market
 
-  # Adaptive TP Multiplier: dynamic R:R from SL distance % of entry (see algorithm section above)
+  # Shared clamp for SL distance % (applies to all patterns)
   adaptive_tp_multiplier:
-    enabled: true
     max_sl_distance_pct_cap: 0.85     # Hard cap (in %) for SL distance (% of entry)
     enforce_max_sl_distance_pct: false # Deprecated: cap only clamps TP lookup
     default_multiplier: 1.3          # Used when distance_pct >= last bracket
-    brackets:                        # First bracket where distance_pct < max_sl_distance_pct
-      - max_sl_distance_pct: 0.1    # 0.1% of entry
-        tp_multiplier: 10
-      - max_sl_distance_pct: 0.2
-        tp_multiplier: 5
-      # ... (see config.yaml for full table)
+    brackets: []                     # Deprecated when tp_multiplier_by_pattern is used
+
+  # Per-pattern TP multiplier tables (preferred)
+  tp_multiplier_by_pattern:
+    swing_point:
+      enabled: true
+      default_multiplier: 1.3
+      brackets:
+        - max_sl_distance_pct: 0.1
+          tp_multiplier: 10
+        # ...
+    displacement:
+      enabled: true
+      default_multiplier: 1.3
+      brackets:
+        - max_sl_distance_pct: 0.1
+          tp_multiplier: 10
+        # ...
+    breakout_candle:
+      enabled: true
+      default_multiplier: 1.3
+      brackets:
+        - max_sl_distance_pct: 0.1
+          tp_multiplier: 10
+        # ...
 ```
 
 ---

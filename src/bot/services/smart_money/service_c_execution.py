@@ -74,6 +74,7 @@ class ExecutionService:
         self.pattern_detection_lookback = smc_config.get(
             "pattern_detection_lookback", 4
         )
+        self.swing_point_enabled = smc_config.get("swing_point_enabled", True)
         # Wick validation applied to previous N candles + failed auction check
         self.strong_wick_ratio = smc_config.get(
             "strong_wick_ratio", 0.3
@@ -102,6 +103,24 @@ class ExecutionService:
         )  # 0.25% tolerance for proximity to zone
         self.displacement_min_close_distance = smc_config.get(
             "displacement_min_close_distance", 0.002
+        )
+
+        # Breakout Candle: Zone-touch + close-through (simple breakout-confirmation entry)
+        self.breakout_candle_enabled = smc_config.get("breakout_candle_enabled", False)
+        self.breakout_candle_scan_candles = smc_config.get(
+            "breakout_candle_scan_candles", 2
+        )
+        self.breakout_candle_tp_multiplier = float(
+            smc_config.get("breakout_candle_tp_multiplier", 3.0)
+        )
+        self.breakout_candle_atr_period = smc_config.get(
+            "breakout_candle_atr_period", 14
+        )
+        self.breakout_candle_atr_multiplier = smc_config.get(
+            "breakout_candle_atr_multiplier", 2.0
+        )
+        self.breakout_candle_min_body_ratio = float(
+            smc_config.get("breakout_candle_min_body_ratio", 0.8)
         )
 
         # Stop Loss Configuration
@@ -146,7 +165,7 @@ class ExecutionService:
 
         # Adaptive TP multiplier: R:R from SL distance % of entry (see config and docs/algorithm.md)
         adaptive_cfg = risk_config.get("adaptive_tp_multiplier", {})
-        self.adaptive_tp_enabled = adaptive_cfg.get("enabled", False)
+        self.adaptive_tp_enabled = adaptive_cfg.get("enabled", False)  # backward-compat
         self.adaptive_tp_atr_period = adaptive_cfg.get(
             "atr_period", 14
         )  # for ATR/sl_atr_ratio display only
@@ -162,6 +181,9 @@ class ExecutionService:
             raw_brackets,
             key=lambda b: float(b.get("max_sl_distance_pct", 0)),
         )
+
+        # Per-pattern TP multiplier tables (preferred)
+        self.tp_multiplier_by_pattern = risk_config.get("tp_multiplier_by_pattern", {})
 
         # API setup
         self._setup_api()
@@ -224,6 +246,56 @@ class ExecutionService:
                 )
         return (self.adaptive_tp_default, distance_pct_used)
 
+    def _get_pattern_tp_multiplier(
+        self, pattern_type: str, sl_distance: float, entry_price: float
+    ) -> Tuple[float, float, str]:
+        """
+        Get TP multiplier for a specific pattern using SL distance % of entry.
+
+        Uses risk_management.tp_multiplier_by_pattern.<pattern_type>.
+        Falls back to legacy risk_management.adaptive_tp_multiplier when the per-pattern
+        table is missing (backward compatibility), and finally to fixed multipliers.
+
+        Returns:
+            (tp_multiplier, distance_pct_used, tp_multiplier_source)
+        """
+        if entry_price is None or entry_price <= 0:
+            return (self.adaptive_tp_default, 0.0, "fixed")
+
+        distance_pct = (sl_distance / entry_price) * 100
+        cap = self.adaptive_tp_max_sl_distance_pct_cap
+        distance_pct_used = (
+            min(distance_pct, cap) if cap is not None and cap > 0 else distance_pct
+        )
+
+        cfg = (self.tp_multiplier_by_pattern or {}).get(pattern_type)
+        if isinstance(cfg, dict) and cfg.get("enabled", False):
+            default_mult = float(
+                cfg.get("default_multiplier", self.adaptive_tp_default)
+            )
+            brackets = cfg.get("brackets", [])
+            if isinstance(brackets, list):
+                brackets_sorted = sorted(
+                    brackets, key=lambda b: float(b.get("max_sl_distance_pct", 0))
+                )
+                for b in brackets_sorted:
+                    max_pct = float(b.get("max_sl_distance_pct", 0))
+                    if distance_pct_used < max_pct:
+                        return (
+                            float(b.get("tp_multiplier", default_mult)),
+                            distance_pct_used,
+                            f"adaptive:{pattern_type}",
+                        )
+            return (default_mult, distance_pct_used, f"adaptive:{pattern_type}")
+
+        # Legacy single-table adaptive TP (only if enabled)
+        if self.adaptive_tp_enabled:
+            m, used = self._get_adaptive_tp_multiplier(sl_distance, entry_price)
+            return (m, used, "adaptive")
+
+        # No adaptive table for this pattern → caller keeps fixed multiplier
+        return (0.0, distance_pct_used, "fixed")
+
     def _setup_logger(self) -> logging.Logger:
         """Setup logging for the execution service."""
         logger = logging.getLogger("service_c_execution")
@@ -258,9 +330,12 @@ class ExecutionService:
             import yaml
 
             with open(self.config_path, "r") as file:
-                return yaml.safe_load(file)
+                data = yaml.safe_load(file)
+                print("Config loaded :")
+            return data
         except Exception as e:
             raise ValueError(f"Failed to load config from {self.config_path}: {e}")
+            return {}
 
     def _setup_api(self) -> None:
         """Setup CoinDCX API with credentials from environment."""
@@ -1027,6 +1102,149 @@ class ExecutionService:
             self.logger.debug(f"Error detecting displacement pattern: {e}")
             return None
 
+    def _detect_breakout_candle_in_zone(
+        self,
+        df: pd.DataFrame,
+        market_direction: str,
+        poi_low: float,
+        poi_high: float,
+        symbol: str,
+    ) -> Optional[Dict]:
+        """
+        Breakout Candle (zone-touch + close-through):
+        - Bearish bias: bearish candle touches POI zone and CLOSES below zone low -> SHORT
+        - Bullish bias: bullish candle touches POI zone and CLOSES above zone high -> LONG
+
+        Scans last N CLOSED candles (excludes latest/developing candle).
+        SL is placed at the other extreme of the trigger candle (via pattern_sl_price).
+        TP multiplier is fixed via config (breakout_candle_tp_multiplier) and bypasses adaptive TP.
+        """
+        try:
+            if not self.breakout_candle_enabled:
+                return None
+
+            if df is None or len(df) < 3:
+                return None
+
+            # Explicitly exclude the latest/developing candle
+            closed_df = df.iloc[:-1]
+            if len(closed_df) < 1:
+                return None
+
+            scan_n = max(1, int(self.breakout_candle_scan_candles))
+            candles_to_scan = closed_df.tail(scan_n)
+
+            self.logger.debug(
+                f"[{symbol}] BreakoutCandle scan: market_direction={market_direction}, "
+                f"scan_candles={scan_n}, zone=[{poi_low:.6f}, {poi_high:.6f}]"
+            )
+
+            # Prefer the most recent candle that matches
+            for rel_idx in range(len(candles_to_scan) - 1, -1, -1):
+                candle = candles_to_scan.iloc[rel_idx]
+
+                candle_open = float(candle["open"])
+                candle_close = float(candle["close"])
+                candle_high = float(candle["high"])
+                candle_low = float(candle["low"])
+
+                # Strength filter 1: candle range must be >= ATR × breakout_candle_atr_multiplier
+                range_atr = self._calculate_range_atr(
+                    closed_df, self.breakout_candle_atr_period
+                )
+                candle_range = candle_high - candle_low
+                min_range_required = range_atr * float(
+                    self.breakout_candle_atr_multiplier
+                )
+                if range_atr > 0 and candle_range < min_range_required:
+                    self.logger.debug(
+                        f"[{symbol}] BreakoutCandle FAILED strength filter: "
+                        f"range {candle_range:.6f} < required {min_range_required:.6f} "
+                        f"(ATR={range_atr:.6f} × {self.breakout_candle_atr_multiplier})"
+                    )
+                    continue
+
+                # Strength filter 2: body must be a large portion of the range (avoid long wicks)
+                if candle_range > 0:
+                    body_size = abs(candle_close - candle_open)
+                    body_ratio = body_size / candle_range
+                    if body_ratio < self.breakout_candle_min_body_ratio:
+                        self.logger.debug(
+                            f"[{symbol}] BreakoutCandle FAILED body ratio: "
+                            f"body_ratio={body_ratio:.3f} < min {self.breakout_candle_min_body_ratio:.3f} "
+                            f"(body={body_size:.6f}, range={candle_range:.6f})"
+                        )
+                        continue
+
+                # Touch zone (including wicks): candle range overlaps zone range
+                touches_zone = (candle_low <= poi_high) and (candle_high >= poi_low)
+                if not touches_zone:
+                    continue
+
+                is_bullish = candle_close > candle_open
+                is_bearish = candle_close < candle_open
+
+                if market_direction == "bearish":
+                    if is_bearish and candle_close < poi_low:
+                        self.logger.debug(
+                            f"[{symbol}] BreakoutCandle MATCH (SHORT): "
+                            f"O:{candle_open:.6f} H:{candle_high:.6f} L:{candle_low:.6f} C:{candle_close:.6f} "
+                            f"zone=[{poi_low:.6f},{poi_high:.6f}]"
+                        )
+                        # pattern_candle must be a dict for MongoDB/JSON (not pandas Series)
+                        pattern_candle_dict = {
+                            "timestamp": str(candle.name),
+                            "open": candle_open,
+                            "high": candle_high,
+                            "low": candle_low,
+                            "close": candle_close,
+                            "volume": float(candle.get("volume", 0)),
+                        }
+                        return {
+                            "direction": "short",
+                            "pattern_type": "breakout_candle",
+                            "pattern_candle": pattern_candle_dict,
+                            "pattern_sl_price": candle_high,  # SL at other extreme
+                            "tp_multiplier_override": float(
+                                self.breakout_candle_tp_multiplier
+                            ),
+                            "tp_multiplier_source": "breakout_candle",
+                            "force_sl_type": "behind_candle",
+                        }
+
+                elif market_direction == "bullish":
+                    if is_bullish and candle_close > poi_high:
+                        self.logger.debug(
+                            f"[{symbol}] BreakoutCandle MATCH (LONG): "
+                            f"O:{candle_open:.6f} H:{candle_high:.6f} L:{candle_low:.6f} C:{candle_close:.6f} "
+                            f"zone=[{poi_low:.6f},{poi_high:.6f}]"
+                        )
+                        # pattern_candle must be a dict for MongoDB/JSON (not pandas Series)
+                        pattern_candle_dict = {
+                            "timestamp": str(candle.name),
+                            "open": candle_open,
+                            "high": candle_high,
+                            "low": candle_low,
+                            "close": candle_close,
+                            "volume": float(candle.get("volume", 0)),
+                        }
+                        return {
+                            "direction": "long",
+                            "pattern_type": "breakout_candle",
+                            "pattern_candle": pattern_candle_dict,
+                            "pattern_sl_price": candle_low,  # SL at other extreme
+                            "tp_multiplier_override": float(
+                                self.breakout_candle_tp_multiplier
+                            ),
+                            "tp_multiplier_source": "breakout_candle",
+                            "force_sl_type": "behind_candle",
+                        }
+
+            return None
+        except Exception as e:
+            self.logger.error(f"[{symbol}] Error in BreakoutCandle detection: {e}")
+            return None
+
     def _detect_reversal_pattern_in_zone(
         self,
         df: pd.DataFrame,
@@ -1170,6 +1388,20 @@ class ExecutionService:
                 f"[{symbol}] Market structure: {market_structure}, TP multiplier: {tp_multiplier}"
             )
 
+            # Entry-type overrides (e.g. Breakout Candle forces a fixed TP multiplier + candle-extreme SL)
+            tp_multiplier_override = trade_data.get("tp_multiplier_override")
+            if tp_multiplier_override is not None:
+                tp_multiplier = float(tp_multiplier_override)
+                tp_multiplier_source = trade_data.get(
+                    "tp_multiplier_source", "override"
+                )
+                self.logger.info(
+                    f"🎛️  [{symbol}] TP multiplier overridden: {tp_multiplier} ({tp_multiplier_source})"
+                )
+
+            sl_type_effective = trade_data.get("force_sl_type") or self.sl_type
+            pattern_type = trade_data.get("pattern_type", "swing_point")
+
             # Get live current price for entry
             try:
                 ticker_data = await self.api.get_ticker(symbol)
@@ -1186,7 +1418,7 @@ class ExecutionService:
                 return False
 
             # Calculate SL and TP based on SL type configuration
-            if self.sl_type == "liquidity_zone":
+            if sl_type_effective == "liquidity_zone":
                 # SL behind liquidity zone (POI zone)
                 zone_low = zone_data.get("low", 0)
                 zone_high = zone_data.get("high", 0)
@@ -1208,22 +1440,27 @@ class ExecutionService:
                     sl_distance = entry_price - sl_price
                     raw_distance_pct = (sl_distance / entry_price) * 100
                     cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
-                    if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
+                    if (
+                        cap_pct is not None
+                        and cap_pct > 0
+                        and raw_distance_pct > cap_pct
+                    ):
                         # Clamp SL distance to cap% of entry (move SL closer)
                         sl_distance = entry_price * (cap_pct / 100.0)
                         sl_price = entry_price - sl_distance
                         self.logger.warning(
                             f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
                         )
-                    if self.adaptive_tp_enabled:
-                        actual_distance_pct = (sl_distance / entry_price) * 100
-                        tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
-                            sl_distance, entry_price
+                    if tp_multiplier_override is None:
+                        m, used_pct, src = self._get_pattern_tp_multiplier(
+                            pattern_type, sl_distance, entry_price
                         )
-                        tp_multiplier_source = "adaptive"
-                        self.logger.debug(
-                            f"[{symbol}] Adaptive TP: sl_dist_pct={actual_distance_pct:.3f}% (used {distance_pct:.3f}%) -> multiplier {tp_multiplier}"
-                        )
+                        if src != "fixed" and m > 0:
+                            tp_multiplier = m
+                            tp_multiplier_source = src
+                            self.logger.debug(
+                                f"[{symbol}] Adaptive TP ({src}): sl_dist_pct_used={used_pct:.3f}% -> multiplier {tp_multiplier}"
+                            )
                     tp_price = entry_price + (sl_distance * tp_multiplier)
                     self.logger.info(
                         f"   SL Type: Liquidity Zone (behind zone low: {zone_low:.6f})"
@@ -1245,22 +1482,29 @@ class ExecutionService:
                     sl_distance = sl_price - entry_price
                     raw_distance_pct = (sl_distance / entry_price) * 100
                     cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
-                    if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
+                    if (
+                        cap_pct is not None
+                        and cap_pct > 0
+                        and raw_distance_pct > cap_pct
+                    ):
                         # Clamp SL distance to cap% of entry (move SL closer)
                         sl_distance = entry_price * (cap_pct / 100.0)
                         sl_price = entry_price + sl_distance
                         self.logger.warning(
                             f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
                         )
-                    if self.adaptive_tp_enabled:
-                        actual_distance_pct = (sl_distance / entry_price) * 100
-                        tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
-                            sl_distance, entry_price
+                    distance_pct_used = None
+                    if tp_multiplier_override is None:
+                        m, used_pct, src = self._get_pattern_tp_multiplier(
+                            pattern_type, sl_distance, entry_price
                         )
-                        tp_multiplier_source = "adaptive"
-                        self.logger.debug(
-                            f"[{symbol}] Adaptive TP: sl_dist_pct={actual_distance_pct:.3f}% (used {distance_pct:.3f}%) -> multiplier {tp_multiplier}"
-                        )
+                        distance_pct_used = used_pct
+                        if src != "fixed" and m > 0:
+                            tp_multiplier = m
+                            tp_multiplier_source = src
+                            self.logger.debug(
+                                f"[{symbol}] Adaptive TP ({src}): sl_dist_pct_used={used_pct:.3f}% -> multiplier {tp_multiplier}"
+                            )
                     tp_price = entry_price - (sl_distance * tp_multiplier)
                     self.logger.info(
                         f"   SL Type: Liquidity Zone (behind zone high: {zone_high:.6f})"
@@ -1284,22 +1528,29 @@ class ExecutionService:
                     sl_distance = entry_price - sl_price  # Distance from entry to SL
                     raw_distance_pct = (sl_distance / entry_price) * 100
                     cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
-                    if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
+                    if (
+                        cap_pct is not None
+                        and cap_pct > 0
+                        and raw_distance_pct > cap_pct
+                    ):
                         # Clamp SL distance to cap% of entry (move SL closer)
                         sl_distance = entry_price * (cap_pct / 100.0)
                         sl_price = entry_price - sl_distance
                         self.logger.warning(
                             f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
                         )
-                    if self.adaptive_tp_enabled:
-                        actual_distance_pct = (sl_distance / entry_price) * 100
-                        tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
-                            sl_distance, entry_price
+                    distance_pct_used = None
+                    if tp_multiplier_override is None:
+                        m, used_pct, src = self._get_pattern_tp_multiplier(
+                            pattern_type, sl_distance, entry_price
                         )
-                        tp_multiplier_source = "adaptive"
-                        self.logger.debug(
-                            f"[{symbol}] Adaptive TP: sl_dist_pct={actual_distance_pct:.3f}% (used {distance_pct:.3f}%) -> multiplier {tp_multiplier}"
-                        )
+                        distance_pct_used = used_pct
+                        if src != "fixed" and m > 0:
+                            tp_multiplier = m
+                            tp_multiplier_source = src
+                            self.logger.debug(
+                                f"[{symbol}] Adaptive TP ({src}): sl_dist_pct_used={used_pct:.3f}% -> multiplier {tp_multiplier}"
+                            )
                     tp_price = entry_price + (
                         sl_distance * tp_multiplier
                     )  # TP at multiplier distance above
@@ -1323,22 +1574,29 @@ class ExecutionService:
                     sl_distance = sl_price - entry_price  # Distance from entry to SL
                     raw_distance_pct = (sl_distance / entry_price) * 100
                     cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
-                    if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
+                    if (
+                        cap_pct is not None
+                        and cap_pct > 0
+                        and raw_distance_pct > cap_pct
+                    ):
                         # Clamp SL distance to cap% of entry (move SL closer)
                         sl_distance = entry_price * (cap_pct / 100.0)
                         sl_price = entry_price + sl_distance
                         self.logger.warning(
                             f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
                         )
-                    if self.adaptive_tp_enabled:
-                        actual_distance_pct = (sl_distance / entry_price) * 100
-                        tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
-                            sl_distance, entry_price
+                    distance_pct_used = None
+                    if tp_multiplier_override is None:
+                        m, used_pct, src = self._get_pattern_tp_multiplier(
+                            pattern_type, sl_distance, entry_price
                         )
-                        tp_multiplier_source = "adaptive"
-                        self.logger.debug(
-                            f"[{symbol}] Adaptive TP: sl_dist_pct={actual_distance_pct:.3f}% (used {distance_pct:.3f}%) -> multiplier {tp_multiplier}"
-                        )
+                        distance_pct_used = used_pct
+                        if src != "fixed" and m > 0:
+                            tp_multiplier = m
+                            tp_multiplier_source = src
+                            self.logger.debug(
+                                f"[{symbol}] Adaptive TP ({src}): sl_dist_pct_used={used_pct:.3f}% -> multiplier {tp_multiplier}"
+                            )
                     tp_price = entry_price - (
                         sl_distance * tp_multiplier
                     )  # TP at multiplier distance below
@@ -1374,7 +1632,7 @@ class ExecutionService:
 
             self.logger.info(f"📈 [{symbol}] Executing {direction.upper()} trade")
             self.logger.info(f"   Live Entry Price: ${entry_price:.6f} (from API)")
-            if self.sl_type == "liquidity_zone":
+            if sl_type_effective == "liquidity_zone":
                 zone_low = zone_data.get("low", 0)
                 zone_high = zone_data.get("high", 0)
                 if direction == "long":
@@ -1472,6 +1730,7 @@ class ExecutionService:
                 sl_atr_ratio = (
                     (sl_distance / atr_used) if atr_used and atr_used > 0 else None
                 )
+                sl_distance_pct = (sl_distance / entry_price) * 100
                 # Store trade data in Redis (and passed to MongoDB)
                 # Use UTC for timestamps so analytics (e.g. session win rate) classify correctly
                 _utc_now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -1488,6 +1747,7 @@ class ExecutionService:
                     # SL/TP levels and adaptive TP (for MongoDB + frontend)
                     "pattern_sl_price": pattern_sl_price,
                     "sl_distance": sl_distance,
+                    "sl_distance_pct": sl_distance_pct,
                     "atr": atr_used,
                     "sl_atr_ratio": sl_atr_ratio,
                     "tp_multiplier_used": tp_multiplier,
@@ -1608,6 +1868,7 @@ class ExecutionService:
                 # Adaptive TP and SL/ATR (for frontend / show_sl_tp_levels parity)
                 "atr": execution_data.get("atr"),
                 "sl_atr_ratio": execution_data.get("sl_atr_ratio"),
+                "sl_distance_pct": execution_data.get("sl_distance_pct"),
                 "tp_multiplier_used": execution_data.get("tp_multiplier_used"),
                 "tp_multiplier_source": execution_data.get("tp_multiplier_source"),
                 # POI Zone information (comprehensive)
@@ -1928,16 +2189,40 @@ class ExecutionService:
                     f"[{symbol}] Checking Zone #{i + 1} [{poi_low:.6f}, {poi_high:.6f}] for patterns"
                 )
 
-                # Try Pattern 1: Swing Point Pattern
-                pattern = self._detect_reversal_pattern_in_zone(
-                    df_analysis, direction, poi_low, poi_high, symbol
-                )
+                # Pattern priority (configurable enable/disable):
+                # 1) Breakout Candle → 2) Swing Point → 3) Displacement
+                pattern = None
 
-                # Try Pattern 2: Displacement Candle Pattern (if swing point not found)
-                if not pattern or pattern.get("direction") is None:
+                # Try Pattern 1: Breakout Candle (if enabled)
+                if self.breakout_candle_enabled:
                     self.logger.debug(
-                        f"[{symbol}] No swing point pattern, trying displacement pattern..."
+                        f"[{symbol}] Trying BreakoutCandle (zone-touch + close-through)..."
                     )
+                    pattern = self._detect_breakout_candle_in_zone(
+                        df_analysis, direction, poi_low, poi_high, symbol
+                    )
+                    if not pattern or pattern.get("direction") is None:
+                        self.logger.debug(
+                            f"[{symbol}] No breakout candle pattern, trying next..."
+                        )
+
+                # Try Pattern 2: Swing Point Pattern (if enabled and no pattern yet)
+                if (
+                    not pattern or pattern.get("direction") is None
+                ) and self.swing_point_enabled:
+                    pattern = self._detect_reversal_pattern_in_zone(
+                        df_analysis, direction, poi_low, poi_high, symbol
+                    )
+                    if not pattern or pattern.get("direction") is None:
+                        self.logger.debug(
+                            f"[{symbol}] No swing point pattern, trying next..."
+                        )
+
+                # Try Pattern 3: Displacement Candle Pattern (if enabled and no pattern yet)
+                if (
+                    not pattern or pattern.get("direction") is None
+                ) and self.displacement_enabled:
+                    self.logger.debug(f"[{symbol}] Trying displacement pattern...")
                     pattern = self._detect_displacement_pattern_in_zone(
                         df_analysis, direction, poi_low, poi_high, symbol
                     )
@@ -1990,6 +2275,8 @@ class ExecutionService:
                     pattern_type = pattern.get("pattern_type", "swing_point")
                     if pattern_type == "swing_point":
                         candle_ref = "Candle A"
+                    elif pattern_type == "breakout_candle":
+                        candle_ref = "Breakout candle"
                     else:
                         candle_ref = "Displacement candle"
 

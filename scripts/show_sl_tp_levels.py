@@ -65,7 +65,9 @@ def _calculate_range_atr(df, period: int) -> float:
     return sum(ranges) / len(ranges) if ranges else 0.0
 
 
-def _get_adaptive_tp_multiplier(distance_pct: float, brackets: list, default: float) -> float:
+def _get_adaptive_tp_multiplier(
+    distance_pct: float, brackets: list, default: float
+) -> float:
     """First bracket where distance_pct < max_sl_distance_pct; else default. Matches Service C."""
     if not brackets:
         return default
@@ -127,10 +129,14 @@ async def main():
     adaptive_enabled = adaptive_cfg.get("enabled", False)
     atr_period = int(adaptive_cfg.get("atr_period", 14))  # for ATR display only
     max_sl_distance_pct_cap = float(adaptive_cfg.get("max_sl_distance_pct_cap", 0.85))
-    enforce_max_sl_distance_pct = bool(adaptive_cfg.get("enforce_max_sl_distance_pct", True))
+    enforce_max_sl_distance_pct = bool(
+        adaptive_cfg.get("enforce_max_sl_distance_pct", True)
+    )
     default_mult = float(adaptive_cfg.get("default_multiplier", 1.3))
     raw_brackets = adaptive_cfg.get("brackets", [])
-    brackets = sorted(raw_brackets, key=lambda b: float(b.get("max_sl_distance_pct", 0)))
+    brackets = sorted(
+        raw_brackets, key=lambda b: float(b.get("max_sl_distance_pct", 0))
+    )
 
     # SL
     sl_buffer = float(smc.get("sl_buffer_percent", 0.002))
@@ -232,17 +238,27 @@ async def main():
         raw_distance_pct = (sl_distance / entry_price) * 100
         if raw_distance_pct > cap_pct:
             sl_distance = entry_price * (cap_pct / 100.0)
-            sl_price = entry_price - sl_distance if direction == "long" else entry_price + sl_distance
+            sl_price = (
+                entry_price - sl_distance
+                if direction == "long"
+                else entry_price + sl_distance
+            )
             logger.warning(
                 f"SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to {sl_price:.6f})"
             )
 
     # TP multiplier (adaptive uses SL distance % of entry, not ATR)
-    distance_pct = (sl_distance / entry_price) * 100 if entry_price and entry_price > 0 else None
+    distance_pct = (
+        (sl_distance / entry_price) * 100 if entry_price and entry_price > 0 else None
+    )
     distance_pct_used = None
     if adaptive_enabled and distance_pct is not None:
-        distance_pct_used = distance_pct  # SL already clamped; lookup uses actual distance %
-        tp_multiplier = _get_adaptive_tp_multiplier(distance_pct_used, brackets, default_mult)
+        distance_pct_used = (
+            distance_pct  # SL already clamped; lookup uses actual distance %
+        )
+        tp_multiplier = _get_adaptive_tp_multiplier(
+            distance_pct_used, brackets, default_mult
+        )
         tp_source = "adaptive"
     else:
         if direction == "long":

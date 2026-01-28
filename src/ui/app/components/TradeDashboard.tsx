@@ -13,7 +13,7 @@ interface TradeRecord {
   timestamp: string;
   market_structure?: string;
   trend_direction?: string;
-  pattern_type?: string;  // "swing_point" or "displacement"
+  pattern_type?: string;  // "swing_point" | "displacement" | "breakout_candle"
   poi_zone?: {
     low: number;
     high: number;
@@ -346,11 +346,19 @@ export default function TradeDashboard() {
                           <td className="px-4 py-4">
                             {trade.pattern_type ? (
                               <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
-                                trade.pattern_type === 'swing_point' 
-                                  ? 'bg-purple-100 text-purple-800' 
-                                  : 'bg-orange-100 text-orange-800'
+                                trade.pattern_type === 'swing_point'
+                                  ? 'bg-purple-100 text-purple-800'
+                                  : trade.pattern_type === 'displacement'
+                                    ? 'bg-orange-100 text-orange-800'
+                                    : 'bg-blue-100 text-blue-800'
                               }`}>
-                                {trade.pattern_type === 'swing_point' ? 'Swing Point' : 'Displacement'}
+                                {trade.pattern_type === 'swing_point'
+                                  ? 'Swing Point'
+                                  : trade.pattern_type === 'displacement'
+                                    ? 'Displacement'
+                                    : trade.pattern_type === 'breakout_candle'
+                                      ? 'Breakout Candle'
+                                      : trade.pattern_type}
                               </span>
                             ) : (
                               <span className="text-xs text-gray-400">N/A</span>
@@ -656,6 +664,7 @@ export default function TradeDashboard() {
                     <option value="">All</option>
                     <option value="swing_point">Swing Point</option>
                     <option value="displacement">Displacement</option>
+                    <option value="breakout_candle">Breakout Candle</option>
                   </select>
                 </div>
                 <div>
