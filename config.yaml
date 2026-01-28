@@ -539,16 +539,16 @@ strategy:
     enabled: true
 
     # Data requirements
-    candles_required: 20  # Total candles to fetch (includes current forming candle)
-    analysis_candles: 20   # Candles to use for pattern analysis (excluding current forming candle)
+    candles_required: 25  # Total candles to fetch (includes current forming candle)
+    analysis_candles: 22   # Candles to use for pattern analysis (excluding current forming candle)
 
     # Pattern detection (order: swing point → displacement → breakout_candle)
     swing_point_enabled: true       # Enable/disable swing point pattern (checked first)
-    pattern_detection_lookback: 4  # Candles to scan for reversal patterns (ONLY most recent 3 candles)
+    pattern_detection_lookback: 3  # Candles to scan for reversal patterns (ONLY most recent 3 candles)
 
     # Wick validation applied to previous N candles + failed auction check
-    strong_wick_ratio: 0.3  # Strong wick ratio for Candle A (35% of candle range)
-    wick_respect_candles: 10  # Number of candles BEFORE Candle A that must respect the swing level
+    strong_wick_ratio: 0.1  # Strong wick ratio for Candle A (35% of candle range)
+    wick_respect_candles: 20  # Number of candles BEFORE Candle A that must respect the swing level
     wick_respect_ratio: 0.00  # Ratio of wick used for respect level (0.05 = 5% of wick). Candles must not breach this level (Steps 2 & 3).
 
     # Fair Value Gap (FVG) Detection Parameters
@@ -588,7 +588,7 @@ strategy:
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
 
     # Position sizing
-    trade_amount_usdt: 20.0  # Fixed trade amount in USDT per trade
+    trade_amount_usdt: 15.0  # Fixed trade amount in USDT per trade
     
     # Stop Loss Configuration
     sl_type: "behind_candle"  # "behind_candle" or "liquidity_zone"
