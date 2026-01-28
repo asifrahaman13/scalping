@@ -1829,23 +1829,22 @@ Different market directions result in different zone types and trade setups:
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-#### Adaptive TP Multiplier (Reward:Risk from SL distance vs ATR)
+#### Adaptive TP Multiplier (Reward:Risk from SL distance % of entry)
 
-When `risk_management.adaptive_tp_multiplier.enabled` is `true`, the TP multiplier is chosen **dynamically** from a configurable table instead of using the fixed `tp_multiplier_bullish` / `tp_multiplier_bearish` / `tp_multiplier_ranged` values.
+When `risk_management.adaptive_tp_multiplier.enabled` is `true`, the TP multiplier is chosen **dynamically** from a configurable table based on **SL distance as a percentage of entry price**, instead of using the fixed `tp_multiplier_bullish` / `tp_multiplier_bearish` / `tp_multiplier_ranged` values.
 
-**Logic (at pattern detection / execution time):**
+**Logic (at execution time):**
 
 1. **sl_distance** = absolute distance from entry to stop loss (same as used for TP).
-2. **ATR** = average of the last `atr_period` candle ranges `(high - low)` on the execution timeframe.
-3. **ratio** = sl_distance / ATR.
-4. **Lookup**: use the **first** bracket where `ratio < max_sl_atr_ratio`; its `tp_multiplier` is the R:R used. If no bracket matches (e.g. ratio ≥ last `max_sl_atr_ratio`), use `default_multiplier`.
+2. **distance_pct** = (sl_distance / entry_price) × 100  (SL distance as % of entry).
+3. **SL clamp (optional)**: if `max_sl_distance_pct_cap` is set and the computed SL distance is larger than the cap, Service C **moves SL closer** so that \(\text{distance\_pct} = \text{cap}\).\n+4. **Lookup**: use the **first** bracket where `distance_pct < max_sl_distance_pct`; its `tp_multiplier` is the R:R used. If no bracket matches, use `default_multiplier`.
 
-**Rationale:** Tighter stops (smaller sl_distance relative to ATR) imply higher conviction and expected follow-through, so we use a higher Reward:Risk. Wider stops (ratio closer to or above 1× ATR) use a lower R:R.
+**Rationale:** Tighter stops (smaller distance % of entry) imply higher R:R target. Wider stops (larger %) use a lower R:R.
 
-**Example:** ratio = 0.25 → first bracket with `max_sl_atr_ratio > 0.25` is 0.3 → `tp_multiplier = 3` (3:1 R:R).  
-**Example:** ratio = 1.5 → no bracket matches → `default_multiplier = 1.3`.
+**Example:** distance_pct = 0.25% → first bracket with `max_sl_distance_pct > 0.25` is 0.3 → `tp_multiplier = 3` (3:1 R:R).  
+**Example:** distance_pct = 1.2% → no bracket matches → `default_multiplier = 1.3`.
 
-**Config:** See `risk_management.adaptive_tp_multiplier` in `config.yaml` (enabled, atr_period, default_multiplier, brackets). Brackets are specified as a list of `{max_sl_atr_ratio, tp_multiplier}`; the code sorts them by `max_sl_atr_ratio` ascending for lookup.
+**Config:** See `risk_management.adaptive_tp_multiplier` in `config.yaml` (enabled, `max_sl_distance_pct_cap`, default_multiplier, brackets). Brackets are specified as a list of `{max_sl_distance_pct, tp_multiplier}` where `max_sl_distance_pct` is in **percent** (e.g. 0.1 = 0.1%, 1 = 1%). The code sorts them by `max_sl_distance_pct` ascending for lookup.
 
 When adaptive TP is **disabled**, the fixed TP multipliers per market type are used as before.
 
@@ -1957,15 +1956,16 @@ risk_management:
   tp_multiplier_bearish: 1.5         # TP multiplier for bearish market
   tp_multiplier_ranged: 1.5          # TP multiplier for ranged market
 
-  # Adaptive TP Multiplier: dynamic R:R from sl_distance/ATR (see algorithm section above)
+  # Adaptive TP Multiplier: dynamic R:R from SL distance % of entry (see algorithm section above)
   adaptive_tp_multiplier:
     enabled: true
-    atr_period: 14                   # ATR period for (high - low) range
-    default_multiplier: 1.3          # Used when ratio >= last bracket or ATR unavailable
-    brackets:                         # First bracket where ratio < max_sl_atr_ratio is used
-      - max_sl_atr_ratio: 0.1
+    max_sl_distance_pct_cap: 0.85     # Hard cap (in %) for SL distance (% of entry)
+    enforce_max_sl_distance_pct: false # Deprecated: cap only clamps TP lookup
+    default_multiplier: 1.3          # Used when distance_pct >= last bracket
+    brackets:                        # First bracket where distance_pct < max_sl_distance_pct
+      - max_sl_distance_pct: 0.1    # 0.1% of entry
         tp_multiplier: 10
-      - max_sl_atr_ratio: 0.2
+      - max_sl_distance_pct: 0.2
         tp_multiplier: 5
       # ... (see config.yaml for full table)
 ```

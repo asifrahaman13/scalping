@@ -65,13 +65,13 @@ def _calculate_range_atr(df, period: int) -> float:
     return sum(ranges) / len(ranges) if ranges else 0.0
 
 
-def _get_adaptive_tp_multiplier(ratio: float, brackets: list, default: float) -> float:
-    """First bracket where ratio < max_sl_atr_ratio; else default. Matches Service C."""
+def _get_adaptive_tp_multiplier(distance_pct: float, brackets: list, default: float) -> float:
+    """First bracket where distance_pct < max_sl_distance_pct; else default. Matches Service C."""
     if not brackets:
         return default
     for b in brackets:
-        max_ratio = float(b.get("max_sl_atr_ratio", 0))
-        if ratio < max_ratio:
+        max_pct = float(b.get("max_sl_distance_pct", 0))
+        if distance_pct < max_pct:
             return float(b.get("tp_multiplier", default))
     return default
 
@@ -122,13 +122,15 @@ async def main():
     tp_bearish = risk.get("tp_multiplier_bearish", 1.3)
     tp_ranged = risk.get("tp_multiplier_ranged", 1.0)
 
-    # Adaptive TP
+    # Adaptive TP (distance % of entry; same logic as Service C)
     adaptive_cfg = risk.get("adaptive_tp_multiplier", {})
     adaptive_enabled = adaptive_cfg.get("enabled", False)
-    atr_period = int(adaptive_cfg.get("atr_period", 14))
+    atr_period = int(adaptive_cfg.get("atr_period", 14))  # for ATR display only
+    max_sl_distance_pct_cap = float(adaptive_cfg.get("max_sl_distance_pct_cap", 0.85))
+    enforce_max_sl_distance_pct = bool(adaptive_cfg.get("enforce_max_sl_distance_pct", True))
     default_mult = float(adaptive_cfg.get("default_multiplier", 1.3))
     raw_brackets = adaptive_cfg.get("brackets", [])
-    brackets = sorted(raw_brackets, key=lambda b: float(b.get("max_sl_atr_ratio", 0)))
+    brackets = sorted(raw_brackets, key=lambda b: float(b.get("max_sl_distance_pct", 0)))
 
     # SL
     sl_buffer = float(smc.get("sl_buffer_percent", 0.002))
@@ -224,10 +226,23 @@ async def main():
         if sl_distance <= 0:
             logger.warning("Entry >= SL for short; SL would be invalid.")
 
-    # TP multiplier
-    if adaptive_enabled and atr and atr > 0:
-        ratio = sl_distance / atr
-        tp_multiplier = _get_adaptive_tp_multiplier(ratio, brackets, default_mult)
+    # Clamp SL distance to cap% of entry (move SL closer) if needed
+    cap_pct = max_sl_distance_pct_cap
+    if entry_price and entry_price > 0 and cap_pct and cap_pct > 0:
+        raw_distance_pct = (sl_distance / entry_price) * 100
+        if raw_distance_pct > cap_pct:
+            sl_distance = entry_price * (cap_pct / 100.0)
+            sl_price = entry_price - sl_distance if direction == "long" else entry_price + sl_distance
+            logger.warning(
+                f"SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to {sl_price:.6f})"
+            )
+
+    # TP multiplier (adaptive uses SL distance % of entry, not ATR)
+    distance_pct = (sl_distance / entry_price) * 100 if entry_price and entry_price > 0 else None
+    distance_pct_used = None
+    if adaptive_enabled and distance_pct is not None:
+        distance_pct_used = distance_pct  # SL already clamped; lookup uses actual distance %
+        tp_multiplier = _get_adaptive_tp_multiplier(distance_pct_used, brackets, default_mult)
         tp_source = "adaptive"
     else:
         if direction == "long":
@@ -236,8 +251,8 @@ async def main():
             tp_multiplier = tp_bearish
         else:
             tp_multiplier = tp_ranged
-        ratio = (sl_distance / atr) if atr and atr > 0 else None
         tp_source = "fixed"
+    ratio = (sl_distance / atr) if atr and atr > 0 else None
 
     # TP price
     if direction == "long":
@@ -267,7 +282,9 @@ async def main():
         if atr
         else "  ATR = N/A"
     )
-    if ratio is not None:
+    if tp_source == "adaptive" and distance_pct is not None:
+        print(f"  SL distance % (of entry)     = {distance_pct:.3f}%")
+    elif ratio is not None:
         print(f"  Ratio (sl_distance / ATR)     = {ratio:.4f}")
     print(f"  TP multiplier                 = {tp_multiplier}  ({tp_source})")
     print(f"  TP price                      = {tp_price:.6f}")

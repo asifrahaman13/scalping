@@ -1122,7 +1122,11 @@ class ExecutionService:
                         )
                         return pattern_result
                     else:
-                        self.logger.debug(f"[{symbol}] Swing point validation FAILED")
+                        self.logger.debug(
+                            f"[{symbol}] Swing point validation FAILED at candle idx {i} "
+                            f"O:{candle_a['open']:.6f} H:{candle_a['high']:.6f} "
+                            f"L:{candle_a['low']:.6f} C:{candle_a['close']:.6f}"
+                        )
 
             self.logger.debug(
                 f"[{symbol}] Scanned {len(lookback_candles)} candles, found {candidates_found} zone-touching candidates"
