@@ -6,7 +6,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import pandas as pd
 import redis.asyncio as redis
 from dotenv import load_dotenv
@@ -144,15 +144,17 @@ class ExecutionService:
         self.tp_multiplier_ranged = risk_config.get("tp_multiplier_ranged", 1.0)
         self.sl_multiplier = 1.0  # SL at candle low/high
 
-        # Adaptive TP multiplier: R:R from sl_distance/ATR (see config and docs/algorithm.md)
+        # Adaptive TP multiplier: R:R from SL distance % of entry (see config and docs/algorithm.md)
         adaptive_cfg = risk_config.get("adaptive_tp_multiplier", {})
         self.adaptive_tp_enabled = adaptive_cfg.get("enabled", False)
-        self.adaptive_tp_atr_period = adaptive_cfg.get("atr_period", 14)
+        self.adaptive_tp_atr_period = adaptive_cfg.get(
+            "atr_period", 14
+        )  # for ATR/sl_atr_ratio display only
         self.adaptive_tp_default = adaptive_cfg.get("default_multiplier", 1.3)
         raw_brackets = adaptive_cfg.get("brackets", [])
         self.adaptive_tp_brackets = sorted(
             raw_brackets,
-            key=lambda b: float(b.get("max_sl_atr_ratio", 0)),
+            key=lambda b: float(b.get("max_sl_distance_pct", 0)),
         )
 
         # API setup
@@ -177,36 +179,39 @@ class ExecutionService:
         else:  # ranged or any other
             return self.tp_multiplier_ranged
 
-    def _get_adaptive_tp_multiplier(self, sl_distance: float, atr: float) -> float:
+    def _get_adaptive_tp_multiplier(
+        self, sl_distance: float, entry_price: float
+    ) -> Tuple[float, float]:
         """
-        Get TP multiplier (Reward:Risk) from config brackets using SL distance vs ATR.
+        Get TP multiplier (Reward:Risk) from config brackets using SL distance % of entry.
 
         When adaptive TP is enabled, the TP multiplier is chosen from
         risk_management.adaptive_tp_multiplier.brackets by comparing
-        ratio = sl_distance / atr to each bracket's max_sl_atr_ratio.
-        The first bracket where ratio < max_sl_atr_ratio is used; if none
+        distance_pct = (sl_distance / entry_price) * 100 to each bracket's max_sl_distance_pct.
+        The first bracket where distance_pct < max_sl_distance_pct is used; if none
         match, default_multiplier is returned.
 
-        Rationale: Tighter stops (smaller sl_distance relative to ATR) imply
-        higher expected follow-through, so we use a higher R:R target.
+        Rationale: Tighter stops (smaller distance % of entry) imply higher R:R target.
 
         Args:
             sl_distance: Absolute distance from entry to stop loss (same units as price).
-            atr: Average True Range (or range-ATR) over the configured period.
+            entry_price: Entry price (used to compute distance %).
 
         Returns:
-            TP multiplier to use for TP = entry ± (sl_distance × multiplier).
-            If brackets are empty or ATR is missing/invalid, returns
-            adaptive_tp_default (from config).
+            (tp_multiplier, distance_pct). distance_pct is for logging/UI.
+            If brackets are empty or entry_price <= 0, returns (adaptive_tp_default, 0.0).
         """
-        if not self.adaptive_tp_brackets or atr is None or atr <= 0:
-            return self.adaptive_tp_default
-        ratio = sl_distance / atr
+        if not self.adaptive_tp_brackets or entry_price is None or entry_price <= 0:
+            return (self.adaptive_tp_default, 0.0)
+        distance_pct = (sl_distance / entry_price) * 100
         for b in self.adaptive_tp_brackets:
-            max_ratio = float(b.get("max_sl_atr_ratio", 0))
-            if ratio < max_ratio:
-                return float(b.get("tp_multiplier", self.adaptive_tp_default))
-        return self.adaptive_tp_default
+            max_pct = float(b.get("max_sl_distance_pct", 0))
+            if distance_pct < max_pct:
+                return (
+                    float(b.get("tp_multiplier", self.adaptive_tp_default)),
+                    distance_pct,
+                )
+        return (self.adaptive_tp_default, distance_pct)
 
     def _setup_logger(self) -> logging.Logger:
         """Setup logging for the execution service."""
@@ -1187,15 +1192,13 @@ class ExecutionService:
 
                     sl_distance = entry_price - sl_price
                     if self.adaptive_tp_enabled:
-                        atr = trade_data.get("atr")
-                        if atr is not None and atr > 0:
-                            tp_multiplier = self._get_adaptive_tp_multiplier(
-                                sl_distance, atr
-                            )
-                            tp_multiplier_source = "adaptive"
-                            self.logger.debug(
-                                f"[{symbol}] Adaptive TP: sl_dist/ATR={sl_distance / atr:.3f} -> multiplier {tp_multiplier}"
-                            )
+                        tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
+                            sl_distance, entry_price
+                        )
+                        tp_multiplier_source = "adaptive"
+                        self.logger.debug(
+                            f"[{symbol}] Adaptive TP: sl_dist_pct={distance_pct:.3f}% -> multiplier {tp_multiplier}"
+                        )
                     tp_price = entry_price + (sl_distance * tp_multiplier)
                     self.logger.info(
                         f"   SL Type: Liquidity Zone (behind zone low: {zone_low:.6f})"
@@ -1216,15 +1219,13 @@ class ExecutionService:
 
                     sl_distance = sl_price - entry_price
                     if self.adaptive_tp_enabled:
-                        atr = trade_data.get("atr")
-                        if atr is not None and atr > 0:
-                            tp_multiplier = self._get_adaptive_tp_multiplier(
-                                sl_distance, atr
-                            )
-                            tp_multiplier_source = "adaptive"
-                            self.logger.debug(
-                                f"[{symbol}] Adaptive TP: sl_dist/ATR={sl_distance / atr:.3f} -> multiplier {tp_multiplier}"
-                            )
+                        tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
+                            sl_distance, entry_price
+                        )
+                        tp_multiplier_source = "adaptive"
+                        self.logger.debug(
+                            f"[{symbol}] Adaptive TP: sl_dist_pct={distance_pct:.3f}% -> multiplier {tp_multiplier}"
+                        )
                     tp_price = entry_price - (sl_distance * tp_multiplier)
                     self.logger.info(
                         f"   SL Type: Liquidity Zone (behind zone high: {zone_high:.6f})"
@@ -1247,15 +1248,13 @@ class ExecutionService:
 
                     sl_distance = entry_price - sl_price  # Distance from entry to SL
                     if self.adaptive_tp_enabled:
-                        atr = trade_data.get("atr")
-                        if atr is not None and atr > 0:
-                            tp_multiplier = self._get_adaptive_tp_multiplier(
-                                sl_distance, atr
-                            )
-                            tp_multiplier_source = "adaptive"
-                            self.logger.debug(
-                                f"[{symbol}] Adaptive TP: sl_dist/ATR={sl_distance / atr:.3f} -> multiplier {tp_multiplier}"
-                            )
+                        tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
+                            sl_distance, entry_price
+                        )
+                        tp_multiplier_source = "adaptive"
+                        self.logger.debug(
+                            f"[{symbol}] Adaptive TP: sl_dist_pct={distance_pct:.3f}% -> multiplier {tp_multiplier}"
+                        )
                     tp_price = entry_price + (
                         sl_distance * tp_multiplier
                     )  # TP at multiplier distance above
@@ -1278,15 +1277,13 @@ class ExecutionService:
 
                     sl_distance = sl_price - entry_price  # Distance from entry to SL
                     if self.adaptive_tp_enabled:
-                        atr = trade_data.get("atr")
-                        if atr is not None and atr > 0:
-                            tp_multiplier = self._get_adaptive_tp_multiplier(
-                                sl_distance, atr
-                            )
-                            tp_multiplier_source = "adaptive"
-                            self.logger.debug(
-                                f"[{symbol}] Adaptive TP: sl_dist/ATR={sl_distance / atr:.3f} -> multiplier {tp_multiplier}"
-                            )
+                        tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
+                            sl_distance, entry_price
+                        )
+                        tp_multiplier_source = "adaptive"
+                        self.logger.debug(
+                            f"[{symbol}] Adaptive TP: sl_dist_pct={distance_pct:.3f}% -> multiplier {tp_multiplier}"
+                        )
                     tp_price = entry_price - (
                         sl_distance * tp_multiplier
                     )  # TP at multiplier distance below

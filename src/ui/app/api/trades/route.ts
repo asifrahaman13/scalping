@@ -73,6 +73,8 @@ export async function GET(request: NextRequest) {
     if (orderId) filter.order_id = orderId;
     const positionStatus = searchParams.get('positionStatus');
     if (positionStatus) filter.position_status = positionStatus;
+    const patternType = searchParams.get('patternType');
+    if (patternType) filter.pattern_type = patternType;
     const comment = searchParams.get('comment');
     if (comment) filter.comment = { $regex: comment, $options: 'i' };
 

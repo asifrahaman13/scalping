@@ -66,6 +66,7 @@ export default function TradeDashboard() {
     marketStructure: '',
     orderId: '',
     positionStatus: '',
+    patternType: '',
     comment: '',
   });
 
@@ -643,6 +644,18 @@ export default function TradeDashboard() {
                     <option value="open">Open</option>
                     <option value="win">Win</option>
                     <option value="loss">Loss</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Pattern Type</label>
+                  <select
+                    value={filters.patternType}
+                    onChange={(e) => handleFilterChange('patternType', e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">All</option>
+                    <option value="swing_point">Swing Point</option>
+                    <option value="displacement">Displacement</option>
                   </select>
                 </div>
                 <div>
