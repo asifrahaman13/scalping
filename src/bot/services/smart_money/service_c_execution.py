@@ -150,6 +150,12 @@ class ExecutionService:
         self.adaptive_tp_atr_period = adaptive_cfg.get(
             "atr_period", 14
         )  # for ATR/sl_atr_ratio display only
+        self.adaptive_tp_max_sl_distance_pct_cap = float(
+            adaptive_cfg.get("max_sl_distance_pct_cap", 0.85)
+        )
+        self.adaptive_tp_enforce_max_sl_distance_pct = bool(
+            adaptive_cfg.get("enforce_max_sl_distance_pct", True)
+        )
         self.adaptive_tp_default = adaptive_cfg.get("default_multiplier", 1.3)
         raw_brackets = adaptive_cfg.get("brackets", [])
         self.adaptive_tp_brackets = sorted(
@@ -198,20 +204,25 @@ class ExecutionService:
             entry_price: Entry price (used to compute distance %).
 
         Returns:
-            (tp_multiplier, distance_pct). distance_pct is for logging/UI.
+            (tp_multiplier, distance_pct_used). distance_pct_used is the (optionally capped)
+            % used for bracket lookup (useful for logging/UI).
             If brackets are empty or entry_price <= 0, returns (adaptive_tp_default, 0.0).
         """
         if not self.adaptive_tp_brackets or entry_price is None or entry_price <= 0:
             return (self.adaptive_tp_default, 0.0)
         distance_pct = (sl_distance / entry_price) * 100
+        cap = self.adaptive_tp_max_sl_distance_pct_cap
+        distance_pct_used = (
+            min(distance_pct, cap) if cap is not None and cap > 0 else distance_pct
+        )
         for b in self.adaptive_tp_brackets:
             max_pct = float(b.get("max_sl_distance_pct", 0))
-            if distance_pct < max_pct:
+            if distance_pct_used < max_pct:
                 return (
                     float(b.get("tp_multiplier", self.adaptive_tp_default)),
-                    distance_pct,
+                    distance_pct_used,
                 )
-        return (self.adaptive_tp_default, distance_pct)
+        return (self.adaptive_tp_default, distance_pct_used)
 
     def _setup_logger(self) -> logging.Logger:
         """Setup logging for the execution service."""
@@ -1191,13 +1202,23 @@ class ExecutionService:
                         return False
 
                     sl_distance = entry_price - sl_price
+                    raw_distance_pct = (sl_distance / entry_price) * 100
+                    cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
+                    if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
+                        # Clamp SL distance to cap% of entry (move SL closer)
+                        sl_distance = entry_price * (cap_pct / 100.0)
+                        sl_price = entry_price - sl_distance
+                        self.logger.warning(
+                            f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
+                        )
                     if self.adaptive_tp_enabled:
+                        actual_distance_pct = (sl_distance / entry_price) * 100
                         tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
                             sl_distance, entry_price
                         )
                         tp_multiplier_source = "adaptive"
                         self.logger.debug(
-                            f"[{symbol}] Adaptive TP: sl_dist_pct={distance_pct:.3f}% -> multiplier {tp_multiplier}"
+                            f"[{symbol}] Adaptive TP: sl_dist_pct={actual_distance_pct:.3f}% (used {distance_pct:.3f}%) -> multiplier {tp_multiplier}"
                         )
                     tp_price = entry_price + (sl_distance * tp_multiplier)
                     self.logger.info(
@@ -1218,13 +1239,23 @@ class ExecutionService:
                         return False
 
                     sl_distance = sl_price - entry_price
+                    raw_distance_pct = (sl_distance / entry_price) * 100
+                    cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
+                    if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
+                        # Clamp SL distance to cap% of entry (move SL closer)
+                        sl_distance = entry_price * (cap_pct / 100.0)
+                        sl_price = entry_price + sl_distance
+                        self.logger.warning(
+                            f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
+                        )
                     if self.adaptive_tp_enabled:
+                        actual_distance_pct = (sl_distance / entry_price) * 100
                         tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
                             sl_distance, entry_price
                         )
                         tp_multiplier_source = "adaptive"
                         self.logger.debug(
-                            f"[{symbol}] Adaptive TP: sl_dist_pct={distance_pct:.3f}% -> multiplier {tp_multiplier}"
+                            f"[{symbol}] Adaptive TP: sl_dist_pct={actual_distance_pct:.3f}% (used {distance_pct:.3f}%) -> multiplier {tp_multiplier}"
                         )
                     tp_price = entry_price - (sl_distance * tp_multiplier)
                     self.logger.info(
@@ -1247,13 +1278,23 @@ class ExecutionService:
                         return False
 
                     sl_distance = entry_price - sl_price  # Distance from entry to SL
+                    raw_distance_pct = (sl_distance / entry_price) * 100
+                    cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
+                    if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
+                        # Clamp SL distance to cap% of entry (move SL closer)
+                        sl_distance = entry_price * (cap_pct / 100.0)
+                        sl_price = entry_price - sl_distance
+                        self.logger.warning(
+                            f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
+                        )
                     if self.adaptive_tp_enabled:
+                        actual_distance_pct = (sl_distance / entry_price) * 100
                         tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
                             sl_distance, entry_price
                         )
                         tp_multiplier_source = "adaptive"
                         self.logger.debug(
-                            f"[{symbol}] Adaptive TP: sl_dist_pct={distance_pct:.3f}% -> multiplier {tp_multiplier}"
+                            f"[{symbol}] Adaptive TP: sl_dist_pct={actual_distance_pct:.3f}% (used {distance_pct:.3f}%) -> multiplier {tp_multiplier}"
                         )
                     tp_price = entry_price + (
                         sl_distance * tp_multiplier
@@ -1276,13 +1317,23 @@ class ExecutionService:
                         return False
 
                     sl_distance = sl_price - entry_price  # Distance from entry to SL
+                    raw_distance_pct = (sl_distance / entry_price) * 100
+                    cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
+                    if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
+                        # Clamp SL distance to cap% of entry (move SL closer)
+                        sl_distance = entry_price * (cap_pct / 100.0)
+                        sl_price = entry_price + sl_distance
+                        self.logger.warning(
+                            f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
+                        )
                     if self.adaptive_tp_enabled:
+                        actual_distance_pct = (sl_distance / entry_price) * 100
                         tp_multiplier, distance_pct = self._get_adaptive_tp_multiplier(
                             sl_distance, entry_price
                         )
                         tp_multiplier_source = "adaptive"
                         self.logger.debug(
-                            f"[{symbol}] Adaptive TP: sl_dist_pct={distance_pct:.3f}% -> multiplier {tp_multiplier}"
+                            f"[{symbol}] Adaptive TP: sl_dist_pct={actual_distance_pct:.3f}% (used {distance_pct:.3f}%) -> multiplier {tp_multiplier}"
                         )
                     tp_price = entry_price - (
                         sl_distance * tp_multiplier
@@ -1621,6 +1672,8 @@ class ExecutionService:
                     "confirmation_margin_percent": self.confirmation_margin_percent,
                     "wick_respect_tolerance": self.wick_respect_tolerance,
                     "wick_respect_ratio": self.wick_respect_ratio,
+                    "adaptive_tp_max_sl_distance_pct_cap": self.adaptive_tp_max_sl_distance_pct_cap,
+                    "adaptive_tp_enforce_max_sl_distance_pct": self.adaptive_tp_enforce_max_sl_distance_pct,
                     "tp_multiplier": self._get_tp_multiplier(
                         trade_data.get("market_structure", "ranged")
                     ),
