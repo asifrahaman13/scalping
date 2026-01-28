@@ -851,7 +851,7 @@ class ExecutionService:
                         )
                         continue
 
-                # Respect filter: N candles BEFORE breakout must respect zone boundary
+                # Respect filter: N candles BEFORE breakout must respect zone boundary (BODY ONLY)
                 respect_n = max(0, self.breakout_candle_respect_candles)
                 closed_idx = closed_df.index.get_loc(candle.name)
                 if respect_n > 0:
@@ -866,25 +866,29 @@ class ExecutionService:
                     prior_slice = closed_df.iloc[prior_start:closed_idx]
 
                     if market_direction == "bullish":
-                        # Support zone: prior upper wicks must NOT cross above zone high (with small tolerance)
+                        # Support zone: prior candle BODIES must NOT cross above zone high (with small tolerance)
+                        # i.e., max(open, close) must be <= zone_high * (1 + tol)
                         respect_level = poi_high * (
                             1 + self.breakout_candle_respect_tolerance
                         )
-                        if (prior_slice["high"] > respect_level).any():
+                        prior_body_high = prior_slice[["open", "close"]].max(axis=1)
+                        if (prior_body_high > respect_level).any():
                             self.logger.debug(
                                 f"[{symbol}] BreakoutCandle FAILED respect filter (bullish): "
-                                f"some prior highs > respect_level {respect_level:.6f}"
+                                f"some prior body highs > respect_level {respect_level:.6f}"
                             )
                             continue
                     elif market_direction == "bearish":
-                        # Resistance zone: prior lower wicks must NOT cross below zone low (with small tolerance)
+                        # Resistance zone: prior candle BODIES must NOT cross below zone low (with small tolerance)
+                        # i.e., min(open, close) must be >= zone_low * (1 - tol)
                         respect_level = poi_low * (
                             1 - self.breakout_candle_respect_tolerance
                         )
-                        if (prior_slice["low"] < respect_level).any():
+                        prior_body_low = prior_slice[["open", "close"]].min(axis=1)
+                        if (prior_body_low < respect_level).any():
                             self.logger.debug(
                                 f"[{symbol}] BreakoutCandle FAILED respect filter (bearish): "
-                                f"some prior lows < respect_level {respect_level:.6f}"
+                                f"some prior body lows < respect_level {respect_level:.6f}"
                             )
                             continue
 
@@ -912,11 +916,19 @@ class ExecutionService:
                             "close": candle_close,
                             "volume": float(candle.get("volume", 0)),
                         }
+                        # SL rule change: SL goes behind the candle BEFORE the breakout candle
+                        if closed_idx <= 0:
+                            self.logger.debug(
+                                f"[{symbol}] BreakoutCandle FAILED: no previous candle available for SL placement"
+                            )
+                            continue
+                        prev_candle = closed_df.iloc[closed_idx - 1]
+                        prev_high = float(prev_candle["high"])
                         return {
                             "direction": "short",
                             "pattern_type": "breakout_candle",
                             "pattern_candle": pattern_candle_dict,
-                            "pattern_sl_price": candle_high,  # SL at other extreme
+                            "pattern_sl_price": prev_high,  # SL at previous candle high
                             "tp_multiplier_override": float(
                                 self.breakout_candle_tp_multiplier
                             ),
@@ -940,11 +952,19 @@ class ExecutionService:
                             "close": candle_close,
                             "volume": float(candle.get("volume", 0)),
                         }
+                        # SL rule change: SL goes behind the candle BEFORE the breakout candle
+                        if closed_idx <= 0:
+                            self.logger.debug(
+                                f"[{symbol}] BreakoutCandle FAILED: no previous candle available for SL placement"
+                            )
+                            continue
+                        prev_candle = closed_df.iloc[closed_idx - 1]
+                        prev_low = float(prev_candle["low"])
                         return {
                             "direction": "long",
                             "pattern_type": "breakout_candle",
                             "pattern_candle": pattern_candle_dict,
-                            "pattern_sl_price": candle_low,  # SL at other extreme
+                            "pattern_sl_price": prev_low,  # SL at previous candle low
                             "tp_multiplier_override": float(
                                 self.breakout_candle_tp_multiplier
                             ),

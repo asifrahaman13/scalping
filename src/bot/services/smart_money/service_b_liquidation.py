@@ -508,8 +508,10 @@ class LiquidationService:
                         self.logger.debug(f"[{symbol}] Invalid direction: {direction}")
                         continue
 
-                # Add 0.2% tolerance as specified in SMC
-                tolerance = 0.002  # 0.2%
+                # Zone tolerance (expansion). Set to 0.0 to disable expansion.
+                # This expands the raw origin candle zone [zone_low, zone_high] to
+                # [zone_low*(1-tol), zone_high*(1+tol)].
+                tolerance = float(self.config.get("strategy", {}).get("smart_money_liquidation", {}).get("zone_tolerance", 0.0))
                 zone_low_tolerated = zone_low * (1 - tolerance)
                 zone_high_tolerated = zone_high * (1 + tolerance)
 

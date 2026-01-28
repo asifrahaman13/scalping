@@ -5,7 +5,7 @@ Validation Script for Step 2: Liquidation Zone Identification
 This script validates Service B (Liquidation Service) functionality by:
 1. Reading direction data from Service A (Redis)
 2. Finding the POI candle (previous to latest BOS) using Break of Structure analysis
-3. Using origin candle's high/low range as Point of Interest (POI) with ±0.2% tolerance
+3. Using origin candle's high/low range as Point of Interest (POI) with configurable tolerance (default 0.0)
 4. Displaying results for manual verification
 
 For bullish markets: Finds the most recent low where smart money likely placed buy orders
@@ -53,6 +53,11 @@ class LiquidationValidator:
         """Initialize the validator."""
         self.config_path = config_path
         self.config = self._load_config()
+        self.zone_tolerance = float(
+            self.config.get("strategy", {})
+            .get("smart_money_liquidation", {})
+            .get("zone_tolerance", 0.0)
+        )
 
         # Setup logger
         self.logger = logging.getLogger("liquidation_validator")
@@ -657,8 +662,8 @@ class LiquidationValidator:
             poi_low = candle_low  # Bottom wick
             poi_high = candle_high  # Top wick
 
-            # Apply ±0.2% tolerance as specified
-            tolerance = 0.002  # 0.2%
+            # Apply configured zone tolerance (0.0 disables expansion)
+            tolerance = float(self.zone_tolerance)
             poi_low = poi_low * (1 - tolerance)
             poi_high = poi_high * (1 + tolerance)
 
@@ -779,8 +784,8 @@ class LiquidationValidator:
             poi_low = candle_low  # Bottom wick
             poi_high = candle_high  # Top wick
 
-            # Apply ±0.2% tolerance as specified
-            tolerance = 0.002  # 0.2%
+            # Apply configured zone tolerance (0.0 disables expansion)
+            tolerance = float(self.zone_tolerance)
             poi_low = poi_low * (1 - tolerance)
             poi_high = poi_high * (1 + tolerance)
 
@@ -897,8 +902,8 @@ class LiquidationValidator:
             print("\n⚪ Ranged Direction - No liquidation zone")
             return None
 
-        # Apply ±0.2% tolerance as specified
-        tolerance = 0.002  # 0.2%
+        # Apply configured zone tolerance (0.0 disables expansion)
+        tolerance = float(self.zone_tolerance)
         poi_low = poi_low * (1 - tolerance)
         poi_high = poi_high * (1 + tolerance)
 

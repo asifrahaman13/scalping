@@ -70,7 +70,7 @@ risk_management:
   # ---------------------------------------------------------------------------
   adaptive_tp_multiplier:
     # Shared clamp for all patterns (in %). If SL distance > cap, SL is moved closer to exactly cap%.
-    max_sl_distance_pct_cap: 1.0
+    max_sl_distance_pct_cap: 2.0
 
     # Backward-compat switch (deprecated): if tp_multiplier_by_pattern is missing, the old single-table behavior can be used.
     enabled: true
@@ -86,11 +86,11 @@ risk_management:
         - max_sl_distance_pct: 0.10
           tp_multiplier: 10
         - max_sl_distance_pct: 0.20
-          tp_multiplier: 5
-        - max_sl_distance_pct: 0.30
           tp_multiplier: 3
+        - max_sl_distance_pct: 0.30
+          tp_multiplier: 2
         - max_sl_distance_pct: 0.50
-          tp_multiplier: 1.8
+          tp_multiplier: 1.5
         - max_sl_distance_pct: 0.70
           tp_multiplier: 1.5
         - max_sl_distance_pct: 1.00
@@ -115,20 +115,20 @@ risk_management:
 
     breakout_candle:
       enabled: true
-      default_multiplier: 3.0
+      default_multiplier: 2.0
       brackets:
         - max_sl_distance_pct: 0.10
           tp_multiplier: 3
         - max_sl_distance_pct: 0.20
           tp_multiplier: 3
         - max_sl_distance_pct: 0.30
-          tp_multiplier: 3.0
+          tp_multiplier: 2.0
         - max_sl_distance_pct: 0.50
-          tp_multiplier: 3.0
+          tp_multiplier: 2.0
         - max_sl_distance_pct: 0.70
-          tp_multiplier: 3.0
+          tp_multiplier: 2.0
         - max_sl_distance_pct: 1.00
-          tp_multiplier: 3.0
+          tp_multiplier: 2.0
 
 market:
   timeframe: "15m"  # Base timeframe for analysis
@@ -532,6 +532,8 @@ market:
   min_trade_size: 6.0  # Minimum trade size in USDT (CoinDCX requirement)
 
 strategy:
+  smart_money_liquidation:
+    zone_tolerance: 0.0  # Expand POI zones by this fraction (0.0 = no expansion)
   smart_money_execution:
     # SMC Execution Service Parameters (Service C)
     enabled: true
@@ -546,8 +548,8 @@ strategy:
 
     # Wick validation applied to previous N candles + failed auction check
     strong_wick_ratio: 0.3  # Strong wick ratio for Candle A (35% of candle range)
-    wick_respect_candles: 15  # Number of candles BEFORE Candle A that must respect the swing level
-    wick_respect_ratio: 0.25  # Ratio of wick used for respect level (0.35 = 35% of wick). Candles must not breach this level (Steps 2 & 3).
+    wick_respect_candles: 10  # Number of candles BEFORE Candle A that must respect the swing level
+    wick_respect_ratio: 0.00  # Ratio of wick used for respect level (0.05 = 5% of wick). Candles must not breach this level (Steps 2 & 3).
 
     # Fair Value Gap (FVG) Detection Parameters
     # Gap validation: gap_size >= fvg_atr_multiplier × ATR(fvg_atr_period)
@@ -580,13 +582,13 @@ strategy:
     breakout_candle_atr_multiplier: 0.3  # Candle range must be >= ATR × this (e.g. 1.5 = 1.5× ATR)
     breakout_candle_min_body_ratio: 0.65  # Body / (high-low) must be >= 65% (to avoid long wicks)
     breakout_candle_respect_candles: 5   # N candles BEFORE breakout that must respect zone (see algorithm.md)
-    breakout_candle_respect_tolerance: 0.0015  # 0.15% tolerance for prior wick respect to zone boundary
+    breakout_candle_respect_tolerance: 0.000  # 0.15% tolerance for prior wick respect to zone boundary. Currently zero
 
     # Execution timeframe
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
 
     # Position sizing
-    trade_amount_usdt: 10.0  # Fixed trade amount in USDT per trade
+    trade_amount_usdt: 20.0  # Fixed trade amount in USDT per trade
     
     # Stop Loss Configuration
     sl_type: "behind_candle"  # "behind_candle" or "liquidity_zone"
