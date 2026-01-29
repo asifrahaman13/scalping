@@ -322,7 +322,6 @@ class ExecutionService:
             return data
         except Exception as e:
             raise ValueError(f"Failed to load config from {self.config_path}: {e}")
-         
 
     def _setup_api(self) -> None:
         """Setup CoinDCX API with credentials from environment."""
@@ -771,8 +770,6 @@ class ExecutionService:
             return 0.0
 
         return sum(ranges) / len(ranges)
-
-   
 
     def _detect_breakout_candle_in_zone(
         self,
@@ -1267,9 +1264,7 @@ class ExecutionService:
                 self.logger.info(
                     f"   SL: ${sl_price:.6f} (Zone high: ${zone_high:.6f} + {self.sl_buffer_percent * 100:.2f}% buffer)"
                 )
-            self.logger.info(
-                f"   SL Distance (zone size for TP): {sl_distance:.6f}"
-            )
+            self.logger.info(f"   SL Distance (zone size for TP): {sl_distance:.6f}")
             self.logger.info(
                 f"   TP: ${tp_price:.6f} ({sl_distance * tp_multiplier:.6f} reward, {tp_multiplier}x multiplier)"
             )
@@ -1808,7 +1803,9 @@ class ExecutionService:
                 # In ranged markets, trade BOTH sides:
                 # - support zones -> bullish bias (look for LONG)
                 # - resistance zones -> bearish bias (look for SHORT)
-                market_direction = direction  # bullish | bearish | ranged (from Service A)
+                market_direction = (
+                    direction  # bullish | bearish | ranged (from Service A)
+                )
                 zone_type_lc = str(zone_type).lower()
                 if market_direction == "ranged":
                     if zone_type_lc in ("support", "demand"):

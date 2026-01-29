@@ -347,14 +347,12 @@ class LiquidationService:
                 for fvg_zone in fvg_zones:
                     # In bullish markets, only include support zones (bullish FVGs)
                     # In bearish markets, only include resistance zones (bearish FVGs)
-                    # In ranged markets, include all FVG zones (both support and resistance)
+                    # In ranged markets, NO FVG zones - only wick-based swing zones for precision
                     if direction == "bullish" and fvg_zone["zone_type"] == "support":
                         relevant_fvg_zones.append(fvg_zone)
                     elif (
                         direction == "bearish" and fvg_zone["zone_type"] == "resistance"
                     ):
-                        relevant_fvg_zones.append(fvg_zone)
-                    elif direction == "ranged":
                         relevant_fvg_zones.append(fvg_zone)
 
             # Handle ranged markets - create POI zones from swing candle ranges
@@ -519,7 +517,11 @@ class LiquidationService:
                 # Zone tolerance (expansion). Set to 0.0 to disable expansion.
                 # This expands the raw origin candle zone [zone_low, zone_high] to
                 # [zone_low*(1-tol), zone_high*(1+tol)].
-                tolerance = float(self.config.get("strategy", {}).get("smart_money_liquidation", {}).get("zone_tolerance", 0.0))
+                tolerance = float(
+                    self.config.get("strategy", {})
+                    .get("smart_money_liquidation", {})
+                    .get("zone_tolerance", 0.0)
+                )
                 zone_low_tolerated = zone_low * (1 - tolerance)
                 zone_high_tolerated = zone_high * (1 + tolerance)
 
