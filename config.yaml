@@ -553,7 +553,7 @@ strategy:
     breakout_candle_tp_multiplier: 2.0
     breakout_candle_atr_period: 14       # ATR period (high-low) for breakout candle strength filter
     breakout_candle_atr_multiplier: 0.3  # Candle range must be >= ATR × this (e.g. 1.5 = 1.5× ATR)
-    breakout_candle_min_body_ratio: 0.65  # Body / (high-low) must be >= 65% (to avoid long wicks)
+    breakout_candle_min_body_ratio: 0.35  # Body / (high-low) must be >= 65% (to avoid long wicks)
     breakout_candle_respect_candles: 5   # N candles BEFORE breakout that must respect zone (see algorithm.md)
     breakout_candle_respect_tolerance: 0.0015  # 0.15% tolerance for prior BODY respect to zone (body can be this far past zone and still pass)
 
