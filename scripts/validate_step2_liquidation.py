@@ -739,7 +739,7 @@ class LiquidationValidator:
                 print("   [DEBUG] all_poi_zones evaluates to False")
                 return None
 
-            # Use closed candles only (developing candle already excluded via closed_df); include all zones from closed data
+            # Developing candle (-1) already excluded via closed_df; all zones from closed data are used
             print("\n📊 All POI Zones Found:")
             for i, zone in enumerate(all_poi_zones, 1):
                 low_val = zone.get("gap_bottom", zone["poi_candle"]["low"])

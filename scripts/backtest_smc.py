@@ -235,21 +235,6 @@ class SMCBacktester:
                     patterns.append(pattern)
                 else:
                     print("         ❌ No swing point pattern found")
-                    # Try displacement pattern
-                    if self.execution_service.displacement_enabled:
-                        pattern = (
-                            self.execution_service._detect_displacement_pattern_in_zone(
-                                df_15m, direction, poi_low, poi_high, symbol
-                            )
-                        )
-                        if pattern and pattern.get("direction"):
-                            print(
-                                f"         ✅ Found displacement pattern: {pattern.get('direction')}"
-                            )
-                            pattern["zone"] = zone
-                            patterns.append(pattern)
-                        else:
-                            print("         ❌ No displacement pattern found")
             except Exception as e:
                 print(f"         ⚠️ Error detecting pattern in zone #{i + 1}: {e}")
                 import traceback

@@ -81,54 +81,37 @@ risk_management:
   tp_multiplier_by_pattern:
     swing_point:
       enabled: true
-      default_multiplier: 1.3
+      default_multiplier: 1.2
       brackets:
         - max_sl_distance_pct: 0.10
           tp_multiplier: 10
         - max_sl_distance_pct: 0.20
-          tp_multiplier: 3
+          tp_multiplier: 1.5
         - max_sl_distance_pct: 0.30
-          tp_multiplier: 2
+          tp_multiplier: 1.5
         - max_sl_distance_pct: 0.50
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
         - max_sl_distance_pct: 0.70
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
         - max_sl_distance_pct: 1.00
-          tp_multiplier: 1.3
-
-    displacement:
-      enabled: true
-      default_multiplier: 1.3
-      brackets:
-        - max_sl_distance_pct: 0.10
-          tp_multiplier: 10
-        - max_sl_distance_pct: 0.20
-          tp_multiplier: 5
-        - max_sl_distance_pct: 0.30
-          tp_multiplier: 3
-        - max_sl_distance_pct: 0.50
-          tp_multiplier: 1.8
-        - max_sl_distance_pct: 0.70
-          tp_multiplier: 1.5
-        - max_sl_distance_pct: 1.00
-          tp_multiplier: 1.3
+          tp_multiplier: 1.2
 
     breakout_candle:
       enabled: true
-      default_multiplier: 1.5
+      default_multiplier: 1.2
       brackets:
         - max_sl_distance_pct: 0.10
           tp_multiplier: 3
         - max_sl_distance_pct: 0.20
-          tp_multiplier: 3
+          tp_multiplier: 1.3
         - max_sl_distance_pct: 0.30
-          tp_multiplier: 1.5
+          tp_multiplier: 1.4
         - max_sl_distance_pct: 0.50
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
         - max_sl_distance_pct: 0.70
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
         - max_sl_distance_pct: 1.00
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
 
 market:
   timeframe: "15m"  # Base timeframe for analysis
@@ -542,7 +525,7 @@ strategy:
     candles_required: 25  # Total candles to fetch (includes current forming candle)
     analysis_candles: 22   # Candles to use for pattern analysis (excluding current forming candle)
 
-    # Pattern detection (order: swing point → displacement → breakout_candle)
+    # Pattern detection (order: swing point → breakout_candle)
     swing_point_enabled: true       # Enable/disable swing point pattern (checked first)
     pattern_detection_lookback: 3  # Candles to scan for reversal patterns (ONLY most recent 3 candles)
 
@@ -560,16 +543,6 @@ strategy:
     confirmation_margin_percent: 0.0015  # 0.15% above wick level for Candle B confirmation
     wick_respect_tolerance: 0.0015  # 0.15% tolerance for wick respect validation
     zone_breakout_confirmation_enabled: false  # Enable/disable Step 4: Zone breakout confirmation requirement
-
-    # Displacement Candle Pattern (Alternative Entry)
-    # A strong candle near the POI zone that closes outside in favorable direction
-    displacement_enabled: false              # Enable/disable displacement candle entries
-    displacement_scan_candles: 4            # Number of recent candles to scan for displacement pattern
-    displacement_engulf_candles: 5          # Number of previous candles (before the candidate) that must be engulfed
-    displacement_atr_period: 14             # ATR period for calculating average candle body size
-    displacement_atr_multiplier: 1.5        # Body must be >= ATR × this multiplier (1.5 = 50% above ATR)
-    displacement_zone_tolerance: 0.0015     # Tolerance for proximity to zone (0.25% above zone is OK)
-    displacement_min_close_distance: 0.000  # Minimum close distance outside zone (0.2% of zone boundary)
 
     # Breakout Candle: Zone-touch + close-through (simple breakout-confirmation entry)
     # - Bearish bias: bearish candle touches POI zone and CLOSES below zone (close < zone low) -> SHORT

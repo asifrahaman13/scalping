@@ -86,9 +86,6 @@ class ExecutionService:
             "wick_respect_ratio", 0.5
         )  # Ratio of wick for respect level (0.5 = 50%). Steps 2 & 3 use this.
 
-        # Displacement Candle Pattern (legacy, disabled by default – entry type removed)
-        self.displacement_enabled = False
-
         # Breakout Candle: Zone-touch + close-through (simple breakout-confirmation entry)
         self.breakout_candle_enabled = smc_config.get("breakout_candle_enabled", False)
         self.breakout_candle_scan_candles = smc_config.get(
@@ -1152,7 +1149,6 @@ class ExecutionService:
                     f"🎛️  [{symbol}] TP multiplier overridden: {tp_multiplier} ({tp_multiplier_source})"
                 )
 
-            sl_type_effective = trade_data.get("force_sl_type") or self.sl_type
             pattern_type = trade_data.get("pattern_type", "swing_point")
 
             # Get live current price for entry
@@ -1170,192 +1166,61 @@ class ExecutionService:
                 self.logger.error(f"❌ [{symbol}] Failed to get live price: {e}")
                 return False
 
-            # Calculate SL and TP based on SL type configuration
-            if sl_type_effective == "liquidity_zone":
-                # SL behind liquidity zone (POI zone)
-                zone_low = zone_data.get("low", 0)
-                zone_high = zone_data.get("high", 0)
+            # Calculate SL and TP: use zone-based SL (other side of POI zone), sl_distance = zone size, clamp to cap for TP
+            zone_low = zone_data.get("low", 0)
+            zone_high = zone_data.get("high", 0)
+            cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
 
-                if direction == "long":
-                    # Long trade: SL below zone low (behind the liquidity zone)
-                    sl_price = zone_low * (1 - self.sl_buffer_percent)
-
-                    # Validate that SL is below entry price
-                    if sl_price >= entry_price:
-                        self.logger.warning(
-                            f"⚠️ [{symbol}] Invalid LONG setup - Zone SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
-                        )
-                        self.logger.warning(
-                            f"   Zone low: {zone_low:.6f}, Zone high: {zone_high:.6f}"
-                        )
-                        return False
-
-                    sl_distance = entry_price - sl_price
-                    raw_distance_pct = (sl_distance / entry_price) * 100
-                    cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
-                    if (
-                        cap_pct is not None
-                        and cap_pct > 0
-                        and raw_distance_pct > cap_pct
-                    ):
-                        # Clamp SL distance to cap% of entry (move SL closer)
-                        sl_distance = entry_price * (cap_pct / 100.0)
-                        sl_price = entry_price - sl_distance
-                        self.logger.warning(
-                            f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
-                        )
-                    if tp_multiplier_override is None:
-                        m, used_pct, src = self._get_pattern_tp_multiplier(
-                            pattern_type, sl_distance, entry_price
-                        )
-                        if src != "fixed" and m > 0:
-                            tp_multiplier = m
-                            tp_multiplier_source = src
-                            self.logger.debug(
-                                f"[{symbol}] Adaptive TP ({src}): sl_dist_pct_used={used_pct:.3f}% -> multiplier {tp_multiplier}"
-                            )
-                    tp_price = entry_price + (sl_distance * tp_multiplier)
-                    self.logger.info(
-                        f"   SL Type: Liquidity Zone (behind zone low: {zone_low:.6f})"
+            # SL at other side of POI zone (not candle-based); sl_distance for TP = zone size
+            if direction == "long":
+                # Long: SL below zone low (behind the liquidity zone)
+                sl_price = zone_low * (1 - self.sl_buffer_percent)
+                if sl_price >= entry_price:
+                    self.logger.warning(
+                        f"⚠️ [{symbol}] Invalid LONG setup - Zone SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
                     )
-                else:  # short
-                    # Short trade: SL above zone high (behind the liquidity zone)
-                    sl_price = zone_high * (1 + self.sl_buffer_percent)
-
-                    # Validate that SL is above entry price
-                    if sl_price <= entry_price:
-                        self.logger.warning(
-                            f"⚠️ [{symbol}] Invalid SHORT setup - Zone SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
-                        )
-                        self.logger.warning(
-                            f"   Zone low: {zone_low:.6f}, Zone high: {zone_high:.6f}"
-                        )
-                        return False
-
-                    sl_distance = sl_price - entry_price
-                    raw_distance_pct = (sl_distance / entry_price) * 100
-                    cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
-                    if (
-                        cap_pct is not None
-                        and cap_pct > 0
-                        and raw_distance_pct > cap_pct
-                    ):
-                        # Clamp SL distance to cap% of entry (move SL closer)
-                        sl_distance = entry_price * (cap_pct / 100.0)
-                        sl_price = entry_price + sl_distance
-                        self.logger.warning(
-                            f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
-                        )
-                    distance_pct_used = None
-                    if tp_multiplier_override is None:
-                        m, used_pct, src = self._get_pattern_tp_multiplier(
-                            pattern_type, sl_distance, entry_price
-                        )
-                        distance_pct_used = used_pct
-                        if src != "fixed" and m > 0:
-                            tp_multiplier = m
-                            tp_multiplier_source = src
-                            self.logger.debug(
-                                f"[{symbol}] Adaptive TP ({src}): sl_dist_pct_used={used_pct:.3f}% -> multiplier {tp_multiplier}"
-                            )
-                    tp_price = entry_price - (sl_distance * tp_multiplier)
-                    self.logger.info(
-                        f"   SL Type: Liquidity Zone (behind zone high: {zone_high:.6f})"
+                    return False
+                # SL distance for TP = zone size (not entry-to-SL)
+                sl_distance = zone_high - zone_low
+            else:  # short
+                # Short: SL above zone high (behind the liquidity zone)
+                sl_price = zone_high * (1 + self.sl_buffer_percent)
+                if sl_price <= entry_price:
+                    self.logger.warning(
+                        f"⚠️ [{symbol}] Invalid SHORT setup - Zone SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
                     )
-            else:  # sl_type == "behind_candle" (default)
-                # SL at pattern candle extreme (current implementation)
-                if direction == "long":
-                    # Long trade: SL below candle low (with buffer for breathing room)
-                    sl_price = pattern_sl_price * (1 - self.sl_buffer_percent)
+                    return False
+                sl_distance = zone_high - zone_low
 
-                    # Validate that SL is below entry price
-                    if sl_price >= entry_price:
-                        self.logger.warning(
-                            f"⚠️ [{symbol}] Invalid LONG setup - Pattern SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
-                        )
-                        self.logger.warning(
-                            f"   Pattern SL from candle low: {pattern_sl_price:.6f}"
-                        )
-                        return False
+            # Cap: if zone size as % of entry > cap, clamp sl_distance for TP only (SL stays at zone; don't skip)
+            raw_distance_pct = (sl_distance / entry_price) * 100
+            if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
+                sl_distance = entry_price * (cap_pct / 100.0)
+                self.logger.info(
+                    f"   SL distance (zone size) clamped for TP: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL remains at zone)"
+                )
 
-                    sl_distance = entry_price - sl_price  # Distance from entry to SL
-                    raw_distance_pct = (sl_distance / entry_price) * 100
-                    cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
-                    if (
-                        cap_pct is not None
-                        and cap_pct > 0
-                        and raw_distance_pct > cap_pct
-                    ):
-                        # Clamp SL distance to cap% of entry (move SL closer)
-                        sl_distance = entry_price * (cap_pct / 100.0)
-                        sl_price = entry_price - sl_distance
-                        self.logger.warning(
-                            f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
-                        )
-                    distance_pct_used = None
-                    if tp_multiplier_override is None:
-                        m, used_pct, src = self._get_pattern_tp_multiplier(
-                            pattern_type, sl_distance, entry_price
-                        )
-                        distance_pct_used = used_pct
-                        if src != "fixed" and m > 0:
-                            tp_multiplier = m
-                            tp_multiplier_source = src
-                            self.logger.debug(
-                                f"[{symbol}] Adaptive TP ({src}): sl_dist_pct_used={used_pct:.3f}% -> multiplier {tp_multiplier}"
-                            )
-                    tp_price = entry_price + (
-                        sl_distance * tp_multiplier
-                    )  # TP at multiplier distance above
-                    self.logger.info(
-                        f"   SL Type: Behind Candle (candle low: {pattern_sl_price:.6f})"
+            if tp_multiplier_override is None:
+                m, used_pct, src = self._get_pattern_tp_multiplier(
+                    pattern_type, sl_distance, entry_price
+                )
+                if src != "fixed" and m > 0:
+                    tp_multiplier = m
+                    tp_multiplier_source = src
+                    self.logger.debug(
+                        f"[{symbol}] Adaptive TP ({src}): sl_dist_pct_used={used_pct:.3f}% -> multiplier {tp_multiplier}"
                     )
-                else:  # short
-                    # Short trade: SL above candle high (with buffer for breathing room)
-                    sl_price = pattern_sl_price * (1 + self.sl_buffer_percent)
 
-                    # Validate that SL is above entry price
-                    if sl_price <= entry_price:
-                        self.logger.warning(
-                            f"⚠️ [{symbol}] Invalid SHORT setup - Pattern SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
-                        )
-                        self.logger.warning(
-                            f"   Pattern SL from candle high: {pattern_sl_price:.6f}"
-                        )
-                        return False
-
-                    sl_distance = sl_price - entry_price  # Distance from entry to SL
-                    raw_distance_pct = (sl_distance / entry_price) * 100
-                    cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
-                    if (
-                        cap_pct is not None
-                        and cap_pct > 0
-                        and raw_distance_pct > cap_pct
-                    ):
-                        # Clamp SL distance to cap% of entry (move SL closer)
-                        sl_distance = entry_price * (cap_pct / 100.0)
-                        sl_price = entry_price + sl_distance
-                        self.logger.warning(
-                            f"⚠️ [{symbol}] SL clamped: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
-                        )
-                    distance_pct_used = None
-                    if tp_multiplier_override is None:
-                        m, used_pct, src = self._get_pattern_tp_multiplier(
-                            pattern_type, sl_distance, entry_price
-                        )
-                        distance_pct_used = used_pct
-                        if src != "fixed" and m > 0:
-                            tp_multiplier = m
-                            tp_multiplier_source = src
-                            self.logger.debug(
-                                f"[{symbol}] Adaptive TP ({src}): sl_dist_pct_used={used_pct:.3f}% -> multiplier {tp_multiplier}"
-                            )
-                    tp_price = entry_price - (
-                        sl_distance * tp_multiplier
-                    )  # TP at multiplier distance below
-                    self.logger.info(
-                        f"   SL Type: Behind Candle (candle high: {pattern_sl_price:.6f})"
-                    )
+            if direction == "long":
+                tp_price = entry_price + (sl_distance * tp_multiplier)
+                self.logger.info(
+                    f"   SL Type: POI Zone (behind zone low: {zone_low:.6f})"
+                )
+            else:
+                tp_price = entry_price - (sl_distance * tp_multiplier)
+                self.logger.info(
+                    f"   SL Type: POI Zone (behind zone high: {zone_high:.6f})"
+                )
 
             # Check if symbol already has an open position
             try:
@@ -1385,27 +1250,17 @@ class ExecutionService:
 
             self.logger.info(f"📈 [{symbol}] Executing {direction.upper()} trade")
             self.logger.info(f"   Live Entry Price: ${entry_price:.6f} (from API)")
-            if sl_type_effective == "liquidity_zone":
-                zone_low = zone_data.get("low", 0)
-                zone_high = zone_data.get("high", 0)
-                if direction == "long":
-                    self.logger.info(
-                        f"   SL: ${sl_price:.6f} (Zone low: ${zone_low:.6f} - {self.sl_buffer_percent * 100:.2f}% buffer)"
-                    )
-                else:
-                    self.logger.info(
-                        f"   SL: ${sl_price:.6f} (Zone high: ${zone_high:.6f} + {self.sl_buffer_percent * 100:.2f}% buffer)"
-                    )
-            else:  # behind_candle
-                if direction == "long":
-                    self.logger.info(
-                        f"   SL: ${sl_price:.6f} (Candle low: ${pattern_sl_price:.6f} - {self.sl_buffer_percent * 100:.2f}% buffer)"
-                    )
-                else:
-                    self.logger.info(
-                        f"   SL: ${sl_price:.6f} (Candle high: ${pattern_sl_price:.6f} + {self.sl_buffer_percent * 100:.2f}% buffer)"
-                    )
-            self.logger.info(f"   SL Distance: {sl_distance:.6f} (entry to SL)")
+            if direction == "long":
+                self.logger.info(
+                    f"   SL: ${sl_price:.6f} (Zone low: ${zone_low:.6f} - {self.sl_buffer_percent * 100:.2f}% buffer)"
+                )
+            else:
+                self.logger.info(
+                    f"   SL: ${sl_price:.6f} (Zone high: ${zone_high:.6f} + {self.sl_buffer_percent * 100:.2f}% buffer)"
+                )
+            self.logger.info(
+                f"   SL Distance (zone size for TP): {sl_distance:.6f}"
+            )
             self.logger.info(
                 f"   TP: ${tp_price:.6f} ({sl_distance * tp_multiplier:.6f} reward, {tp_multiplier}x multiplier)"
             )
@@ -1665,8 +1520,6 @@ class ExecutionService:
                 "pattern_candle": trade_data["pattern_candle"],
                 "pattern_sl_price": trade_data["pattern_sl_price"],
                 "pattern_timestamp": trade_data["pattern_candle"]["timestamp"],
-                # Displacement candle details (if pattern is displacement)
-                "displacement_candle": trade_data.get("displacement_candle"),
                 # Swing candle details (if pattern is swing_point)
                 "swing_candle": trade_data.get("swing_candle"),
                 # Market conditions
@@ -1700,7 +1553,7 @@ class ExecutionService:
                 "trend_direction": "bullish" if direction == "long" else "bearish",
                 "pattern_type": trade_data.get(
                     "pattern_type", "swing_point"
-                ),  # "swing_point" or "displacement"
+                ),  # "swing_point" or "breakout_candle"
                 "zone_touch_type": "A(in_zone) B(in_zone)",  # Both candles in zone
                 # Performance tracking
                 "unrealized_pnl": 0.0,
@@ -1943,7 +1796,7 @@ class ExecutionService:
                 )
 
                 # Pattern priority (configurable enable/disable):
-                # 1) Breakout Candle → 2) Swing Point → 3) Displacement
+                # 1) Breakout Candle → 2) Swing Point
                 pattern = None
 
                 # Try Pattern 1: Breakout Candle (if enabled)
@@ -2022,7 +1875,7 @@ class ExecutionService:
                     elif pattern_type == "breakout_candle":
                         candle_ref = "Breakout candle"
                     else:
-                        candle_ref = "Displacement candle"
+                        candle_ref = f"Pattern ({pattern_type})"
 
                     if trade_direction == "long":
                         self.logger.info(
