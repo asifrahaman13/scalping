@@ -86,6 +86,9 @@ class LiquidationValidator:
             "ranged_max_resistance_zones", 3
         )
         self.ranged_max_support_zones = redis_config.get("ranged_max_support_zones", 3)
+        
+        # Swing point detection configuration
+        self.swing_point_lookback = redis_config.get("swing_point_lookback", 3)
 
         # Store precision for symbols (will be calculated as needed)
         self._precision_cache = {}
@@ -436,7 +439,7 @@ class LiquidationValidator:
 
         try:
             # Find swing points across available data
-            swing_highs, swing_lows = self._find_swing_points(df, direction, lookback=3)
+            swing_highs, swing_lows = self._find_swing_points(df, direction)
 
             if not swing_highs or not swing_lows:
                 print("❌ No swing points found")
@@ -836,10 +839,11 @@ class LiquidationValidator:
         return calculate_atr(df, period)
 
     def _find_swing_points(
-        self, df: pd.DataFrame, direction: str = "bullish", lookback: int = 3
+        self, df: pd.DataFrame, direction: str = "bullish", lookback: int | None = None
     ) -> tuple:
         """Find swing highs and swing lows (uses core module)."""
-        return find_swing_points(df, lookback)
+        effective_lookback = lookback if lookback is not None else self.swing_point_lookback
+        return find_swing_points(df, int(effective_lookback))
 
     async def _get_direction_data(self, symbol: str) -> dict | None:
         """Get direction data from Redis."""

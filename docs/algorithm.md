@@ -9,7 +9,7 @@ A microservices-based trading system implementing Smart Money Concept analysis f
 1. [Architecture Overview](#architecture-overview)
 2. [Service A: Direction Determination](#service-a-direction-determination)
    - [Swing Point Detection Algorithm](#swing-point-detection-algorithm)
-   - [Directional Trend Delta (DTD) Algorithm](#directional-trend-delta-dtd-algorithm)
+   - [Swing Subsequence Algorithm](#swing-subsequence-algorithm)
    - [Swing Filtering by Market Direction](#swing-filtering-by-market-direction)
 3. [Service B: Liquidation Zone Identification](#service-b-liquidation-zone-identification)
    - [POI Zone Creation Algorithm](#poi-zone-creation-algorithm)
@@ -45,7 +45,7 @@ The system consists of three independent microservices communicating via Redis:
 │ • Configurable      │     │ • Configurable      │     │ • Configurable      │
 │   timeframe candles │     │   timeframe candles │     │   execution         │
 │ • N candle window   │     │ • POI zones         │     │   timeframe candles │
-│ • DTD algorithm     │     │ • FVG detection     │     │ • Pattern detection │
+│ • Swing Subsequence │     │ • FVG detection     │     │ • Pattern detection │
 │ • Configurable      │     │ • Configurable      │     │ • Order execution   │
 │   interval          │     │   interval          │     │ • Configurable      │
 │                     │     │                     │     │   interval          │
@@ -98,7 +98,7 @@ def find_swing_points(df, lookback=3):
     
     Parameters:
         df: DataFrame with columns ['open', 'high', 'low', 'close', 'volume']
-        lookback: Number of candles to check on each side (default: 3)
+        lookback: Number of candles to check on each side (configurable via redis.swing_point_lookback)
     
     Returns:
         Tuple of (swing_highs, swing_lows)
@@ -168,19 +168,19 @@ Price
 
 ---
 
-### Directional Trend Delta (DTD) Algorithm
+### Swing Subsequence Algorithm
 
 **File**: `src/bot/core/swing_analysis.py` → `analyze_market_structure()`
 
-The DTD algorithm measures the rate of price change normalized per hour to classify market direction.
+The Swing Subsequence algorithm classifies market direction by finding the **Longest Increasing Subsequence (LIS)** and **Longest Decreasing Subsequence (LDS)** in raw swing point prices.
 
 #### Core Concept
 
-Instead of counting patterns (HH/HL/LL/LH), DTD measures the **slope** of price movement:
+Instead of calculating slopes or deltas, this algorithm analyzes the **structure of swing sequences**:
 
-- **Positive slope** → Price is trending up → BULLISH
-- **Negative slope** → Price is trending down → BEARISH
-- **Near-zero slope** → Price is flat → RANGED
+- **BULLISH**: If both swing highs AND swing lows form increasing sequences (Higher Highs + Higher Lows)
+- **BEARISH**: If both swing highs AND swing lows form decreasing sequences (Lower Highs + Lower Lows)
+- **RANGED**: No clear directional pattern in swing sequences
 
 #### Algorithm Steps
 
@@ -196,192 +196,100 @@ Instead of counting patterns (HH/HL/LL/LH), DTD measures the **slope** of price 
 │   swing_highs = [(idx1, price1), (idx2, price2), ...]                          │
 │   swing_lows = [(idx1, price1), (idx2, price2), ...]                           │
 │                                                                                │
-└────────────────────────────────────────────────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────────┐
-│ STEP 2: DEFINE STRUCTURE BOUNDARIES                                            │
-├────────────────────────────────────────────────────────────────────────────────┤
-│                                                                                │
-│   Start Point = FIRST swing low (earliest in time)                             │
-│   End Point = LAST swing high (most recent)                                    │
-│                                                                                │
-│   start_index, start_price = swing_lows[0]                                     │
-│   end_index, end_price = swing_highs[-1]                                       │
-│                                                                                │
-│   candle_span = end_index - start_index                                        │
+│   Minimum swings required: min_swings_required (default: 3) for each           │
 │                                                                                │
 └────────────────────────────────────────────────────────────────────────────────┘
                                        │
                                        ▼
 ┌────────────────────────────────────────────────────────────────────────────────┐
-│ STEP 3: CALCULATE DTD PER CANDLE                                               │
+│ STEP 2: FIND LONGEST SUBSEQUENCES                                              │
 ├────────────────────────────────────────────────────────────────────────────────┤
 │                                                                                │
-│   price_change_percent = (end_price - start_price) / start_price × 100         │
-│   delta_per_candle = price_change_percent / candle_span                        │
+│   For swing HIGH prices [p1, p2, p3, ...]:                                     │
+│   - Find LIS (Longest Increasing Subsequence) → Higher Highs pattern           │
+│   - Find LDS (Longest Decreasing Subsequence) → Lower Highs pattern            │
 │                                                                                │
-│   Example:                                                                     │
-│   - start_price = 0.0669, end_price = 0.0830                                   │
-│   - candle_span = 107 - 8 = 99 candles                                         │
-│   - price_change = (0.0830 - 0.0669) / 0.0669 × 100 = 24.07%                   │
-│   - delta_per_candle = 24.07% / 99 = 0.2432% per candle                        │
+│   For swing LOW prices [p1, p2, p3, ...]:                                      │
+│   - Find LIS → Higher Lows pattern                                             │
+│   - Find LDS → Lower Lows pattern                                              │
+│                                                                                │
+│   Uses dynamic programming O(n²) for accuracy                                  │
 │                                                                                │
 └────────────────────────────────────────────────────────────────────────────────┘
                                        │
                                        ▼
 ┌────────────────────────────────────────────────────────────────────────────────┐
-│ STEP 4: CONVERT TO PER-HOUR RATE                                               │
+│ STEP 3: CALCULATE THRESHOLDS                                                   │
 ├────────────────────────────────────────────────────────────────────────────────┤
 │                                                                                │
-│   delta_per_hour = delta_per_candle / candle_time_hours                        │
+│   threshold_highs = max(2, num_highs × subsequence_threshold_pct / 100)        │
+│   threshold_lows = max(2, num_lows × subsequence_threshold_pct / 100)          │
 │                                                                                │
-│   The candle_time_hours is configured via redis.candle_time_hours            │
-│   and matches the analysis timeframe. Examples:                                │
-│   - 15m candles: candle_time_hours = 0.25                                      │
-│   - 30m candles: candle_time_hours = 0.5                                      │
-│   - 1h candles: candle_time_hours = 1.0                                        │
-│   - 4h candles: candle_time_hours = 4.0                                        │
+│   Example with 6 swing highs and 50% threshold:                                │
+│   - threshold_highs = max(2, 6 × 0.5) = 3                                      │
+│   - Need at least 3 highs in increasing/decreasing sequence                    │
 │                                                                                │
 └────────────────────────────────────────────────────────────────────────────────┘
                                        │
                                        ▼
 ┌────────────────────────────────────────────────────────────────────────────────┐
-│ STEP 5: CLASSIFY DIRECTION                                                     │
+│ STEP 4: CLASSIFY DIRECTION                                                     │
 ├────────────────────────────────────────────────────────────────────────────────┤
 │                                                                                │
-│   threshold = 0.05% per hour (configurable: dtd_threshold_per_hour)            │
+│   is_bullish = LIS(highs) >= threshold AND LIS(lows) >= threshold              │
+│   is_bearish = LDS(highs) >= threshold AND LDS(lows) >= threshold              │
 │                                                                                │
-│   if delta_per_hour >= +threshold:                                             │
-│       direction = "bullish"                                                    │
-│   elif delta_per_hour <= -threshold:                                           │
-│       direction = "bearish"                                                    │
+│   if is_bullish and not is_bearish:                                            │
+│       direction = "bullish"    # Higher Highs + Higher Lows                    │
+│   elif is_bearish and not is_bullish:                                          │
+│       direction = "bearish"    # Lower Highs + Lower Lows                      │
 │   else:                                                                        │
-│       direction = "ranged"                                                     │
-│                                                                                │
-│   Example: 0.4864% >= 0.05% → BULLISH                                          │
+│       direction = "ranged"     # Mixed or insufficient patterns                │
 │                                                                                │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-#### Mathematical Formulas
+#### Example: Bearish Classification
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│                         DTD CALCULATION FORMULAS                                │
-├─────────────────────────────────────────────────────────────────────────────────┤
-│                                                                                 │
-│   price_change_percent = ((end_price - start_price) / start_price) × 100       │
-│                                                                                 │
-│   delta_per_candle = price_change_percent / (end_index - start_index)          │
-│                                                                                 │
-│   delta_per_hour = delta_per_candle / candle_time_hours                        │
-│                                                                                 │
-│   ┌─────────────────────────────────────────────────────────────────────────┐   │
-│   │ Combined Formula:                                                       │   │
-│   │                                                                         │   │
-│   │              (end_price - start_price)         100                      │   │
-│   │ DTD/hour = ─────────────────────────────── × ──────────────────         │   │
-│   │                   start_price               candle_span × candle_hours  │   │
-│   │                                                                         │   │
-│   └─────────────────────────────────────────────────────────────────────────┘   │
-│                                                                                 │
-└─────────────────────────────────────────────────────────────────────────────────┘
+📈 Raw Swing Highs:
+  High #1: 19.29 at index 10    ┐
+  High #2: 18.59 at index 20    │ LDS = [1,2,3,4,5] = 5 elements
+  High #3: 18.20 at index 38    │ (decreasing: 19.29 > 18.59 > 18.20 > 17.92 > 17.92)
+  High #4: 17.92 at index 51    │
+  High #5: 17.92 at index 52    ┘
+  High #6: 18.00 at index 64    ← Not in LDS (breaks decreasing pattern)
+
+📉 Raw Swing Lows:
+  Low #1: 17.81 at index 5      ┐
+  Low #2: 17.75 at index 26     │ LDS = [1,2,3,4] = 4 elements
+  Low #3: 17.71 at index 32     │ (decreasing: 17.81 > 17.75 > 17.71 > 17.09)
+  Low #4: 17.09 at index 45     ┘
+  Low #5: 17.56 at index 56     ← Not in LDS (higher than 17.09)
+  Low #6: 17.56 at index 57
+
+With 6 highs and 6 lows, threshold = 3 (50% of 6):
+  - LDS(highs) = 5 >= 3 ✓
+  - LDS(lows) = 4 >= 3 ✓
+  → BEARISH (Lower Highs + Lower Lows)
 ```
 
 #### Configuration Parameters
 
 | Parameter | Config Path | Default | Description |
 |-----------|-------------|---------|-------------|
-| `candle_time_hours` | `redis.candle_time_hours` | 4.0 | Duration of one candle in hours (matches analysis_timeframe) |
-| `dtd_threshold_per_hour` | `redis.dtd_threshold_per_hour` | 0.005 | Minimum % change per hour for trend classification |
-| `min_swing_count` | `redis.min_swing_count` | 2 | Min valid swing highs AND lows required for bullish/bearish |
-| `validation_candles` | `redis.validation_candles` | 70 | Number of candles to analyze (N candles × timeframe duration) |
-| `analysis_timeframe` | `redis.analysis_timeframe` | "4h" | Timeframe for market structure analysis (Service A & B) |
+| `swing_point_lookback` | `redis.swing_point_lookback` | 5 | Candles to check on each side for swing detection |
+| `min_swings_required` | `redis.min_swings_required` | 3 | Min swing highs AND lows required for direction analysis |
+| `subsequence_threshold_pct` | `redis.subsequence_threshold_pct` | 50.0 | Min % of swings that must form LIS/LDS for trend |
+| `validation_candles` | `redis.validation_candles` | 70 | Number of candles to analyze |
+| `analysis_timeframe` | `redis.analysis_timeframe` | "4h" | Timeframe for market structure analysis |
 
-#### Minimum Swing Count Validation
+#### Why Swing Subsequence?
 
-After applying directional filtering, the market is **downgraded to RANGED** if:
-- Less than `min_swing_count` valid swing highs, OR
-- Less than `min_swing_count` valid swing lows
-
-This ensures that a trend classification has enough structural confirmation.
-
-#### Trend Exhaustion Filter
-
-After passing the minimum swing count, the trend is checked for exhaustion:
-
-**BULLISH Exhaustion Check:**
-```
-first_high = filtered_highs[0].price
-last_high = filtered_highs[-1].price
-trend_range = last_high - first_high
-exhaustion_level = last_high - (trend_range × 0.4)
-
-For each candle AFTER last_high:
-    if candle.low < exhaustion_level:
-        → DOWNGRADE TO RANGED (trend exhausted)
-```
-
-**BEARISH Exhaustion Check:**
-```
-first_low = filtered_lows[0].price
-last_low = filtered_lows[-1].price
-trend_range = first_low - last_low
-exhaustion_level = last_low + (trend_range × 0.4)
-
-For each candle AFTER last_low:
-    if candle.high > exhaustion_level:
-        → DOWNGRADE TO RANGED (trend exhausted)
-```
-
-| Parameter | Config Path | Default | Description |
-|-----------|-------------|---------|-------------|
-| `trend_exhaustion_threshold` | `redis.trend_exhaustion_threshold` | 0.4 | 40% retracement = trend exhausted |
-
-#### Real-World Examples
-
-**Example 1: BULLISH Market**
-```
-Symbol: HOLOUSDT
-Start: 0.0669 at candle index 8
-End: 0.0830 at candle index 107
-Candle span: 99 candles
-
-Price change: (0.0830 - 0.0669) / 0.0669 × 100 = 24.07%
-Delta per candle: 24.07% / 99 = 0.2432%
-Delta per hour: 0.2432% / 0.5 = 0.4864%
-
-Classification: 0.4864% >= 0.05% → BULLISH ✓
-```
-
-**Example 2: RANGED Market**
-```
-Symbol: LUMIAUSDT
-Start: 0.1061 at candle index 21
-End: 0.1085 at candle index 114
-Candle span: 93 candles
-
-Price change: (0.1085 - 0.1061) / 0.1061 × 100 = 2.26%
-Delta per candle: 2.26% / 93 = 0.0243%
-Delta per hour: 0.0243% / 0.5 = 0.0486%
-
-Classification: 0.0486% < 0.05% → RANGED ✓
-```
-
-**Example 3: BEARISH Market**
-```
-Symbol: XYZUSDT
-Start: 0.5000 at candle index 5
-End: 0.4200 at candle index 100
-Candle span: 95 candles
-
-Price change: (0.4200 - 0.5000) / 0.5000 × 100 = -16.00%
-Delta per candle: -16.00% / 95 = -0.1684%
-Delta per hour: -0.1684% / 0.5 = -0.3368%
-
-Classification: -0.3368% <= -0.05% → BEARISH ✓
-```
+1. **Structural clarity**: Directly measures HH/HL (bullish) or LH/LL (bearish) patterns
+2. **Noise resistance**: LIS/LDS algorithms naturally filter out temporary reversals
+3. **Configurable sensitivity**: Threshold percentage controls how strict the pattern must be
+4. **No time dependency**: Doesn't rely on candle duration calculations
 
 ---
 
@@ -1775,9 +1683,11 @@ When `risk_management.tp_multiplier_by_pattern.<pattern>.enabled` is `true`, the
 
 1. **sl_distance** = absolute distance from entry to stop loss (same as used for TP).
 2. **distance_pct** = (sl_distance / entry_price) × 100  (SL distance as % of entry).
-3. **SL clamp (optional)**: if `max_sl_distance_pct_cap` is set and the computed SL distance is larger than the cap, Service C **moves SL closer** so that \(\text{distance\_pct} = \text{cap}\).\n+4. **Lookup**: use the **first** bracket where `distance_pct < max_sl_distance_pct`; its `tp_multiplier` is the R:R used. If no bracket matches, use `default_multiplier`.
+3. **Min SL check (optional)**: if `min_sl_distance_pct` is set and `distance_pct < min`, the trade is **SKIPPED** as too noisy (SL too tight to be meaningful).
+4. **Max SL clamp (optional)**: if `max_sl_distance_pct_cap` is set and `distance_pct > cap`, Service C **moves SL closer** so that distance_pct = cap.
+5. **Lookup**: use the **first** bracket where `distance_pct < max_sl_distance_pct`; its `tp_multiplier` is the R:R used. If no bracket matches, use `default_multiplier`.
 
-**Rationale:** Tighter stops (smaller distance % of entry) imply higher R:R target. Wider stops (larger %) use a lower R:R.
+**Rationale:** Tighter stops (smaller distance % of entry) imply higher R:R target. Wider stops (larger %) use a lower R:R. Trades with extremely tight stops (below min) are skipped to avoid noise.
 
 **Example:** distance_pct = 0.25% → first bracket with `max_sl_distance_pct > 0.25` is 0.3 → `tp_multiplier = 3` (3:1 R:R).  
 **Example:** distance_pct = 1.2% → no bracket matches → `default_multiplier = 1.3`.
@@ -1826,7 +1736,7 @@ All shared analysis logic resides in `src/bot/core/`:
 | `apply_bullish_criteria` | `df, highs, lows` | `(filtered_highs, filtered_lows)` | Filter for HH/unbroken lows |
 | `apply_bearish_criteria` | `df, highs, lows` | `(filtered_highs, filtered_lows)` | Filter for unbroken highs/LL |
 | `count_swing_patterns` | `highs, lows` | `{"HH", "HL", "LL", "LH"}` | Count pattern occurrences |
-| `analyze_market_structure` | `df, candle_time, threshold` | `{direction, swings, delta}` | DTD algorithm |
+| `analyze_market_structure` | `df, lookback, threshold_pct` | `{direction, swings, lis/lds}` | Swing Subsequence algorithm |
 
 ### poi_zones.py
 
@@ -1852,18 +1762,21 @@ All shared analysis logic resides in `src/bot/core/`:
 
 ## Configuration Reference
 
-### DTD Algorithm Parameters
+### Swing Subsequence Algorithm Parameters
 
 ```yaml
 redis:
-  analysis_timeframe: "4h"        # Timeframe for market structure analysis (configurable)
-  candle_time_hours: 4.0          # Candle duration (matches analysis_timeframe, configurable)
-  dtd_threshold_per_hour: 0.005  # Threshold for trend classification (configurable)
-  validation_candles: 70          # Number of candles to analyze (configurable)
-  analysis_interval_seconds: 600  # Service A & B execution interval (configurable)
-  execution_interval_seconds: 180 # Service C execution interval (configurable)
-  direction_ttl: 30000           # TTL for direction data in seconds (configurable)
-  liquidation_ttl: 180000        # TTL for liquidation zone data in seconds (configurable)
+  analysis_timeframe: "4h"           # Timeframe for market structure analysis (configurable)
+  swing_point_lookback: 5            # Candles to check on each side for swing detection (configurable)
+  min_swings_required: 3             # Minimum swing highs AND lows required for direction analysis
+  subsequence_threshold_pct: 50.0    # Min % of swings that must form LIS/LDS for trend
+  # BULLISH = LIS(highs) >= threshold AND LIS(lows) >= threshold
+  # BEARISH = LDS(highs) >= threshold AND LDS(lows) >= threshold
+  validation_candles: 70             # Number of candles to analyze (configurable)
+  analysis_interval_seconds: 600     # Service A & B execution interval (configurable)
+  execution_interval_seconds: 180    # Service C execution interval (configurable)
+  direction_ttl: 30000               # TTL for direction data in seconds (configurable)
+  liquidation_ttl: 180000            # TTL for liquidation zone data in seconds (configurable)
 ```
 
 ### Pattern Detection Parameters
@@ -1899,6 +1812,7 @@ risk_management:
   # Shared clamp for SL distance % (applies to all patterns)
   adaptive_tp_multiplier:
     max_sl_distance_pct_cap: 0.85     # Hard cap (in %) for SL distance (% of entry)
+    min_sl_distance_pct: 0.5          # Min SL distance (in %); trades below this are SKIPPED as noisy
     enforce_max_sl_distance_pct: false # Deprecated: cap only clamps TP lookup
     default_multiplier: 1.3          # Used when distance_pct >= last bracket
     brackets: []                     # Deprecated when tp_multiplier_by_pattern is used
@@ -1953,13 +1867,13 @@ risk_management:
 │            │                                                                            │
 │            ▼                                                                            │
 │  ┌─────────────────────────────────────────────────────────────────────────────────┐   │
-│  │                         DTD CALCULATION                                          │   │
-│  │  analyze_market_structure(df, candle_time=config, threshold=config)              │   │
-│  │  ├── start = first swing low                                                     │   │
-│  │  ├── end = last swing high                                                       │   │
-│  │  ├── delta_per_candle = (end-start)/start × 100 / span                           │   │
-│  │  ├── delta_per_hour = delta_per_candle / candle_time_hours                       │   │
-│  │  └── direction = bullish|bearish|ranged                                          │   │
+│  │                         SWING SUBSEQUENCE ANALYSIS                               │   │
+│  │  analyze_market_structure(df, lookback=config, threshold_pct=config)             │   │
+│  │  ├── Find LIS(highs), LDS(highs) for Higher/Lower Highs                          │   │
+│  │  ├── Find LIS(lows), LDS(lows) for Higher/Lower Lows                             │   │
+│  │  ├── Calculate thresholds: max(2, count × threshold_pct / 100)                   │   │
+│  │  ├── BULLISH if LIS(highs) >= thresh AND LIS(lows) >= thresh                     │   │
+│  │  └── BEARISH if LDS(highs) >= thresh AND LDS(lows) >= thresh                     │   │
 │  └─────────────────────────────────────────────────────────────────────────────────┘   │
 │            │                                                                            │
 │            ▼                                                                            │
@@ -2099,7 +2013,7 @@ risk_management:
 src/bot/
 ├── core/                              # Shared analysis modules
 │   ├── __init__.py                    # Module exports
-│   ├── swing_analysis.py              # DTD algorithm, swing filtering
+│   ├── swing_analysis.py              # Swing Subsequence algorithm, swing filtering
 │   ├── poi_zones.py                   # POI zone creation
 │   ├── fvg_analysis.py                # Fair Value Gap detection
 │   ├── technical_indicators.py        # ATR, volatility calculations

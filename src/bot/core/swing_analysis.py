@@ -264,104 +264,217 @@ def count_swing_patterns(
     return {"HH": hh_count, "LH": lh_count, "HL": hl_count, "LL": ll_count}
 
 
+def find_longest_increasing_subsequence(values: List[float]) -> List[int]:
+    """
+    Find the Longest Increasing Subsequence (LIS) in a list of values.
+    
+    Uses dynamic programming with binary search for O(n log n) complexity.
+    
+    Args:
+        values: List of numeric values
+        
+    Returns:
+        List of indices that form the longest increasing subsequence
+    """
+    if not values:
+        return []
+    
+    n = len(values)
+    # dp[i] = length of LIS ending at index i
+    dp = [1] * n
+    # parent[i] = previous index in the LIS ending at i
+    parent = [-1] * n
+    
+    for i in range(1, n):
+        for j in range(i):
+            if values[j] < values[i] and dp[j] + 1 > dp[i]:
+                dp[i] = dp[j] + 1
+                parent[i] = j
+    
+    # Find the index with maximum LIS length
+    max_length = max(dp)
+    max_idx = dp.index(max_length)
+    
+    # Reconstruct the subsequence indices
+    result = []
+    idx = max_idx
+    while idx != -1:
+        result.append(idx)
+        idx = parent[idx]
+    
+    return list(reversed(result))
+
+
+def find_longest_decreasing_subsequence(values: List[float]) -> List[int]:
+    """
+    Find the Longest Decreasing Subsequence (LDS) in a list of values.
+    
+    Uses dynamic programming with O(n^2) complexity.
+    
+    Args:
+        values: List of numeric values
+        
+    Returns:
+        List of indices that form the longest decreasing subsequence
+    """
+    if not values:
+        return []
+    
+    n = len(values)
+    # dp[i] = length of LDS ending at index i
+    dp = [1] * n
+    # parent[i] = previous index in the LDS ending at i
+    parent = [-1] * n
+    
+    for i in range(1, n):
+        for j in range(i):
+            if values[j] > values[i] and dp[j] + 1 > dp[i]:
+                dp[i] = dp[j] + 1
+                parent[i] = j
+    
+    # Find the index with maximum LDS length
+    max_length = max(dp)
+    max_idx = dp.index(max_length)
+    
+    # Reconstruct the subsequence indices
+    result = []
+    idx = max_idx
+    while idx != -1:
+        result.append(idx)
+        idx = parent[idx]
+    
+    return list(reversed(result))
+
+
 def analyze_market_structure(
     df: pd.DataFrame,
-    candle_time_hours: float = 0.5,
-    threshold_per_hour: float = 0.05,
+    lookback: int = 3,
+    subsequence_threshold_pct: float = 50.0,
+    min_swings_required: int = 3,
 ) -> dict:
     """
-    Analyze market structure using Directional Trend Delta (DTD) algorithm.
+    Analyze market structure using Swing Subsequence algorithm.
 
     Algorithm:
     1. Detect raw swing highs and lows
-    2. Define start (first swing low) and end (last swing high) of structure
-    3. Calculate DTD (Directional Trend Delta) per candle
-    4. Convert to per-hour rate
-    5. Compare to threshold:
-       - delta_per_hour >= threshold → BULLISH
-       - delta_per_hour <= -threshold → BEARISH
-       - else → RANGED
+    2. Find Longest Increasing Subsequence (LIS) and Longest Decreasing Subsequence (LDS)
+       for both swing highs and swing lows
+    3. Calculate the threshold based on percentage of total swings
+    4. Determine direction:
+       - BULLISH: LIS(highs) >= threshold AND LIS(lows) >= threshold (Higher Highs + Higher Lows)
+       - BEARISH: LDS(highs) >= threshold AND LDS(lows) >= threshold (Lower Highs + Lower Lows)
+       - RANGED: Otherwise
 
     Args:
         df: DataFrame with OHLCV data
-        candle_time_hours: Duration of one candle in hours (default: 0.5 for 30m)
-        threshold_per_hour: Minimum % per hour for trend (default: 0.05%)
+        lookback: Number of candles to check on each side for swing detection (default: 3)
+        subsequence_threshold_pct: Minimum % of swings required in subsequence (default: 50%)
+        min_swings_required: Minimum number of swing points required for analysis (default: 3)
 
     Returns:
         Dictionary with:
         - direction: "bullish", "bearish", or "ranged"
         - swing_highs: List of detected swing highs
         - swing_lows: List of detected swing lows
-        - delta_per_candle: % change per candle
-        - delta_per_hour: % change per hour (strength metric)
-        - start_price: First swing low price
-        - end_price: Last swing high price
-        - start_index: Candle index of first swing low
-        - end_index: Candle index of last swing high
+        - lis_highs_length: Length of longest increasing subsequence in highs
+        - lds_highs_length: Length of longest decreasing subsequence in highs
+        - lis_lows_length: Length of longest increasing subsequence in lows
+        - lds_lows_length: Length of longest decreasing subsequence in lows
+        - lis_highs_indices: Indices forming the LIS in highs
+        - lds_highs_indices: Indices forming the LDS in highs
+        - lis_lows_indices: Indices forming the LIS in lows
+        - lds_lows_indices: Indices forming the LDS in lows
+        - highs_threshold: Required subsequence length for highs
+        - lows_threshold: Required subsequence length for lows
     """
     # Step 1: Detect raw swings
-    swing_highs, swing_lows = find_swing_points(df)
+    swing_highs, swing_lows = find_swing_points(df, lookback=lookback)
 
     # Default values if insufficient data
-    if len(swing_highs) < 1 or len(swing_lows) < 1:
+    if len(swing_highs) < min_swings_required or len(swing_lows) < min_swings_required:
         return {
             "direction": "ranged",
             "swing_highs": swing_highs,
             "swing_lows": swing_lows,
-            "delta_per_candle": 0.0,
-            "delta_per_hour": 0.0,
-            "start_price": 0.0,
-            "end_price": 0.0,
-            "start_index": 0,
-            "end_index": 0,
+            "lis_highs_length": 0,
+            "lds_highs_length": 0,
+            "lis_lows_length": 0,
+            "lds_lows_length": 0,
+            "lis_highs_indices": [],
+            "lds_highs_indices": [],
+            "lis_lows_indices": [],
+            "lds_lows_indices": [],
+            "highs_threshold": 0,
+            "lows_threshold": 0,
+            "reason": f"Insufficient swings: {len(swing_highs)} highs, {len(swing_lows)} lows (need {min_swings_required})",
         }
 
-    # Step 2: Define start & end of structure
-    # Start = first swing low, End = last swing high
-    start_index, start_price = swing_lows[0]
-    end_index, end_price = swing_highs[-1]
+    # Extract prices for subsequence analysis
+    high_prices = [price for _, price in swing_highs]
+    low_prices = [price for _, price in swing_lows]
 
-    # Handle edge case where indices are the same
-    candle_span = end_index - start_index
-    if candle_span == 0:
-        return {
-            "direction": "ranged",
-            "swing_highs": swing_highs,
-            "swing_lows": swing_lows,
-            "delta_per_candle": 0.0,
-            "delta_per_hour": 0.0,
-            "start_price": float(start_price),
-            "end_price": float(end_price),
-            "start_index": start_index,
-            "end_index": end_index,
-        }
+    # Step 2: Find LIS and LDS for both highs and lows
+    lis_highs_indices = find_longest_increasing_subsequence(high_prices)
+    lds_highs_indices = find_longest_decreasing_subsequence(high_prices)
+    lis_lows_indices = find_longest_increasing_subsequence(low_prices)
+    lds_lows_indices = find_longest_decreasing_subsequence(low_prices)
 
-    # Step 3: Calculate DTD (Directional Trend Delta) per candle
-    # delta_per_candle = (end_price - start_price) / start_price * 100 / candle_span
-    price_change_percent = (
-        (float(end_price) - float(start_price)) / float(start_price) * 100
+    lis_highs_length = len(lis_highs_indices)
+    lds_highs_length = len(lds_highs_indices)
+    lis_lows_length = len(lis_lows_indices)
+    lds_lows_length = len(lds_lows_indices)
+
+    # Step 3: Calculate thresholds based on percentage
+    highs_threshold = max(2, int(len(swing_highs) * subsequence_threshold_pct / 100))
+    lows_threshold = max(2, int(len(swing_lows) * subsequence_threshold_pct / 100))
+
+    # Step 4: Determine direction
+    # BULLISH: Higher Highs (LIS in highs) + Higher Lows (LIS in lows)
+    is_bullish = (
+        lis_highs_length >= highs_threshold and lis_lows_length >= lows_threshold
     )
-    delta_per_candle = price_change_percent / candle_span
+    
+    # BEARISH: Lower Highs (LDS in highs) + Lower Lows (LDS in lows)
+    is_bearish = (
+        lds_highs_length >= highs_threshold and lds_lows_length >= lows_threshold
+    )
 
-    # Step 4: Convert to per-hour
-    delta_per_hour = delta_per_candle / candle_time_hours
-
-    # Step 5: Compare to threshold
-    if delta_per_hour >= threshold_per_hour:
+    if is_bullish and not is_bearish:
         direction = "bullish"
-    elif delta_per_hour <= -threshold_per_hour:
+        reason = (
+            f"LIS(highs)={lis_highs_length}>={highs_threshold} AND "
+            f"LIS(lows)={lis_lows_length}>={lows_threshold}"
+        )
+    elif is_bearish and not is_bullish:
         direction = "bearish"
+        reason = (
+            f"LDS(highs)={lds_highs_length}>={highs_threshold} AND "
+            f"LDS(lows)={lds_lows_length}>={lows_threshold}"
+        )
     else:
         direction = "ranged"
+        if is_bullish and is_bearish:
+            reason = "Both bullish and bearish patterns detected (conflicting signals)"
+        else:
+            reason = (
+                f"No clear trend: LIS(H)={lis_highs_length}, LDS(H)={lds_highs_length}, "
+                f"LIS(L)={lis_lows_length}, LDS(L)={lds_lows_length} "
+                f"(need {highs_threshold} for highs, {lows_threshold} for lows)"
+            )
 
     return {
         "direction": direction,
         "swing_highs": swing_highs,
         "swing_lows": swing_lows,
-        "delta_per_candle": delta_per_candle,
-        "delta_per_hour": delta_per_hour,
-        "start_price": float(start_price),
-        "end_price": float(end_price),
-        "start_index": start_index,
-        "end_index": end_index,
+        "lis_highs_length": lis_highs_length,
+        "lds_highs_length": lds_highs_length,
+        "lis_lows_length": lis_lows_length,
+        "lds_lows_length": lds_lows_length,
+        "lis_highs_indices": lis_highs_indices,
+        "lds_highs_indices": lds_highs_indices,
+        "lis_lows_indices": lis_lows_indices,
+        "lds_lows_indices": lds_lows_indices,
+        "highs_threshold": highs_threshold,
+        "lows_threshold": lows_threshold,
+        "reason": reason,
     }

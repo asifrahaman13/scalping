@@ -111,6 +111,9 @@ class LiquidationService:
             "ranged_max_resistance_zones", 3
         )
         self.ranged_max_support_zones = redis_config.get("ranged_max_support_zones", 3)
+        
+        # Swing point detection configuration
+        self.swing_point_lookback = redis_config.get("swing_point_lookback", 3)
 
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
@@ -174,10 +177,12 @@ class LiquidationService:
         return calculate_atr(df, period)
 
     def _find_swing_points(
-        self, df: pd.DataFrame, direction: str = "bullish", lookback: int = 3
+        self, df: pd.DataFrame, direction: str = "bullish", lookback: int | None = None
     ) -> tuple:
         """Find raw swing highs and swing lows (uses core module).
         Note: Filtering is now done by Service A and passed via Redis."""
+        if lookback is None:
+            lookback = self.swing_point_lookback
         return find_swing_points(df, lookback)
 
     def _find_impulse_origin_candle(

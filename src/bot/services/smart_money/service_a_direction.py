@@ -95,15 +95,16 @@ class DirectionService:
         self.logger.info(f"    Candles required: {self.candles_required}")
         self.structure_lookback = 20  # Candles to check for structure breaks
 
-        # DTD (Directional Trend Delta) algorithm parameters
-        self.candle_time_hours = redis_config.get("candle_time_hours", 0.5)
-        self.dtd_threshold_per_hour = redis_config.get("dtd_threshold_per_hour", 0.05)
-        self.min_swing_count = redis_config.get(
-            "min_swing_count", 2
-        )  # Min valid swings for trend
-        self.trend_exhaustion_threshold = redis_config.get(
-            "trend_exhaustion_threshold", 0.4
-        )  # 40% retracement = exhausted
+        # Swing Subsequence algorithm parameters for market direction
+        self.swing_point_lookback = redis_config.get(
+            "swing_point_lookback", 3
+        )  # Candles to check on each side for swing detection
+        self.min_swings_required = redis_config.get(
+            "min_swings_required", 3
+        )  # Min swing highs AND lows required for direction analysis
+        self.subsequence_threshold_pct = redis_config.get(
+            "subsequence_threshold_pct", 50.0
+        )  # Min % of swings that must form increasing/decreasing subsequence
 
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
@@ -170,7 +171,7 @@ class DirectionService:
 
         try:
             # Find swing highs and swing lows for proper market structure analysis
-            swing_highs, swing_lows = find_swing_points(df)
+            swing_highs, swing_lows = find_swing_points(df, lookback=self.swing_point_lookback)
 
             if len(swing_highs) < 2 or len(swing_lows) < 2:
                 self.logger.debug(
@@ -224,7 +225,7 @@ class DirectionService:
         self, df: pd.DataFrame, symbol: str, direction: str = "bullish"
     ) -> tuple:
         """Filter swings using direction-specific logic (uses core modules)."""
-        swing_highs, swing_lows = find_swing_points(df)
+        swing_highs, swing_lows = find_swing_points(df, lookback=self.swing_point_lookback)
 
         if direction == "bullish":
             filtered_highs, filtered_lows = apply_bullish_criteria(
@@ -247,53 +248,47 @@ class DirectionService:
         self, df: pd.DataFrame, symbol: str
     ) -> tuple:
         """
-        Analyze market direction using Directional Trend Delta (DTD) algorithm.
+        Analyze market direction using Swing Subsequence algorithm.
 
         Algorithm:
         1. Detect raw swing highs and lows
-        2. Define start (first swing low) and end (last swing high) of structure
-        3. Calculate DTD (Directional Trend Delta) per candle
-        4. Convert to per-hour rate
-        5. Compare to threshold (0.05% per hour):
-           - delta_per_hour >= threshold → BULLISH
-           - delta_per_hour <= -threshold → BEARISH
-           - else → RANGED
+        2. Find Longest Increasing Subsequence (LIS) and Longest Decreasing Subsequence (LDS)
+        3. Calculate threshold based on % of total swings
+        4. Determine direction:
+           - BULLISH: LIS(highs) >= threshold AND LIS(lows) >= threshold (HH + HL)
+           - BEARISH: LDS(highs) >= threshold AND LDS(lows) >= threshold (LH + LL)
+           - RANGED: Otherwise
         """
-        # Use core module for market structure analysis with DTD algorithm
+        # Use core module for market structure analysis with Swing Subsequence algorithm
         result = analyze_market_structure(
             df,
-            candle_time_hours=self.candle_time_hours,
-            threshold_per_hour=self.dtd_threshold_per_hour,
+            lookback=self.swing_point_lookback,
+            subsequence_threshold_pct=self.subsequence_threshold_pct,
+            min_swings_required=self.min_swings_required,
         )
 
         swing_highs = result["swing_highs"]
         swing_lows = result["swing_lows"]
         direction = result["direction"]
-        delta_per_candle = result["delta_per_candle"]
-        delta_per_hour = result["delta_per_hour"]
-        start_price = result["start_price"]
-        end_price = result["end_price"]
-        start_index = result["start_index"]
-        end_index = result["end_index"]
+        reason = result.get("reason", "")
 
         # Log swing detection
         self.logger.info(
             f"[{symbol}] Swing counts - Total highs: {len(swing_highs)}, Total lows: {len(swing_lows)}"
         )
 
-        # Log DTD calculation
-        self.logger.info(f"[{symbol}] DIRECTIONAL TREND DELTA (DTD):")
-        self.logger.info(f"   Start: {start_price:.6f} (candle {start_index})")
-        self.logger.info(f"   End: {end_price:.6f} (candle {end_index})")
-        self.logger.info(f"   Delta per candle: {delta_per_candle:.4f}%")
-        self.logger.info(f"   Delta per hour: {delta_per_hour:.4f}%")
-        self.logger.info(f"   Threshold: ±{self.dtd_threshold_per_hour}% per hour")
+        # Log Swing Subsequence analysis
+        self.logger.info(f"[{symbol}] SWING SUBSEQUENCE ANALYSIS:")
+        self.logger.info(f"   LIS(highs): {result.get('lis_highs_length', 0)} (threshold: {result.get('highs_threshold', 0)})")
+        self.logger.info(f"   LDS(highs): {result.get('lds_highs_length', 0)} (threshold: {result.get('highs_threshold', 0)})")
+        self.logger.info(f"   LIS(lows): {result.get('lis_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})")
+        self.logger.info(f"   LDS(lows): {result.get('lds_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})")
+        self.logger.info(f"   Subsequence threshold: {self.subsequence_threshold_pct}%")
 
         # Log classification and filter swings based on direction
         if direction == "bullish":
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: BULLISH ✅ "
-                f"(DTD={delta_per_hour:.4f}% >= {self.dtd_threshold_per_hour}%)"
+                f"[{symbol}] MARKET CLASSIFICATION: BULLISH ✅ ({reason})"
             )
             # Filter swings using bullish criteria
             filtered_highs, filtered_lows = apply_bullish_criteria(
@@ -304,45 +299,9 @@ class DirectionService:
                 f"{len(filtered_highs)} HH, {len(filtered_lows)} HL"
             )
 
-            # Validate minimum swing count
-            if (
-                len(filtered_highs) < self.min_swing_count
-                or len(filtered_lows) < self.min_swing_count
-            ):
-                self.logger.warning(
-                    f"[{symbol}] DOWNGRADED TO RANGED: Not enough valid swings "
-                    f"(need {self.min_swing_count} highs AND {self.min_swing_count} lows, "
-                    f"got {len(filtered_highs)} highs, {len(filtered_lows)} lows)"
-                )
-                direction = "ranged"
-
-            # Check for trend exhaustion (only if still bullish)
-            if direction == "bullish" and len(filtered_highs) >= 2:
-                first_high_price = filtered_highs[0][1]
-                last_high_idx = filtered_highs[-1][0]
-                last_high_price = filtered_highs[-1][1]
-                trend_range = last_high_price - first_high_price
-
-                # Check candles after last high for exhaustion
-                exhaustion_level = last_high_price - (
-                    trend_range * self.trend_exhaustion_threshold
-                )
-
-                for check_idx in range(last_high_idx + 1, len(df)):
-                    candle_low = df.iloc[check_idx]["low"]
-                    if candle_low < exhaustion_level:
-                        self.logger.warning(
-                            f"[{symbol}] DOWNGRADED TO RANGED: Trend exhaustion detected "
-                            f"(candle {check_idx} low {candle_low:.8f} < exhaustion level {exhaustion_level:.8f}, "
-                            f"range: {first_high_price:.8f} to {last_high_price:.8f}, threshold: {self.trend_exhaustion_threshold * 100:.0f}%)"
-                        )
-                        direction = "ranged"
-                        break
-
         elif direction == "bearish":
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: BEARISH ✅ "
-                f"(DTD={delta_per_hour:.4f}% <= -{self.dtd_threshold_per_hour}%)"
+                f"[{symbol}] MARKET CLASSIFICATION: BEARISH ✅ ({reason})"
             )
             # Filter swings using bearish criteria
             filtered_highs, filtered_lows = apply_bearish_criteria(
@@ -353,45 +312,9 @@ class DirectionService:
                 f"{len(filtered_highs)} LH, {len(filtered_lows)} LL"
             )
 
-            # Validate minimum swing count
-            if (
-                len(filtered_highs) < self.min_swing_count
-                or len(filtered_lows) < self.min_swing_count
-            ):
-                self.logger.warning(
-                    f"[{symbol}] DOWNGRADED TO RANGED: Not enough valid swings "
-                    f"(need {self.min_swing_count} highs AND {self.min_swing_count} lows, "
-                    f"got {len(filtered_highs)} highs, {len(filtered_lows)} lows)"
-                )
-                direction = "ranged"
-
-            # Check for trend exhaustion (only if still bearish)
-            if direction == "bearish" and len(filtered_lows) >= 2:
-                first_low_price = filtered_lows[0][1]
-                last_low_idx = filtered_lows[-1][0]
-                last_low_price = filtered_lows[-1][1]
-                trend_range = first_low_price - last_low_price
-
-                # Check candles after last low for exhaustion
-                exhaustion_level = last_low_price + (
-                    trend_range * self.trend_exhaustion_threshold
-                )
-
-                for check_idx in range(last_low_idx + 1, len(df)):
-                    candle_high = df.iloc[check_idx]["high"]
-                    if candle_high > exhaustion_level:
-                        self.logger.warning(
-                            f"[{symbol}] DOWNGRADED TO RANGED: Trend exhaustion detected "
-                            f"(candle {check_idx} high {candle_high:.8f} > exhaustion level {exhaustion_level:.8f}, "
-                            f"range: {first_low_price:.8f} to {last_low_price:.8f}, threshold: {self.trend_exhaustion_threshold * 100:.0f}%)"
-                        )
-                        direction = "ranged"
-                        break
-
         else:  # ranged
             self.logger.info(
-                f"[{symbol}] MARKET CLASSIFICATION: RANGED ⚠️ "
-                f"(DTD={delta_per_hour:.4f}% within ±{self.dtd_threshold_per_hour}%)"
+                f"[{symbol}] MARKET CLASSIFICATION: RANGED ⚠️ ({reason})"
             )
             # For ranged markets, use raw swings
             filtered_highs = swing_highs

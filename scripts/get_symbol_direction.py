@@ -43,6 +43,7 @@ import redis.asyncio as redis
 from dotenv import load_dotenv
 import pandas as pd
 import logging
+import yaml
 
 # Configure logging
 logging.basicConfig(
@@ -51,7 +52,7 @@ logging.basicConfig(
 
 
 class DirectionChecker:
-    def __init__(self):
+    def __init__(self, config_path: str = "config.yaml"):
         load_dotenv()
         self.api_key = os.getenv("COINDCX_API_KEY")
         self.api_secret = os.getenv("COINDCX_API_SECRET")
@@ -59,21 +60,40 @@ class DirectionChecker:
         if not self.api_key or not self.api_secret:
             raise ValueError("API credentials not found in .env file")
 
+        # Load configuration
+        self.config = self._load_config(config_path)
+        redis_config = self.config.get("redis", {})
+
         self.api = CoinDCXAPI(
             api_key=self.api_key,
             api_secret=self.api_secret,
             base_url="https://api.coindcx.com",
             logger=logging.getLogger("direction_checker"),
             use_futures=True,
-            config={},
+            config=self.config,
         )
 
         # Redis setup
         self.redis_client = redis.Redis(
-            host="localhost", port=6379, db=0, decode_responses=True
+            host=redis_config.get("host", "localhost"),
+            port=redis_config.get("port", 6379),
+            db=redis_config.get("db", 0),
+            decode_responses=True,
         )
 
-        self.candles_required = 70  # Use 70 candles for analysis
+        self.candles_required = redis_config.get("validation_candles", 70)
+        
+        # Swing point detection configuration
+        self.swing_point_lookback = redis_config.get("swing_point_lookback", 3)
+
+    def _load_config(self, config_path: str) -> dict:
+        """Load configuration from YAML file."""
+        try:
+            with open(config_path, "r") as file:
+                return yaml.safe_load(file)
+        except Exception as e:
+            logging.warning(f"Could not load config from {config_path}: {e}, using defaults")
+            return {}
 
     async def get_symbol_direction(
         self, symbol: str, timeframe: str = "30m", use_redis: bool = True
@@ -276,8 +296,11 @@ class DirectionChecker:
 
         return direction
 
-    def _find_swing_points(self, df: pd.DataFrame, lookback: int = 3) -> tuple:
+    def _find_swing_points(self, df: pd.DataFrame, lookback: int | None = None) -> tuple:
         """Find swing highs and swing lows in the dataframe (same as liquidation service)."""
+        if lookback is None:
+            lookback = self.swing_point_lookback
+            
         swing_highs = []
         swing_lows = []
 
