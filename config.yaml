@@ -550,7 +550,7 @@ strategy:
     # Scans the last N CLOSED candles (excluding the latest/developing candle).
     breakout_candle_enabled: true
     breakout_candle_scan_candles: 3
-    breakout_candle_tp_multiplier: 2.0
+    breakout_candle_tp_multiplier: 1.3
     breakout_candle_atr_period: 14       # ATR period (high-low) for breakout candle strength filter
     breakout_candle_atr_multiplier: 0.3  # Candle range must be >= ATR × this (e.g. 1.5 = 1.5× ATR)
     breakout_candle_min_body_ratio: 0.35  # Body / (high-low) must be >= 65% (to avoid long wicks)

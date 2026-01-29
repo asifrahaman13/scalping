@@ -129,9 +129,6 @@ async def main():
     adaptive_enabled = adaptive_cfg.get("enabled", False)
     atr_period = int(adaptive_cfg.get("atr_period", 14))  # for ATR display only
     max_sl_distance_pct_cap = float(adaptive_cfg.get("max_sl_distance_pct_cap", 0.85))
-    enforce_max_sl_distance_pct = bool(
-        adaptive_cfg.get("enforce_max_sl_distance_pct", True)
-    )
     default_mult = float(adaptive_cfg.get("default_multiplier", 1.3))
     raw_brackets = adaptive_cfg.get("brackets", [])
     brackets = sorted(

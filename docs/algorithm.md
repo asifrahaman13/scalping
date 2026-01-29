@@ -1694,6 +1694,37 @@ Different market directions result in different zone types and trade setups:
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+#### Ranged Market POI Zone Selection Logic
+
+For ranged markets, POI zones are created using the **`create_poi_zones_from_swings`** function (`src/bot/core/poi_zones.py`):
+
+**Inputs:**
+- **Swing data:** Service A's `filtered_highs` and `filtered_lows` (list of `(candle_index, price)` tuples).
+- **Zone counts:** `ranged_max_resistance_zones` (default 3) and `ranged_max_support_zones` (default 3) from config.
+
+**Zone Selection:**
+- **Resistance zones:** Top N swing highs by price (highest first) → `sorted(swing_highs, key=price, reverse=True)[:N]`.
+- **Support zones:** Bottom N swing lows by price (lowest first) → `sorted(swing_lows, key=price)[:N]`.
+
+**Zone Boundaries (wick-based for ranged):**
+
+| Zone type | Formula | Meaning |
+|-----------|---------|---------|
+| **Resistance** | `zone_low = max(open, close)`, `zone_high = high` | Upper wick only (sellers rejected higher prices) |
+| **Support** | `zone_low = low`, `zone_high = min(open, close)` | Lower wick only (buyers rejected lower prices) |
+
+**Service B Processing:**
+- For ranged, no BOS (Break of Structure) is run.
+- POI zones come from `create_poi_zones_from_swings(..., direction="ranged")`.
+- No FVG zones are added for ranged markets (only wick-based swing zones for precision).
+- Final liquidation zones use `zone_low`/`zone_high` from the POI dict (wick-based), then apply tolerance expansion if configured.
+
+**Summary:**
+1. Use Service A filtered swing highs and lows.
+2. Resistance = top N swing highs by price → zone = **upper wick** `[body_top, high]`.
+3. Support = bottom N swing lows by price → zone = **lower wick** `[low, body_bottom]`.
+4. N = 3 for each (configurable via `ranged_max_resistance_zones` and `ranged_max_support_zones`).
+
 ---
 
 ### Risk Management and Position Sizing
