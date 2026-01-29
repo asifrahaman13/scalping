@@ -8,7 +8,6 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  Cell,
   ReferenceLine,
 } from 'recharts';
 
@@ -24,12 +23,10 @@ interface WinLossStreakChartProps {
 
 const IST = 'Asia/Kolkata';
 
-/** YYYY-MM-DD for the trade's date in IST (so "Jan 28" matches the bucket). */
 function getISTDateKey(timestamp: string): string {
   return new Date(timestamp).toLocaleDateString('en-CA', { timeZone: IST });
 }
 
-/** Display label for the trade's date in IST (e.g. "Jan 28"). */
 function getISTDisplayDate(timestamp: string): string {
   return new Date(timestamp).toLocaleDateString('en-US', {
     timeZone: IST,
@@ -48,12 +45,10 @@ interface DayData {
 }
 
 export default function WinLossStreakChart({ trades }: WinLossStreakChartProps) {
-  // Filter to only closed trades (win or loss)
   const closedTrades = trades.filter(
     (t) => t.position_status === 'win' || t.position_status === 'loss'
   );
 
-  // Group trades by IST day so "Jan 28" shows trades that happened on 28th in India
   const groupedByDay = closedTrades.reduce((acc: Record<string, DayData>, trade) => {
     const dateKey = getISTDateKey(trade.timestamp);
     const displayDate = getISTDisplayDate(trade.timestamp);
@@ -81,12 +76,10 @@ export default function WinLossStreakChart({ trades }: WinLossStreakChartProps) 
     return acc;
   }, {});
 
-  // Convert to array and sort by date
   const dailyData = Object.values(groupedByDay).sort(
     (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
   );
 
-  // Calculate streaks
   const calculateStreaks = () => {
     let currentStreak = 0;
     let maxWinStreak = 0;
@@ -94,7 +87,6 @@ export default function WinLossStreakChart({ trades }: WinLossStreakChartProps) 
     let currentWinStreak = 0;
     let currentLossStreak = 0;
 
-    // Sort trades by timestamp
     const sortedTrades = [...closedTrades].sort(
       (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
     );
@@ -111,7 +103,6 @@ export default function WinLossStreakChart({ trades }: WinLossStreakChartProps) 
       }
     }
 
-    // Current streak (most recent)
     if (sortedTrades.length > 0) {
       const lastTrade = sortedTrades[sortedTrades.length - 1];
       currentStreak = lastTrade.position_status === 'win' ? currentWinStreak : -currentLossStreak;
@@ -122,23 +113,23 @@ export default function WinLossStreakChart({ trades }: WinLossStreakChartProps) 
 
   const streaks = calculateStreaks();
 
-  const CustomTooltip = ({ active, payload, label }: any) => {
+  const CustomTooltip = ({ active, payload }: any) => {
     if (active && payload && payload.length) {
       const data = payload[0].payload;
       return (
-        <div className="bg-white border border-gray-200 rounded-lg shadow-lg p-4">
-          <p className="text-sm font-semibold text-gray-900 mb-2">{data.displayDate}</p>
+        <div className="bg-slate-800 border border-slate-700/50 rounded-xl shadow-xl p-4">
+          <p className="text-sm font-semibold text-white mb-2">{data.displayDate}</p>
           <div className="space-y-1">
             <p className="text-sm">
-              <span className="inline-block w-3 h-3 rounded-full bg-green-400 mr-2"></span>
-              Wins: <span className="font-medium text-green-600">{data.wins}</span>
+              <span className="inline-block w-3 h-3 rounded-full bg-emerald-400 mr-2"></span>
+              Wins: <span className="font-medium text-emerald-400">{data.wins}</span>
             </p>
             <p className="text-sm">
               <span className="inline-block w-3 h-3 rounded-full bg-red-400 mr-2"></span>
-              Losses: <span className="font-medium text-red-600">{data.losses}</span>
+              Losses: <span className="font-medium text-red-400">{data.losses}</span>
             </p>
-            <p className="text-sm text-gray-600 border-t pt-1 mt-1">
-              Net: <span className={`font-medium ${data.net >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+            <p className="text-sm text-slate-400 border-t border-slate-700 pt-1 mt-1">
+              Net: <span className={`font-medium ${data.net >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                 {data.net >= 0 ? '+' : ''}{data.net}
               </span>
             </p>
@@ -151,12 +142,12 @@ export default function WinLossStreakChart({ trades }: WinLossStreakChartProps) 
 
   if (closedTrades.length === 0) {
     return (
-      <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-        <h3 className="text-lg font-semibold text-gray-900 mb-4">Win/Loss Performance</h3>
+      <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800/50 p-6">
+        <h3 className="text-lg font-semibold text-white mb-4">Win/Loss Performance</h3>
         <div className="flex items-center justify-center h-64">
           <div className="text-center">
-            <div className="text-gray-400 text-4xl mb-2">📊</div>
-            <div className="text-gray-500 text-sm">No closed trades to display</div>
+            <div className="text-slate-500 text-4xl mb-2">📊</div>
+            <div className="text-slate-400 text-sm">No closed trades to display</div>
           </div>
         </div>
       </div>
@@ -164,90 +155,69 @@ export default function WinLossStreakChart({ trades }: WinLossStreakChartProps) 
   }
 
   return (
-    <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+    <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800/50 p-6">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-lg font-semibold text-gray-900">Win/Loss Performance</h3>
+        <h3 className="text-lg font-semibold text-white">Win/Loss Performance</h3>
         <div className="flex items-center gap-4 text-xs">
           <div className="flex items-center gap-1">
-            <div className="w-3 h-3 rounded-sm bg-green-400"></div>
-            <span className="text-gray-600">Wins</span>
+            <div className="w-3 h-3 rounded-sm bg-emerald-400"></div>
+            <span className="text-slate-400">Wins</span>
           </div>
           <div className="flex items-center gap-1">
             <div className="w-3 h-3 rounded-sm bg-red-400"></div>
-            <span className="text-gray-600">Losses</span>
+            <span className="text-slate-400">Losses</span>
           </div>
         </div>
       </div>
 
-      {/* Bar Chart */}
       <div className="h-64">
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart
-            data={dailyData}
-            margin={{ top: 20, right: 30, left: 0, bottom: 5 }}
-          >
-            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+          <BarChart data={dailyData} margin={{ top: 20, right: 30, left: 0, bottom: 5 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
             <XAxis
               dataKey="displayDate"
-              tick={{ fontSize: 11, fill: '#6b7280' }}
+              tick={{ fontSize: 11, fill: '#94a3b8' }}
               tickLine={false}
-              axisLine={{ stroke: '#e5e7eb' }}
+              axisLine={{ stroke: '#475569' }}
             />
             <YAxis
-              tick={{ fontSize: 11, fill: '#6b7280' }}
+              tick={{ fontSize: 11, fill: '#94a3b8' }}
               tickLine={false}
-              axisLine={{ stroke: '#e5e7eb' }}
+              axisLine={{ stroke: '#475569' }}
               allowDecimals={false}
             />
-            <Tooltip content={<CustomTooltip />} />
-            <ReferenceLine y={0} stroke="#9ca3af" strokeDasharray="3 3" />
-            <Bar
-              dataKey="wins"
-              name="Wins"
-              fill="#86efac"
-              radius={[4, 4, 0, 0]}
-              maxBarSize={40}
-            />
-            <Bar
-              dataKey="losses"
-              name="Losses"
-              fill="#fca5a5"
-              radius={[4, 4, 0, 0]}
-              maxBarSize={40}
-            />
+            <Tooltip content={<CustomTooltip />} cursor={{ fill: 'rgba(148, 163, 184, 0.1)' }} />
+            <ReferenceLine y={0} stroke="#64748b" strokeDasharray="3 3" />
+            <Bar dataKey="wins" name="Wins" fill="#34d399" radius={[4, 4, 0, 0]} maxBarSize={40} />
+            <Bar dataKey="losses" name="Losses" fill="#f87171" radius={[4, 4, 0, 0]} maxBarSize={40} />
           </BarChart>
         </ResponsiveContainer>
       </div>
 
       {/* Streak Stats */}
       <div className="mt-6 grid grid-cols-3 gap-4">
-        <div className="text-center p-3 bg-gray-50 rounded-lg">
+        <div className="text-center p-4 bg-slate-800/50 rounded-xl border border-slate-700/30">
           <div className={`text-2xl font-bold ${
-            streaks.currentStreak > 0 ? 'text-green-600' : 
-            streaks.currentStreak < 0 ? 'text-red-600' : 'text-gray-600'
+            streaks.currentStreak > 0 ? 'text-emerald-400' : 
+            streaks.currentStreak < 0 ? 'text-red-400' : 'text-slate-400'
           }`}>
             {streaks.currentStreak > 0 ? `+${streaks.currentStreak}` : streaks.currentStreak}
           </div>
-          <div className="text-xs text-gray-500 mt-1">Current Streak</div>
+          <div className="text-xs text-slate-500 mt-1">Current Streak</div>
         </div>
-        <div className="text-center p-3 bg-green-50 rounded-lg">
-          <div className="text-2xl font-bold text-green-600">
-            {streaks.maxWinStreak}
-          </div>
-          <div className="text-xs text-gray-500 mt-1">Best Win Streak</div>
+        <div className="text-center p-4 bg-emerald-500/10 rounded-xl border border-emerald-500/20">
+          <div className="text-2xl font-bold text-emerald-400">{streaks.maxWinStreak}</div>
+          <div className="text-xs text-slate-500 mt-1">Best Win Streak</div>
         </div>
-        <div className="text-center p-3 bg-red-50 rounded-lg">
-          <div className="text-2xl font-bold text-red-600">
-            {streaks.maxLossStreak}
-          </div>
-          <div className="text-xs text-gray-500 mt-1">Worst Loss Streak</div>
+        <div className="text-center p-4 bg-red-500/10 rounded-xl border border-red-500/20">
+          <div className="text-2xl font-bold text-red-400">{streaks.maxLossStreak}</div>
+          <div className="text-xs text-slate-500 mt-1">Worst Loss Streak</div>
         </div>
       </div>
 
-      {/* Daily Performance Summary */}
       {dailyData.length > 0 && (
-        <div className="mt-4 p-3 bg-gray-50 rounded-lg">
-          <div className="text-xs text-gray-600 text-center">
+        <div className="mt-4 p-3 bg-slate-800/30 rounded-xl border border-slate-700/30">
+          <div className="text-xs text-slate-500 text-center">
             {dailyData.length === 1 ? (
               <span>Trading data for {dailyData[0].displayDate}</span>
             ) : (

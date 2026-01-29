@@ -991,7 +991,9 @@ class LiquidationValidator:
             # Exclude the latest (developing) candle; zones are built from closed candles only
             closed_df = df.iloc[:-1] if len(df) > 1 else df
             n_closed = len(closed_df)
-            print(f"✅ Received {len(df)} candles (using {n_closed} closed for zone detection; latest developing excluded)")
+            print(
+                f"✅ Received {len(df)} candles (using {n_closed} closed for zone detection; latest developing excluded)"
+            )
 
             # Get filtered swings from Service A
             filtered_highs_raw = direction_data.get("filtered_highs", [])
@@ -1099,8 +1101,12 @@ class LiquidationValidator:
                 # Check if the most recent manual zone matches service zone (use gap for FVG)
                 if len(manual_analysis) > 0:
                     last_ma = manual_analysis[-1]
-                    manual_recent_low = last_ma.get("gap_bottom", last_ma["poi_candle"]["low"])
-                    manual_recent_high = last_ma.get("gap_top", last_ma["poi_candle"]["high"])
+                    manual_recent_low = last_ma.get(
+                        "gap_bottom", last_ma["poi_candle"]["low"]
+                    )
+                    manual_recent_high = last_ma.get(
+                        "gap_top", last_ma["poi_candle"]["high"]
+                    )
                     manual_mid = (manual_recent_low + manual_recent_high) / 2
                     service_mid = (service_zone["low"] + service_zone["high"]) / 2
                     diff_percent = abs(service_mid - manual_mid) / manual_mid * 100

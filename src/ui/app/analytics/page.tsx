@@ -106,10 +106,13 @@ export default function AnalyticsPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-50">
+      <div className="min-h-screen bg-slate-950">
         <div className="w-full px-6 py-6">
           <div className="flex items-center justify-center min-h-[400px]">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
+            <div className="flex flex-col items-center gap-4">
+              <div className="w-12 h-12 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin"></div>
+              <span className="text-slate-400">Loading analytics...</span>
+            </div>
           </div>
         </div>
       </div>
@@ -121,27 +124,32 @@ export default function AnalyticsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="w-full px-6 py-6">
+    <div className="min-h-screen bg-slate-950">
+      {/* Gradient background effect */}
+      <div className="fixed inset-0 bg-gradient-to-br from-blue-600/5 via-transparent to-purple-600/5 pointer-events-none" />
+      
+      <div className="relative w-full px-6 py-6">
         {/* Header */}
         <div className="mb-8 flex items-center justify-between">
           <div>
-            <h1 className="text-3xl font-bold text-gray-900 mb-2">Trading Analytics</h1>
-            <p className="text-gray-600">Performance overview and balance summary</p>
+            <h1 className="text-3xl font-bold bg-gradient-to-r from-white to-slate-400 bg-clip-text text-transparent mb-2">
+              Trading Analytics
+            </h1>
+            <p className="text-slate-500">Performance overview and balance summary</p>
           </div>
           <div className="flex items-center gap-4">
             {syncMessage && (
-              <span className="text-sm text-green-600 bg-green-50 px-3 py-1 rounded-full">
+              <span className="text-sm text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-4 py-2 rounded-xl">
                 {syncMessage}
               </span>
             )}
             <button
               onClick={handleManualSync}
               disabled={syncing || loading}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-medium transition-all duration-200 ${
                 syncing || loading
-                  ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                  : 'bg-blue-500 text-white hover:bg-blue-600 cursor-pointer'
+                  ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  : 'bg-gradient-to-r from-blue-600 to-purple-600 text-white hover:shadow-lg hover:shadow-blue-500/25 cursor-pointer'
               }`}
             >
               {syncing ? (
