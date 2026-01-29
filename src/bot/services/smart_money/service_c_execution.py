@@ -159,6 +159,9 @@ class ExecutionService:
         self.adaptive_tp_max_sl_distance_pct_cap = float(
             adaptive_cfg.get("max_sl_distance_pct_cap", 0.85)
         )
+        self.adaptive_tp_min_sl_distance_pct = float(
+            adaptive_cfg.get("min_sl_distance_pct", 0.0)
+        )
         self.adaptive_tp_enforce_max_sl_distance_pct = bool(
             adaptive_cfg.get("enforce_max_sl_distance_pct", True)
         )
@@ -1205,6 +1208,15 @@ class ExecutionService:
                 self.logger.info(
                     f"   SL clamped to cap: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
                 )
+
+            # Min SL distance check: skip noisy trades with SL too close to entry
+            final_distance_pct = (sl_distance / entry_price) * 100
+            min_sl_pct = self.adaptive_tp_min_sl_distance_pct
+            if min_sl_pct is not None and min_sl_pct > 0 and final_distance_pct < min_sl_pct:
+                self.logger.info(
+                    f"⏭️ [{symbol}] SKIPPING: SL distance {final_distance_pct:.3f}% < min {min_sl_pct:.3f}% (noisy trade)"
+                )
+                return False
 
             if tp_multiplier_override is None:
                 m, used_pct, src = self._get_pattern_tp_multiplier(

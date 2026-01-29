@@ -466,10 +466,14 @@ export default function TradeDashboard() {
                               <div className="space-y-1">
                                 <div>{trade.risk_reward_ratio.toFixed(2)}</div>
                                 <div className="text-xs text-slate-500">
-                                  TP: {trade.tp_distance != null ? formatCurrency(trade.tp_distance) : 'N/A'}
+                                  TP: + {trade.tp_distance != null && trade.entry_price 
+                                    ? `${((trade.tp_distance / trade.entry_price) * 100).toFixed(2)}%` 
+                                    : 'N/A'}
                                 </div>
                                 <div className="text-xs text-slate-500">
-                                  SL: {trade.sl_distance != null ? formatCurrency(trade.sl_distance) : 'N/A'}
+                                  SL: - {trade.sl_distance != null && trade.entry_price 
+                                    ? `${((trade.sl_distance / trade.entry_price) * 100).toFixed(2)}%` 
+                                    : 'N/A'}
                                 </div>
                                 {(trade.tp_multiplier_used != null || trade.tp_multiplier_source) && (
                                   <div className="text-xs text-slate-500">
