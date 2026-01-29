@@ -5,7 +5,7 @@ Validation Script for Step 2: Liquidation Zone Identification
 This script validates Service B (Liquidation Service) functionality by:
 1. Reading direction data from Service A (Redis)
 2. Finding the POI candle (previous to latest BOS) using Break of Structure analysis
-3. Using origin candle's high/low range as Point of Interest (POI) with ±0.2% tolerance
+3. Using origin candle's high/low range as Point of Interest (POI) with configurable tolerance (default 0.0)
 4. Displaying results for manual verification
 
 For bullish markets: Finds the most recent low where smart money likely placed buy orders
@@ -53,6 +53,11 @@ class LiquidationValidator:
         """Initialize the validator."""
         self.config_path = config_path
         self.config = self._load_config()
+        self.zone_tolerance = float(
+            self.config.get("strategy", {})
+            .get("smart_money_liquidation", {})
+            .get("zone_tolerance", 0.0)
+        )
 
         # Setup logger
         self.logger = logging.getLogger("liquidation_validator")
@@ -657,8 +662,8 @@ class LiquidationValidator:
             poi_low = candle_low  # Bottom wick
             poi_high = candle_high  # Top wick
 
-            # Apply ±0.2% tolerance as specified
-            tolerance = 0.002  # 0.2%
+            # Apply configured zone tolerance (0.0 disables expansion)
+            tolerance = float(self.zone_tolerance)
             poi_low = poi_low * (1 - tolerance)
             poi_high = poi_high * (1 + tolerance)
 
@@ -734,20 +739,25 @@ class LiquidationValidator:
                 print("   [DEBUG] all_poi_zones evaluates to False")
                 return None
 
-            # Use the most recent POI zone for the final zone calculation
-            # But show all zones found
+            # Developing candle (-1) already excluded via closed_df; all zones from closed data are used
             print("\n📊 All POI Zones Found:")
             for i, zone in enumerate(all_poi_zones, 1):
-                poi_candle = zone["poi_candle"]
+                low_val = zone.get("gap_bottom", zone["poi_candle"]["low"])
+                high_val = zone.get("gap_top", zone["poi_candle"]["high"])
                 print(
-                    f"  Zone #{i}: {zone['zone_type'].upper()} [{poi_candle['low']:.6f}, {poi_candle['high']:.6f}]"
+                    f"  Zone #{i}: {zone['zone_type'].upper()} [{low_val:.6f}, {high_val:.6f}]"
                 )
 
-            origin_candle = all_poi_zones[-1]["poi_candle"]  # Most recent
+            last_zone = all_poi_zones[-1]
+            origin_candle = last_zone["poi_candle"]  # Most recent
 
-            # POI (Point of Interest) is the origin candle's high/low range
-            poi_low = origin_candle["low"]
-            poi_high = origin_candle["high"]
+            # Zone bounds: for FVG use gap (fair value) only; for BOS use full candle range
+            if "gap_bottom" in last_zone and "gap_top" in last_zone:
+                poi_low = float(last_zone["gap_bottom"])
+                poi_high = float(last_zone["gap_top"])
+            else:
+                poi_low = origin_candle["low"]
+                poi_high = origin_candle["high"]
 
             if direction == "bullish":
                 zone_type = "support"  # Bullish markets create support zones
@@ -760,33 +770,31 @@ class LiquidationValidator:
                     f"   Impulse Origin Candle (Bearish): O={origin_candle['open']:.6f} H={origin_candle['high']:.6f} L={origin_candle['low']:.6f} C={origin_candle['close']:.6f}"
                 )
 
-            # Debug: Show candle components clearly
-            candle_high = origin_candle["high"]
-            candle_low = origin_candle["low"]
-            candle_open = origin_candle["open"]
-            candle_close = origin_candle["close"]
+            # Zone is gap (fair value) for FVG, full candle range for BOS
+            if "gap_bottom" in last_zone and "gap_top" in last_zone:
+                print("   Zone: Fair Value Gap (gap range only)")
+                print(f"     🎯 GAP RANGE: [{poi_low:.6f} → {poi_high:.6f}]")
+            else:
+                candle_high = origin_candle["high"]
+                candle_low = origin_candle["low"]
+                candle_open = origin_candle["open"]
+                candle_close = origin_candle["close"]
+                print("   Candle Components (BOS zone = full candle range):")
+                print(f"     🏔️  High (top wick): {candle_high:.6f}")
+                print(f"     🏔️  Low (bottom wick): {candle_low:.6f}")
+                print(f"     📦 Open: {candle_open:.6f}")
+                print(f"     📦 Close: {candle_close:.6f}")
+                print(
+                    f"     🎯 FULL CANDLE RANGE: [{candle_low:.6f} → {candle_high:.6f}] (includes ALL wicks)"
+                )
 
-            print("   Candle Components:")
-            print(f"     🏔️  High (top wick): {candle_high:.6f}")
-            print(f"     🏔️  Low (bottom wick): {candle_low:.6f}")
-            print(f"     📦 Open: {candle_open:.6f}")
-            print(f"     📦 Close: {candle_close:.6f}")
-            print(
-                f"     🎯 FULL CANDLE RANGE: [{candle_low:.6f} → {candle_high:.6f}] (includes ALL wicks)"
-            )
-
-            # POI is the full candle range (both wicks)
-            poi_low = candle_low  # Bottom wick
-            poi_high = candle_high  # Top wick
-
-            # Apply ±0.2% tolerance as specified
-            tolerance = 0.002  # 0.2%
+            # Apply configured zone tolerance (0.0 disables expansion)
+            tolerance = float(self.zone_tolerance)
+            raw_low, raw_high = poi_low, poi_high
             poi_low = poi_low * (1 - tolerance)
             poi_high = poi_high * (1 + tolerance)
 
-            print(
-                f"   Raw POI (Full Candle Range): [{candle_low:.6f}, {candle_high:.6f}]"
-            )
+            print(f"   Raw Zone: [{raw_low:.6f}, {raw_high:.6f}]")
             print(f"   With Tolerance: [{poi_low:.6f}, {poi_high:.6f}]")
 
             # Validate zone makes sense
@@ -897,8 +905,8 @@ class LiquidationValidator:
             print("\n⚪ Ranged Direction - No liquidation zone")
             return None
 
-        # Apply ±0.2% tolerance as specified
-        tolerance = 0.002  # 0.2%
+        # Apply configured zone tolerance (0.0 disables expansion)
+        tolerance = float(self.zone_tolerance)
         poi_low = poi_low * (1 - tolerance)
         poi_high = poi_high * (1 + tolerance)
 
@@ -980,7 +988,12 @@ class LiquidationValidator:
                 print(f"❌ No candle data received for {symbol}")
                 return
 
-            print(f"✅ Received {len(df)} candles")
+            # Exclude the latest (developing) candle; zones are built from closed candles only
+            closed_df = df.iloc[:-1] if len(df) > 1 else df
+            n_closed = len(closed_df)
+            print(
+                f"✅ Received {len(df)} candles (using {n_closed} closed for zone detection; latest developing excluded)"
+            )
 
             # Get filtered swings from Service A
             filtered_highs_raw = direction_data.get("filtered_highs", [])
@@ -1029,21 +1042,20 @@ class LiquidationValidator:
 
             # Analysis differs for ranged vs trending markets
             if direction == "ranged":
-                # For ranged markets, create POI zones from swing levels
+                # For ranged markets, create POI zones from swing levels (closed candles only)
                 manual_analysis = self._find_poi_zones_for_ranged(
-                    df, symbol, swing_highs, swing_lows
+                    closed_df, symbol, swing_highs, swing_lows
                 )
                 service_zone = None  # Service simulation not needed for ranged
             else:
-                # For trending markets, find BOS events
+                # For trending markets, find BOS events (closed candles only)
                 manual_analysis = self._find_impulse_origin_candle_from_filtered(
-                    df, direction, symbol, swing_highs, swing_lows
+                    closed_df, direction, symbol, swing_highs, swing_lows
                 )
-                # Service simulation (using filtered swings from Service A)
+                # Service simulation (using filtered swings from Service A, closed candles only)
                 service_zone = self._find_liquidation_zone_static_from_filtered(
-                    df, direction, symbol, swing_highs, swing_lows, 0.001, 0.05
+                    closed_df, direction, symbol, swing_highs, swing_lows, 0.001, 0.05
                 )
-
             # Compare results
             print("\n📊 Results:")
             if direction == "ranged":
@@ -1072,11 +1084,12 @@ class LiquidationValidator:
             ):
                 print(f"   Manual Analysis: Found {len(manual_analysis)} POI zones")
                 for i, zone in enumerate(manual_analysis, 1):
-                    poi_candle = zone["poi_candle"]
+                    zone_low = zone.get("gap_bottom", zone["poi_candle"]["low"])
+                    zone_high = zone.get("gap_top", zone["poi_candle"]["high"])
                     precision = self.get_symbol_precision(symbol)
                     format_str = f".{precision}f"
                     print(
-                        f"     Zone #{i}: [{poi_candle['low']:{format_str}}, {poi_candle['high']:{format_str}}] ({zone['zone_type']})"
+                        f"     Zone #{i}: [{zone_low:{format_str}}, {zone_high:{format_str}}] ({zone['zone_type']})"
                     )
 
                 precision = self.get_symbol_precision(symbol)
@@ -1085,10 +1098,16 @@ class LiquidationValidator:
                     f"   Service Zone: [{service_zone['low']:{format_str}}, {service_zone['high']:{format_str}}] ({service_zone['type']})"
                 )
 
-                # Check if the most recent manual zone matches service zone
+                # Check if the most recent manual zone matches service zone (use gap for FVG)
                 if len(manual_analysis) > 0:
-                    manual_recent = manual_analysis[-1]["poi_candle"]
-                    manual_mid = (manual_recent["low"] + manual_recent["high"]) / 2
+                    last_ma = manual_analysis[-1]
+                    manual_recent_low = last_ma.get(
+                        "gap_bottom", last_ma["poi_candle"]["low"]
+                    )
+                    manual_recent_high = last_ma.get(
+                        "gap_top", last_ma["poi_candle"]["high"]
+                    )
+                    manual_mid = (manual_recent_low + manual_recent_high) / 2
                     service_mid = (service_zone["low"] + service_zone["high"]) / 2
                     diff_percent = abs(service_mid - manual_mid) / manual_mid * 100
 

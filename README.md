@@ -167,8 +167,12 @@ redis:
   host: "localhost"
   port: 6379
   db: 0
-  direction_ttl: 3000
-  liquidation_ttl: 1800
+  analysis_timeframe: "4h"        # Configurable timeframe for Service A & B
+  analysis_interval_seconds: 600  # Configurable interval for Service A & B (default: 10 min)
+  execution_interval_seconds: 180 # Configurable interval for Service C (default: 3 min)
+  direction_ttl: 30000           # Configurable TTL for direction data (default: 5 min)
+  liquidation_ttl: 180000         # Configurable TTL for liquidation zones (default: 30 min)
+  validation_candles: 70         # Configurable number of candles for analysis
 ```
 
 ## 🧪 Validation & Testing

@@ -8,7 +8,7 @@ interface TradeRecord {
   _id: string;
   symbol: string;
   direction: string;
-  pattern_type?: string;  // "swing_point" or "displacement"
+  pattern_type?: string;  // "swing_point" | "displacement" | "breakout_candle"
   entry_price?: number;
   stop_loss_price?: number;
   take_profit_price?: number;
@@ -30,6 +30,12 @@ interface TradeRecord {
   position_status?: string;
   comment?: string;
   order_id?: string;
+  // SL/TP levels and adaptive TP (from Service C)
+  pattern_sl_price?: number;
+  atr?: number;
+  sl_atr_ratio?: number;
+  tp_multiplier_used?: number;
+  tp_multiplier_source?: string;  // "adaptive" | "fixed"
 }
 
 export async function GET(request: NextRequest) {
@@ -66,7 +72,20 @@ export async function GET(request: NextRequest) {
     if (marketStructure) filter.market_structure = marketStructure;
     if (orderId) filter.order_id = orderId;
     const positionStatus = searchParams.get('positionStatus');
-    if (positionStatus) filter.position_status = positionStatus;
+    if (positionStatus) {
+      if (positionStatus === 'open') {
+        // "open" means position_status is "open", null, or field doesn't exist
+        filter.$or = [
+          { position_status: 'open' },
+          { position_status: null },
+          { position_status: { $exists: false } }
+        ];
+      } else {
+        filter.position_status = positionStatus;
+      }
+    }
+    const patternType = searchParams.get('patternType');
+    if (patternType) filter.pattern_type = patternType;
     const comment = searchParams.get('comment');
     if (comment) filter.comment = { $regex: comment, $options: 'i' };
 

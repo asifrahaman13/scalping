@@ -347,14 +347,12 @@ class LiquidationService:
                 for fvg_zone in fvg_zones:
                     # In bullish markets, only include support zones (bullish FVGs)
                     # In bearish markets, only include resistance zones (bearish FVGs)
-                    # In ranged markets, include all FVG zones (both support and resistance)
+                    # In ranged markets, NO FVG zones - only wick-based swing zones for precision
                     if direction == "bullish" and fvg_zone["zone_type"] == "support":
                         relevant_fvg_zones.append(fvg_zone)
                     elif (
                         direction == "bearish" and fvg_zone["zone_type"] == "resistance"
                     ):
-                        relevant_fvg_zones.append(fvg_zone)
-                    elif direction == "ranged":
                         relevant_fvg_zones.append(fvg_zone)
 
             # Handle ranged markets - create POI zones from swing candle ranges
@@ -490,9 +488,17 @@ class LiquidationService:
             for i, poi_zone in enumerate(all_poi_zones):
                 origin_candle = poi_zone["poi_candle"]
 
-                # POI (Point of Interest) is the origin candle's high/low range
-                zone_low = origin_candle["low"]
-                zone_high = origin_candle["high"]
+                # Zone bounds: FVG = gap; ranged swing = wick-based zone_low/zone_high from create_poi_zones_from_swings; BOS = full candle
+                if "gap_bottom" in poi_zone and "gap_top" in poi_zone:
+                    zone_low = float(poi_zone["gap_bottom"])
+                    zone_high = float(poi_zone["gap_top"])
+                elif "zone_low" in poi_zone and "zone_high" in poi_zone:
+                    # Ranged (and any other) POI from create_poi_zones_from_swings: use wick-based boundaries
+                    zone_low = float(poi_zone["zone_low"])
+                    zone_high = float(poi_zone["zone_high"])
+                else:
+                    zone_low = origin_candle["low"]
+                    zone_high = origin_candle["high"]
 
                 # Zone type from POI zone data (preserves FVG-based types)
                 zone_type = poi_zone.get("zone_type")
@@ -508,8 +514,14 @@ class LiquidationService:
                         self.logger.debug(f"[{symbol}] Invalid direction: {direction}")
                         continue
 
-                # Add 0.2% tolerance as specified in SMC
-                tolerance = 0.002  # 0.2%
+                # Zone tolerance (expansion). Set to 0.0 to disable expansion.
+                # This expands the raw origin candle zone [zone_low, zone_high] to
+                # [zone_low*(1-tol), zone_high*(1+tol)].
+                tolerance = float(
+                    self.config.get("strategy", {})
+                    .get("smart_money_liquidation", {})
+                    .get("zone_tolerance", 0.0)
+                )
                 zone_low_tolerated = zone_low * (1 - tolerance)
                 zone_high_tolerated = zone_high * (1 + tolerance)
 
@@ -696,9 +708,17 @@ class LiquidationService:
                 )
                 return False
 
-            # Find liquidation zones
+            # Exclude the latest (developing) candle; zones are built from closed candles only
+            closed_df = df.iloc[:-1]
+            if len(closed_df) < 5:
+                self.logger.warning(
+                    f"[{symbol}] Not enough closed candles for zone analysis ({len(closed_df)} after excluding developing)"
+                )
+                return False
+
+            # Find liquidation zones from closed candles only
             liquidation_zones = self._find_liquidation_zone(
-                df,
+                closed_df,
                 direction,
                 symbol,
                 direction_data,

@@ -17,7 +17,7 @@ FVG Types:
 Validation:
 1. ATR-based gap size validation: gap_size >= α × ATR(n)
 2. Gap must not have been tested/filled by subsequent candles
-3. C2 (displacement candle) color should match gap direction
+3. C2 (impulse candle) color should match gap direction
 
 Used by:
 - Service B (Liquidation Zone Analysis)
@@ -43,11 +43,11 @@ def find_fair_value_gaps(
 
     Algorithm:
     1. BULLISH FVG (support): C3.low > C1.high (upward gap, price jumped UP)
-       - C2 should be bullish (displacement candle)
+       - C2 should be bullish (impulse candle)
        - Creates SUPPORT zone (price may bounce when retesting)
 
     2. BEARISH FVG (resistance): C1.low > C3.high (downward gap, price dropped DOWN)
-       - C2 should be bearish (displacement candle)
+       - C2 should be bearish (impulse candle)
        - Creates RESISTANCE zone (price may reject when retesting)
 
     Args:
@@ -85,7 +85,7 @@ def find_fair_value_gaps(
 
         for i in range(2, len(df)):  # Start from third candle (need C1, C2, C3)
             c1 = df.iloc[i - 2]  # Reference candle
-            c2 = df.iloc[i - 1]  # Displacement candle (the aggressive move)
+            c2 = df.iloc[i - 1]  # Impulse candle (the aggressive move)
             c3 = df.iloc[i]  # Confirmation candle
 
             # ═══════════════════════════════════════════════════════════════════
@@ -93,7 +93,7 @@ def find_fair_value_gaps(
             # Gap exists BELOW C3: C3.low > C1.high
             # ═══════════════════════════════════════════════════════════════════
             if find_bullish:
-                # Check if C2 is a bullish displacement candle (strong up move)
+                # Check if C2 is a bullish impulse candle (strong up move)
                 c2_is_bullish = c2["close"] > c2["open"]
 
                 if c2_is_bullish:
@@ -150,7 +150,7 @@ def find_fair_value_gaps(
             # Gap exists ABOVE C3: C1.low > C3.high
             # ═══════════════════════════════════════════════════════════════════
             if find_bearish:
-                # Check if C2 is a bearish displacement candle (strong down move)
+                # Check if C2 is a bearish impulse candle (strong down move)
                 c2_is_bearish = c2["close"] < c2["open"]
 
                 if c2_is_bearish:
