@@ -1166,12 +1166,16 @@ class ExecutionService:
                 self.logger.error(f"❌ [{symbol}] Failed to get live price: {e}")
                 return False
 
-            # Calculate SL and TP: use zone-based SL (other side of POI zone), sl_distance = zone size, clamp to cap for TP
+            # Calculate SL and TP:
+            # - SL is placed BEHIND the POI zone (not candle-based)
+            # - sl_distance for TP/adaptive TP is the POI zone RANGE: abs(poi_high - poi_low)
+            # - If zone range as % of entry exceeds cap_pct (e.g. 2%), clamp the DISTANCE used for TP
+            #   (do NOT move SL off the zone)
             zone_low = zone_data.get("low", 0)
             zone_high = zone_data.get("high", 0)
             cap_pct = self.adaptive_tp_max_sl_distance_pct_cap
 
-            # SL at other side of POI zone (not candle-based); sl_distance for TP = zone size
+            # SL at other side of POI zone (not candle-based)
             if direction == "long":
                 # Long: SL below zone low (behind the liquidity zone)
                 sl_price = zone_low * (1 - self.sl_buffer_percent)
@@ -1180,8 +1184,8 @@ class ExecutionService:
                         f"⚠️ [{symbol}] Invalid LONG setup - Zone SL (${sl_price:.6f}) >= Entry (${entry_price:.6f})"
                     )
                     return False
-                # SL distance for TP = zone size (not entry-to-SL)
-                sl_distance = zone_high - zone_low
+                # sl_distance for TP = zone size (not entry-to-SL)
+                sl_distance = abs(zone_high - zone_low)
             else:  # short
                 # Short: SL above zone high (behind the liquidity zone)
                 sl_price = zone_high * (1 + self.sl_buffer_percent)
@@ -1190,14 +1194,19 @@ class ExecutionService:
                         f"⚠️ [{symbol}] Invalid SHORT setup - Zone SL (${sl_price:.6f}) <= Entry (${entry_price:.6f})"
                     )
                     return False
-                sl_distance = zone_high - zone_low
+                sl_distance = abs(zone_high - zone_low)
 
-            # Cap: if zone size as % of entry > cap, clamp sl_distance for TP only (SL stays at zone; don't skip)
+            # Cap: if zone size as % of entry > cap, clamp sl_distance AND move SL to cap (don't skip)
             raw_distance_pct = (sl_distance / entry_price) * 100
             if cap_pct is not None and cap_pct > 0 and raw_distance_pct > cap_pct:
                 sl_distance = entry_price * (cap_pct / 100.0)
+                # Move SL closer to entry to minimize loss (SL may no longer be behind the zone)
+                if direction == "long":
+                    sl_price = entry_price - sl_distance
+                else:
+                    sl_price = entry_price + sl_distance
                 self.logger.info(
-                    f"   SL distance (zone size) clamped for TP: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL remains at zone)"
+                    f"   SL clamped to cap: {raw_distance_pct:.3f}% -> {cap_pct:.3f}% (SL moved to ${sl_price:.6f})"
                 )
 
             if tp_multiplier_override is None:
