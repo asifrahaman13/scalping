@@ -213,6 +213,15 @@ class DirectionValidator:
             lds_prices = [raw_lows[i][1] for i in lds_lows_indices if i < len(raw_lows)]
             print(f"   LDS(lows) indices: {lds_lows_indices} → prices: {[f'{p:.6f}' for p in lds_prices]}")
 
+        # Show tiebreaker info if used
+        used_tiebreaker = result.get("used_tiebreaker", False)
+        delta_highs = result.get("delta_highs", 0.0)
+        delta_lows = result.get("delta_lows", 0.0)
+        if used_tiebreaker:
+            print(f"\n   🔄 TIEBREAKER USED (both LIS and LDS valid):")
+            print(f"      delta_highs = {delta_highs:+.6f} ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})")
+            print(f"      delta_lows = {delta_lows:+.6f} ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})")
+
         print("\n📊 MARKET CLASSIFICATION:")
 
         # Log classification reason and filter swings based on direction

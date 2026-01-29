@@ -39,6 +39,7 @@ import pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "src"))
 
 from bot.exchange.coindcx_api import CoinDCXAPI
+from bot.core.swing_analysis import analyze_market_structure, apply_bullish_criteria, apply_bearish_criteria
 import redis.asyncio as redis
 from dotenv import load_dotenv
 import pandas as pd
@@ -85,6 +86,8 @@ class DirectionChecker:
         
         # Swing point detection configuration
         self.swing_point_lookback = redis_config.get("swing_point_lookback", 3)
+        self.min_swings_required = redis_config.get("min_swings_required", 3)
+        self.subsequence_threshold_pct = redis_config.get("subsequence_threshold_pct", 50.0)
 
     def _load_config(self, config_path: str) -> dict:
         """Load configuration from YAML file."""
@@ -155,94 +158,69 @@ class DirectionChecker:
             return "error"
 
     def _analyze_market_structure(
-        self, df: pd.DataFrame, symbol: str, timeframe: str, redis_direction: str = None
+        self, df: pd.DataFrame, symbol: str, timeframe: str, redis_direction: str | None = None
     ) -> str:
         """
-        Analyze market structure using swing detection + validity logic (same as Service B).
+        Analyze market structure using Swing Subsequence algorithm (same as Service A).
+        Uses LIS/LDS with first-to-last delta tiebreaker for conflicts.
         """
-        print(f"\n🔍 Applying Structure Analysis Logic ({timeframe}):")
+        print(f"\n🔍 Applying Swing Subsequence Analysis ({timeframe}):")
 
-        # Step 1: Find swing points (same as liquidation service)
-        swing_highs, swing_lows = self._find_swing_points(df)
-
-        print(
-            f"   📊 Found {len(swing_highs)} swing highs, {len(swing_lows)} swing lows"
+        # Use core module for market structure analysis
+        result = analyze_market_structure(
+            df,
+            lookback=self.swing_point_lookback,
+            subsequence_threshold_pct=self.subsequence_threshold_pct,
+            min_swings_required=self.min_swings_required,
         )
 
-        # Step 2: Check both bullish and bearish structure patterns
-        # Bullish pattern: Higher highs + Unbroken lows
-        bullish_highs = []
-        bullish_lows = []
+        swing_highs = result["swing_highs"]
+        swing_lows = result["swing_lows"]
+        direction = result["direction"]
+        reason = result.get("reason", "")
 
-        # Bearish pattern: Unbroken highs + Lower lows
-        bearish_highs = []
-        bearish_lows = []
+        print(f"   📊 Found {len(swing_highs)} swing highs, {len(swing_lows)} swing lows")
 
-        # Check bullish pattern
-        for idx, low_price in swing_lows:
-            # Unbroken lows for bullish
-            unbroken = True
-            for check_idx in range(idx + 1, len(df)):
-                if df.iloc[check_idx]["close"] < low_price:
-                    unbroken = False
-                    break
-            if unbroken:
-                bullish_lows.append((idx, low_price))
+        # Show raw swing points
+        if swing_highs:
+            print("\n   📈 RAW SWING HIGHS:")
+            for i, (idx, price) in enumerate(swing_highs, 1):
+                print(f"      High #{i}: {price:.8f} at candle index {idx}")
 
-        for i, (idx, high_price) in enumerate(swing_highs):
-            # Higher highs for bullish
-            if not bullish_highs or high_price > bullish_highs[-1][1]:
-                bullish_highs.append((idx, high_price))
+        if swing_lows:
+            print("\n   📉 RAW SWING LOWS:")
+            for i, (idx, price) in enumerate(swing_lows, 1):
+                print(f"      Low #{i}: {price:.8f} at candle index {idx}")
 
-        # Check bearish pattern
-        for idx, high_price in swing_highs:
-            # Unbroken highs for bearish
-            unbroken = True
-            for check_idx in range(idx + 1, len(df)):
-                if df.iloc[check_idx]["close"] > high_price:
-                    unbroken = False
-                    break
-            if unbroken:
-                bearish_highs.append((idx, high_price))
+        # Show LIS/LDS analysis
+        print(f"\n   🔍 SWING SUBSEQUENCE ANALYSIS:")
+        print(f"      LIS(highs) - Higher Highs: {result.get('lis_highs_length', 0)} (threshold: {result.get('highs_threshold', 0)})")
+        print(f"      LDS(highs) - Lower Highs: {result.get('lds_highs_length', 0)} (threshold: {result.get('highs_threshold', 0)})")
+        print(f"      LIS(lows) - Higher Lows: {result.get('lis_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})")
+        print(f"      LDS(lows) - Lower Lows: {result.get('lds_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})")
+        print(f"      Subsequence threshold: {self.subsequence_threshold_pct}%")
 
-        for i, (idx, low_price) in enumerate(swing_lows):
-            # Lower lows for bearish
-            if not bearish_lows or low_price < bearish_lows[-1][1]:
-                bearish_lows.append((idx, low_price))
+        # Show tiebreaker info if used
+        if result.get("used_tiebreaker", False):
+            delta_highs = result.get("delta_highs", 0.0)
+            delta_lows = result.get("delta_lows", 0.0)
+            print(f"\n      🔄 TIEBREAKER USED (both LIS and LDS valid):")
+            print(f"         delta_highs = {delta_highs:+.6f} ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})")
+            print(f"         delta_lows = {delta_lows:+.6f} ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})")
 
-        # Count valid levels for each pattern
-        bullish_score = len(bullish_highs) + len(bullish_lows)
-        bearish_score = len(bearish_highs) + len(bearish_lows)
-
-        print(
-            f"   📊 Bullish Pattern: {len(bullish_highs)} highs + {len(bullish_lows)} lows = {bullish_score} total"
-        )
-        print(
-            f"   📊 Bearish Pattern: {len(bearish_highs)} highs + {len(bearish_lows)} lows = {bearish_score} total"
-        )
-
-        # Determine direction based on which pattern has more valid levels
-        if bullish_score > bearish_score and bullish_score >= 3:
-            direction = "bullish"
-            valid_highs = bullish_highs
-            valid_lows = bullish_lows
-            print(
-                f"\n✅ RESULT: BULLISH structure (stronger pattern: {bullish_score} vs {bearish_score})"
-            )
-        elif bearish_score > bullish_score and bearish_score >= 3:
-            direction = "bearish"
-            valid_highs = bearish_highs
-            valid_lows = bearish_lows
-            print(
-                f"\n❌ RESULT: BEARISH structure (stronger pattern: {bearish_score} vs {bullish_score})"
-            )
+        # Show classification result
+        if direction == "bullish":
+            print(f"\n   ✅ RESULT: BULLISH ({reason})")
+            # Filter swings using bullish criteria
+            valid_highs, valid_lows = apply_bullish_criteria(df, swing_highs, swing_lows)
+        elif direction == "bearish":
+            print(f"\n   ❌ RESULT: BEARISH ({reason})")
+            # Filter swings using bearish criteria
+            valid_highs, valid_lows = apply_bearish_criteria(df, swing_highs, swing_lows)
         else:
-            direction = "ranged"
-            valid_highs = []
-            valid_lows = []
-            print(
-                f"\n🟡 RESULT: RANGED structure (no clear pattern dominance: {bullish_score} vs {bearish_score})"
-            )
+            print(f"\n   🟡 RESULT: RANGED ({reason})")
+            valid_highs = swing_highs
+            valid_lows = swing_lows
 
         # Step 3: Find structure breaks and POIs if we have a clear direction
         pois = []
@@ -251,35 +229,11 @@ class DirectionChecker:
                 df, valid_highs, valid_lows, direction
             )
 
-        # Valid points will be counted in display below
-
-        # Show pattern results
+        # Show filtered pattern results
         if direction == "bullish":
-            print(f"   📊 Valid Highs (higher highs): {len(valid_highs)}")
-            print(f"   📊 Valid Lows (unbroken lows): {len(valid_lows)}")
+            print(f"   📊 Filtered: {len(valid_highs)} Higher Highs, {len(valid_lows)} Higher Lows (unbroken)")
         elif direction == "bearish":
-            print(f"   📊 Valid Highs (unbroken highs): {len(valid_highs)}")
-            print(f"   📊 Valid Lows (lower lows): {len(valid_lows)}")
-
-        # Show all valid highs
-        if valid_highs:
-            pattern_type = (
-                "higher highs" if direction == "bullish" else "unbroken highs"
-            )
-            print(f"   📈 Valid Swing Highs ({pattern_type}):")
-            for i, (idx, price) in enumerate(valid_highs):
-                print(f"      #{i + 1:2d}: Price {price:.6f} at candle {idx:3d}")
-        else:
-            print("   📈 No valid swing highs found")
-
-        # Show all valid lows
-        if valid_lows:
-            pattern_type = "unbroken lows" if direction == "bullish" else "lower lows"
-            print(f"   📉 Valid Swing Lows ({pattern_type}):")
-            for i, (idx, price) in enumerate(valid_lows):
-                print(f"      #{i + 1:2d}: Price {price:.6f} at candle {idx:3d}")
-        else:
-            print("   📉 No valid swing lows found")
+            print(f"   📊 Filtered: {len(valid_highs)} Lower Highs (unbroken), {len(valid_lows)} Lower Lows")
 
         # Show POIs (Potential Areas of Interest)
         if pois:
@@ -295,39 +249,6 @@ class DirectionChecker:
             print("\n🎯 No potential areas of interest found")
 
         return direction
-
-    def _find_swing_points(self, df: pd.DataFrame, lookback: int | None = None) -> tuple:
-        """Find swing highs and swing lows in the dataframe (same as liquidation service)."""
-        if lookback is None:
-            lookback = self.swing_point_lookback
-            
-        swing_highs = []
-        swing_lows = []
-
-        # Need at least lookback*2 + 1 candles for swing detection
-        if len(df) < lookback * 2 + 1:
-            return swing_highs, swing_lows
-
-        for i in range(lookback, len(df) - lookback):
-            # Check for swing high (higher than candles on both sides)
-            is_swing_high = True
-            for j in range(-lookback, lookback + 1):
-                if j != 0 and df.iloc[i]["high"] <= df.iloc[i + j]["high"]:
-                    is_swing_high = False
-                    break
-            if is_swing_high:
-                swing_highs.append((i, df.iloc[i]["high"]))
-
-            # Check for swing low (lower than candles on both sides)
-            is_swing_low = True
-            for j in range(-lookback, lookback + 1):
-                if j != 0 and df.iloc[i]["low"] >= df.iloc[i + j]["low"]:
-                    is_swing_low = False
-                    break
-            if is_swing_low:
-                swing_lows.append((i, df.iloc[i]["low"]))
-
-        return swing_highs, swing_lows
 
     def _find_structure_breaks_and_pois(
         self, df: pd.DataFrame, valid_highs: list, valid_lows: list, direction: str

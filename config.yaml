@@ -16,14 +16,14 @@ redis:
   # Analysis timeframe for Service A (Direction) and Service B (Liquidation)
   analysis_timeframe: "4h"  # Timeframe for market structure and liquidation zone analysis (1m, 5m, 15m, 30m, 1h, 4h, 1d)
   
-  # Swing Subsequence Algorithm parameters for market direction classification
-  # Replaces DTD - uses Longest Increasing/Decreasing Subsequence on swing points
+  # Swing Subsequence Algorithm for market direction classification
+  # Uses LIS/LDS to find increasing/decreasing patterns in swing points
   swing_point_lookback: 5  # Number of candles to check on each side for swing high/low detection
   min_swings_required: 3   # Minimum swing highs AND lows required for direction analysis
-  subsequence_threshold_pct: 50.0  # Minimum % of swings that must form increasing/decreasing subsequence
-  # Example: 6 swing highs with 50% threshold → need LIS/LDS length >= 3 for bullish/bearish
-  # BULLISH = LIS(highs) >= threshold AND LIS(lows) >= threshold (Higher Highs + Higher Lows)
-  # BEARISH = LDS(highs) >= threshold AND LDS(lows) >= threshold (Lower Highs + Lower Lows)
+  subsequence_threshold_pct: 50.0  # Min % of swings that must form LIS/LDS pattern
+  # BULLISH = LIS(highs) >= threshold AND LIS(lows) >= threshold
+  # BEARISH = LDS(highs) >= threshold AND LDS(lows) >= threshold
+  # CONFLICT (both valid) = Use first-to-last delta as tiebreaker
   # RANGED = otherwise
 
   # Liquidity filtering mode - balance quality vs quantity
