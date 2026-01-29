@@ -439,6 +439,17 @@ def analyze_market_structure(
         lds_highs_length >= highs_threshold and lds_lows_length >= lows_threshold
     )
 
+    # Step 5: Calculate first-to-last delta for tiebreaker (used only in conflict)
+    first_high_price = swing_highs[0][1]
+    last_high_price = swing_highs[-1][1]
+    first_low_price = swing_lows[0][1]
+    last_low_price = swing_lows[-1][1]
+    
+    delta_highs = last_high_price - first_high_price
+    delta_lows = last_low_price - first_low_price
+    used_tiebreaker = False
+
+    # Step 6: Determine direction with tiebreaker for conflicts
     if is_bullish and not is_bearish:
         direction = "bullish"
         reason = (
@@ -451,16 +462,39 @@ def analyze_market_structure(
             f"LDS(highs)={lds_highs_length}>={highs_threshold} AND "
             f"LDS(lows)={lds_lows_length}>={lows_threshold}"
         )
+    elif is_bullish and is_bearish:
+        # CONFLICT: Both patterns valid → Use first-to-last delta as tiebreaker
+        used_tiebreaker = True
+        highs_increasing = delta_highs > 0
+        lows_increasing = delta_lows > 0
+        highs_decreasing = delta_highs < 0
+        lows_decreasing = delta_lows < 0
+        
+        if highs_increasing and lows_increasing:
+            direction = "bullish"
+            reason = (
+                f"TIEBREAKER: Both patterns valid, delta→BULLISH "
+                f"(Δhighs={delta_highs:+.6f}↑, Δlows={delta_lows:+.6f}↑)"
+            )
+        elif highs_decreasing and lows_decreasing:
+            direction = "bearish"
+            reason = (
+                f"TIEBREAKER: Both patterns valid, delta→BEARISH "
+                f"(Δhighs={delta_highs:+.6f}↓, Δlows={delta_lows:+.6f}↓)"
+            )
+        else:
+            direction = "ranged"
+            reason = (
+                f"TIEBREAKER: Both patterns valid, delta conflicting "
+                f"(Δhighs={delta_highs:+.6f}, Δlows={delta_lows:+.6f})"
+            )
     else:
         direction = "ranged"
-        if is_bullish and is_bearish:
-            reason = "Both bullish and bearish patterns detected (conflicting signals)"
-        else:
-            reason = (
-                f"No clear trend: LIS(H)={lis_highs_length}, LDS(H)={lds_highs_length}, "
-                f"LIS(L)={lis_lows_length}, LDS(L)={lds_lows_length} "
-                f"(need {highs_threshold} for highs, {lows_threshold} for lows)"
-            )
+        reason = (
+            f"No clear trend: LIS(H)={lis_highs_length}, LDS(H)={lds_highs_length}, "
+            f"LIS(L)={lis_lows_length}, LDS(L)={lds_lows_length} "
+            f"(need {highs_threshold} for highs, {lows_threshold} for lows)"
+        )
 
     return {
         "direction": direction,
@@ -476,5 +510,8 @@ def analyze_market_structure(
         "lds_lows_indices": lds_lows_indices,
         "highs_threshold": highs_threshold,
         "lows_threshold": lows_threshold,
+        "delta_highs": delta_highs,
+        "delta_lows": delta_lows,
+        "used_tiebreaker": used_tiebreaker,
         "reason": reason,
     }

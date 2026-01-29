@@ -284,6 +284,10 @@ class DirectionService:
         self.logger.info(f"   LIS(lows): {result.get('lis_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})")
         self.logger.info(f"   LDS(lows): {result.get('lds_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})")
         self.logger.info(f"   Subsequence threshold: {self.subsequence_threshold_pct}%")
+        
+        # Log tiebreaker info if used
+        if result.get("used_tiebreaker", False):
+            self.logger.info(f"   🔄 TIEBREAKER USED: delta_highs={result.get('delta_highs', 0):+.6f}, delta_lows={result.get('delta_lows', 0):+.6f}")
 
         # Log classification and filter swings based on direction
         if direction == "bullish":
