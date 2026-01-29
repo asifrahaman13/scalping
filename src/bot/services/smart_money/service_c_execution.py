@@ -1778,7 +1778,8 @@ class ExecutionService:
             for i, zone in enumerate(liquidation_zones):
                 poi_low = zone.get("low", 0)
                 poi_high = zone.get("high", 0)
-                zone_type = zone.get("type", "unknown")
+                # Service B can emit either `type` or `zone_type` depending on zone source
+                zone_type = zone.get("type") or zone.get("zone_type") or "unknown"
                 confidence = zone.get("confidence", 0)
                 zone_size_percent = (
                     ((poi_high - poi_low) / poi_low * 100) if poi_low > 0 else 0
@@ -1795,6 +1796,24 @@ class ExecutionService:
                     f"[{symbol}] Checking Zone #{i + 1} [{poi_low:.6f}, {poi_high:.6f}] for patterns"
                 )
 
+                # In ranged markets, trade BOTH sides:
+                # - support zones -> bullish bias (look for LONG)
+                # - resistance zones -> bearish bias (look for SHORT)
+                market_direction = direction  # bullish | bearish | ranged (from Service A)
+                zone_type_lc = str(zone_type).lower()
+                if market_direction == "ranged":
+                    if zone_type_lc in ("support", "demand"):
+                        pattern_bias = "bullish"
+                    elif zone_type_lc in ("resistance", "supply"):
+                        pattern_bias = "bearish"
+                    else:
+                        self.logger.debug(
+                            f"[{symbol}] RANGED market: unknown zone type '{zone_type}', skipping zone #{i + 1}"
+                        )
+                        continue
+                else:
+                    pattern_bias = market_direction
+
                 # Pattern priority (configurable enable/disable):
                 # 1) Breakout Candle → 2) Swing Point
                 pattern = None
@@ -1805,7 +1824,7 @@ class ExecutionService:
                         f"[{symbol}] Trying BreakoutCandle (zone-touch + close-through)..."
                     )
                     pattern = self._detect_breakout_candle_in_zone(
-                        df_analysis, direction, poi_low, poi_high, symbol
+                        df_analysis, pattern_bias, poi_low, poi_high, symbol
                     )
                     if not pattern or pattern.get("direction") is None:
                         self.logger.debug(
@@ -1817,7 +1836,7 @@ class ExecutionService:
                     not pattern or pattern.get("direction") is None
                 ) and self.swing_point_enabled:
                     pattern = self._detect_reversal_pattern_in_zone(
-                        df_analysis, direction, poi_low, poi_high, symbol
+                        df_analysis, pattern_bias, poi_low, poi_high, symbol
                     )
                     if not pattern or pattern.get("direction") is None:
                         self.logger.debug(
@@ -1846,7 +1865,7 @@ class ExecutionService:
                     pattern["zone_type"] = zone_type
                     # Add market structure (bullish/bearish/ranged) from Service A
                     pattern["market_structure"] = (
-                        direction  # direction here is still the market direction
+                        market_direction  # keep original market structure for TP logic
                     )
 
                     # 🎯 Service C: Pattern Detection Analysis
