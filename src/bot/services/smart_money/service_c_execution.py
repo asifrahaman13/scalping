@@ -106,9 +106,6 @@ class ExecutionService:
         self.breakout_candle_respect_candles = int(
             smc_config.get("breakout_candle_respect_candles", 5)
         )
-        self.breakout_candle_respect_tolerance = float(
-            smc_config.get("breakout_candle_respect_tolerance", 0.001)
-        )
 
         # Stop Loss Configuration
         self.sl_type = smc_config.get(
@@ -423,14 +420,14 @@ class ExecutionService:
 
         Bullish reversal (LONG): Candle A is swing low with:
         - Strong lower wick (rejection from support)
-        - Body not below support zone
+        - Zone overlaps with candle A's range (zone "cuts" the candle)
         - Previous N candles respecting the swing low
         - All subsequent candles respecting the swing low (failed auction)
         - Latest candle closing above support zone (breakout confirmation)
 
         Bearish reversal (SHORT): Candle A is swing high with:
         - Strong upper wick (rejection from resistance)
-        - Body not above resistance zone
+        - Zone overlaps with candle A's range (zone "cuts" the candle)
         - Previous N candles respecting the swing high
         - All subsequent candles respecting the swing high (failed auction)
         - Latest candle closing below resistance zone (breakout confirmation)
@@ -469,23 +466,21 @@ class ExecutionService:
                 f"[{symbol}] Step 1a PASSED: Strong lower wick ({lower_wick_ratio:.3f} >= {self.strong_wick_ratio})"
             )
 
-            # Step 1b: Rejection geometry - body OUTSIDE zone, wick INTO zone
-            body_low = min(candle_a["open"], candle_a["close"])
-            body_high = max(candle_a["open"], candle_a["close"])
-
+            # Step 1b: Zone overlap - zone must "cut" through candle A's range
             # For bullish reversal at a SUPPORT zone [poi_low, poi_high]:
-            # - Body must be entirely ABOVE the zone (no body inside) → body_low >= poi_high
-            # - Lower wick must touch INSIDE the zone → low ∈ [poi_low, poi_high]
-            if body_low < poi_high or not (poi_low <= candle_a["low"] <= poi_high):
+            # - Candle A's low must be within or touch the zone area
+            # - Zone overlaps with candle's lower portion
+            zone_touches_candle = candle_a["low"] <= poi_high and candle_a["high"] >= poi_low
+            if not zone_touches_candle:
                 self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 1b (Body/Wick Position, bullish): "
-                    f"body_low={body_low:.6f}, zone=[{poi_low:.6f},{poi_high:.6f}], "
-                    f"low={candle_a['low']:.6f} (body must be above zone, wick inside zone)"
+                    f"[{symbol}] Pattern FAILED at Step 1b (Zone Overlap, bullish): "
+                    f"zone=[{poi_low:.6f},{poi_high:.6f}] doesn't touch candle range "
+                    f"[{candle_a['low']:.6f},{candle_a['high']:.6f}]"
                 )
                 return None
 
             self.logger.debug(
-                f"[{symbol}] Step 1b PASSED (bullish): body above zone, wick inside zone"
+                f"[{symbol}] Step 1b PASSED (bullish): zone overlaps with candle range"
             )
 
             # Step 2: Swing validation - previous N candles must respect swing level
@@ -627,23 +622,21 @@ class ExecutionService:
                 f"[{symbol}] Step 1a PASSED: Strong upper wick ({upper_wick_ratio:.3f} >= {self.strong_wick_ratio})"
             )
 
-            # Step 1b: Rejection geometry - body OUTSIDE zone, wick INTO zone
-            body_low = min(candle_a["open"], candle_a["close"])
-            body_high = max(candle_a["open"], candle_a["close"])
-
+            # Step 1b: Zone overlap - zone must "cut" through candle A's range
             # For bearish reversal at a RESISTANCE zone [poi_low, poi_high]:
-            # - Body must be entirely BELOW the zone (no body inside) → body_high <= poi_low
-            # - Upper wick must touch INSIDE the zone → high ∈ [poi_low, poi_high]
-            if body_high > poi_low or not (poi_low <= candle_a["high"] <= poi_high):
+            # - Candle A's high must be within or touch the zone area
+            # - Zone overlaps with candle's upper portion
+            zone_touches_candle = candle_a["low"] <= poi_high and candle_a["high"] >= poi_low
+            if not zone_touches_candle:
                 self.logger.debug(
-                    f"[{symbol}] Pattern FAILED at Step 1b (Body/Wick Position, bearish): "
-                    f"body_high={body_high:.6f}, zone=[{poi_low:.6f},{poi_high:.6f}], "
-                    f"high={candle_a['high']:.6f} (body must be below zone, wick inside zone)"
+                    f"[{symbol}] Pattern FAILED at Step 1b (Zone Overlap, bearish): "
+                    f"zone=[{poi_low:.6f},{poi_high:.6f}] doesn't touch candle range "
+                    f"[{candle_a['low']:.6f},{candle_a['high']:.6f}]"
                 )
                 return None
 
             self.logger.debug(
-                f"[{symbol}] Step 1b PASSED (bearish): body below zone, wick inside zone"
+                f"[{symbol}] Step 1b PASSED (bearish): zone overlaps with candle range"
             )
 
             # Step 2: Swing validation - previous N candles must respect wick level
@@ -848,7 +841,10 @@ class ExecutionService:
                         )
                         continue
 
-                # Respect filter: N candles BEFORE breakout must respect zone boundary (BODY ONLY)
+                # Respect filter: N candles BEFORE breakout must have their range respect
+                # the breakout candle's close (confirms true breakout)
+                # - Bullish: prior candles' HIGHS must be BELOW breakout candle's close
+                # - Bearish: prior candles' LOWS must be ABOVE breakout candle's close
                 respect_n = max(0, self.breakout_candle_respect_candles)
                 # Ensure integer position (get_loc can return slice for duplicate index)
                 _loc = closed_df.index.get_loc(candle.name)
@@ -868,46 +864,40 @@ class ExecutionService:
                     prior_slice = closed_df.iloc[prior_start:closed_idx]
 
                     if market_direction == "bullish":
-                        # Support zone: prior candle BODIES must NOT cross above zone high (with small tolerance)
-                        # i.e., max(open, close) must be <= zone_high * (1 + tol)
-                        respect_level = poi_high * (
-                            1 + self.breakout_candle_respect_tolerance
-                        )
-                        prior_body_high = prior_slice[["open", "close"]].max(axis=1)
-                        violators = prior_body_high > respect_level
+                        # Bullish breakout: prior candles' HIGHS must be below breakout candle's close
+                        # This confirms the breakout candle truly breaks above prior price action
+                        prior_highs = prior_slice["high"]
+                        violators = prior_highs >= candle_close
                         if violators.any():
                             failed_idxs = prior_slice.index[violators].tolist()
-                            failed_vals = prior_body_high[violators].tolist()
+                            failed_vals = prior_highs[violators].tolist()
                             self.logger.debug(
                                 f"[{symbol}] BreakoutCandle FAILED respect filter (bullish): "
-                                f"prior body high > respect_level {respect_level:.6f} "
-                                f"at candles {failed_idxs} (body_highs={failed_vals})"
+                                f"prior highs >= breakout close {candle_close:.6f} "
+                                f"at candles {failed_idxs} (highs={failed_vals})"
                             )
                             continue
                         self.logger.debug(
                             f"[{symbol}] BreakoutCandle respect filter (bullish): {respect_n} prior candles "
-                            f"(pos {prior_start}..{closed_idx - 1}) all had body_high <= {respect_level:.6f}"
+                            f"(pos {prior_start}..{closed_idx - 1}) all had high < breakout close {candle_close:.6f}"
                         )
                     elif market_direction == "bearish":
-                        # Resistance zone: prior candle BODIES must NOT cross below zone low (with small tolerance)
-                        # i.e., min(open, close) must be >= zone_low * (1 - tol)
-                        respect_level = poi_low * (
-                            1 - self.breakout_candle_respect_tolerance
-                        )
-                        prior_body_low = prior_slice[["open", "close"]].min(axis=1)
-                        violators = prior_body_low < respect_level
+                        # Bearish breakout: prior candles' LOWS must be above breakout candle's close
+                        # This confirms the breakout candle truly breaks below prior price action
+                        prior_lows = prior_slice["low"]
+                        violators = prior_lows <= candle_close
                         if violators.any():
                             failed_idxs = prior_slice.index[violators].tolist()
-                            failed_vals = prior_body_low[violators].tolist()
+                            failed_vals = prior_lows[violators].tolist()
                             self.logger.debug(
                                 f"[{symbol}] BreakoutCandle FAILED respect filter (bearish): "
-                                f"prior body low < respect_level {respect_level:.6f} "
-                                f"at candles {failed_idxs} (body_lows={failed_vals})"
+                                f"prior lows <= breakout close {candle_close:.6f} "
+                                f"at candles {failed_idxs} (lows={failed_vals})"
                             )
                             continue
                         self.logger.debug(
                             f"[{symbol}] BreakoutCandle respect filter (bearish): {respect_n} prior candles "
-                            f"(pos {prior_start}..{closed_idx - 1}) all had body_low >= {respect_level:.6f}"
+                            f"(pos {prior_start}..{closed_idx - 1}) all had low > breakout close {candle_close:.6f}"
                         )
 
                 # Touch zone (including wicks): candle range overlaps zone range

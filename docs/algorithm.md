@@ -1217,15 +1217,13 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │  • wick_ratio = lower_wick / (high - low)                                      │
 │  • wick_ratio must be >= strong_wick_ratio (default: 30%)                      │
 │                                                                                │
-│  STEP 1b: REJECTION GEOMETRY (BODY OUTSIDE, WICK INTO ZONE)                    │
-│  ────────────────────────────────────────────────────────                      │
+│  STEP 1b: ZONE OVERLAP                                                         │
+│  ─────────────────────                                                         │
 │  • SUPPORT zone [poi_low, poi_high]                                            │
-│    - Candle A **body** must be completely ABOVE the zone:                      │
-│      min(open, close) >= poi_high                                              │
-│    - Candle A **lower wick** must tap INSIDE the zone:                         │
-│      low ∈ [poi_low, poi_high]                                                 │
-│  • This enforces a clean rejection: only the wick penetrates the zone,         │
-│    the whole body stays outside (above) the support area.                      │
+│    - Zone must "cut" through Candle A's range:                                 │
+│      candle_low <= poi_high AND candle_high >= poi_low                         │
+│  • This ensures the zone overlaps with the candle's price range.               │
+│    No strict body/wick positioning required.                                   │
 │                                                                                │
 │  STEP 2: SWING VALIDATION - WICK RESPECT (Previous N candles)                    │
 │  ────────────────────────────────────────────────────────────────              │
@@ -1302,15 +1300,13 @@ Service C uses a **single-candle swing point pattern** for trade entries. The pa
 │  • wick_ratio = upper_wick / (high - low)                                      │
 │  • wick_ratio must be >= strong_wick_ratio (default: 30%)                      │
 │                                                                                │
-│  STEP 1b: REJECTION GEOMETRY (BODY OUTSIDE, WICK INTO ZONE)                    │
-│  ────────────────────────────────────────────────────────                      │
+│  STEP 1b: ZONE OVERLAP                                                         │
+│  ─────────────────────                                                         │
 │  • RESISTANCE zone [poi_low, poi_high]                                         │
-│    - Candle A **body** must be completely BELOW the zone:                      │
-│      max(open, close) <= poi_low                                               │
-│    - Candle A **upper wick** must tap INSIDE the zone:                         │
-│      high ∈ [poi_low, poi_high]                                                │
-│  • This enforces a clean rejection: only the wick penetrates the zone,         │
-│    the whole body stays outside (below) the resistance area.                   │
+│    - Zone must "cut" through Candle A's range:                                 │
+│      candle_low <= poi_high AND candle_high >= poi_low                         │
+│  • This ensures the zone overlaps with the candle's price range.               │
+│    No strict body/wick positioning required.                                   │
 │                                                                                │
 │  STEP 2: SWING VALIDATION - WICK RESPECT (Previous N candles)                    │
 │  ────────────────────────────────────────────────────────────────              │
@@ -1391,10 +1387,8 @@ A simple entry trigger designed for “confirming” a move out of the POI zone 
 - **Strength filter 1 (range vs ATR)**: candle range \((\text{high} - \text{low})\) must be at least `breakout_candle_atr_multiplier × ATR(breakout_candle_atr_period)`.
 - **Strength filter 2 (body vs wicks)**: candle body fraction \(\frac{|\text{close}-\text{open}|}{\text{high}-\text{low}}\) must be **≥ `breakout_candle_min_body_ratio`** (e.g. 0.8 → body is ≥ 80% of the full range), to avoid long upper/lower wicks.
 - **Respect filter (N candles before breakout)**:
-  - **Bullish**: For the `breakout_candle_respect_candles` prior closed candles, **none** of their highs may cross ABOVE the support zone high beyond a small tolerance:  
-    \(\text{high} \le \text{poi\_high} \times (1 + \text{breakout\_candle\_respect\_tolerance})\).
-  - **Bearish**: For the `breakout_candle_respect_candles` prior closed candles, **none** of their lows may cross BELOW the resistance zone low beyond a small tolerance:  
-    \(\text{low} \ge \text{poi\_low} \times (1 - \text{breakout\_candle\_respect\_tolerance})\).
+  - **Bullish**: For the `breakout_candle_respect_candles` prior closed candles, **all** of their **highs** must be **below** the breakout candle's **close** price. This confirms a true breakout above prior price action.
+  - **Bearish**: For the `breakout_candle_respect_candles` prior closed candles, **all** of their **lows** must be **above** the breakout candle's **close** price. This confirms a true breakout below prior price action.
 
 #### Visual: Bullish Breakout Candle (Support Zone)
 
@@ -1409,7 +1403,7 @@ Price ↑
    poi_high ────────┴────┴─────────┴────┴────────┴────┴────────  ← support zone TOP
           │          ↑  ↑           ↑  ↑         ↑  ↑
           │         wicks           wicks       wicks
-          │        (all highs stay BELOW poi_high × (1+tolerance))
+          │        (all highs must be BELOW breakout candle's close)
           │
           │                         ┌────┐  ← Breakout Candle
           │                         │    │  body mostly above zone
@@ -1421,9 +1415,10 @@ Price ↑
 ```
 
 - All **prior N candles** before breakout:
-  - Their **highs** must stay **below** `poi_high × (1 + breakout_candle_respect_tolerance)`.
+  - Their **highs** must be **below** the breakout candle's **close** price.
+  - Confirms the breakout candle truly breaks above prior price action.
 - Breakout candle:
-  - **Touches** the support zone with its lower wick (low within \([poi\_low, poi\_high]\)).
+  - **Touches** the support zone (candle range overlaps zone).
   - **Closes above** the zone (\(\text{close} > \text{poi\_high}\)).
   - Has **strong body**: `body / (high - low) ≥ breakout_candle_min_body_ratio`.
   - Has **range >= ATR×multiplier**.
@@ -1445,15 +1440,16 @@ Price ↑
           │        └────┘         └────┘        └────┘
           │         ↑  ↑           ↑  ↑         ↑  ↑
           │        wicks           wicks       wicks
-          │   (all lows stay ABOVE poi_low × (1−tolerance))
+          │   (all lows must be ABOVE breakout candle's close)
           │
           └──────────────────────────────────────────────→ Time
 ```
 
 - All **prior N candles** before breakout:
-  - Their **lows** must stay **above** `poi_low × (1 - breakout_candle_respect_tolerance)`.
+  - Their **lows** must be **above** the breakout candle's **close** price.
+  - Confirms the breakout candle truly breaks below prior price action.
 - Breakout candle:
-  - **Touches** the resistance zone with its upper wick (high within \([poi\_low, poi\_high]\)).
+  - **Touches** the resistance zone (candle range overlaps zone).
   - **Closes below** the zone (\(\text{close} < \text{poi\_low}\)).
   - Has **strong body** (body ratio ≥ `breakout_candle_min_body_ratio`).
   - Has **range >= ATR×multiplier**.
