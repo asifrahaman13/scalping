@@ -72,7 +72,18 @@ export async function GET(request: NextRequest) {
     if (marketStructure) filter.market_structure = marketStructure;
     if (orderId) filter.order_id = orderId;
     const positionStatus = searchParams.get('positionStatus');
-    if (positionStatus) filter.position_status = positionStatus;
+    if (positionStatus) {
+      if (positionStatus === 'open') {
+        // "open" means position_status is "open", null, or field doesn't exist
+        filter.$or = [
+          { position_status: 'open' },
+          { position_status: null },
+          { position_status: { $exists: false } }
+        ];
+      } else {
+        filter.position_status = positionStatus;
+      }
+    }
     const patternType = searchParams.get('patternType');
     if (patternType) filter.pattern_type = patternType;
     const comment = searchParams.get('comment');
