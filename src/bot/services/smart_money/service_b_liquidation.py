@@ -490,9 +490,13 @@ class LiquidationService:
             for i, poi_zone in enumerate(all_poi_zones):
                 origin_candle = poi_zone["poi_candle"]
 
-                # POI (Point of Interest) is the origin candle's high/low range
-                zone_low = origin_candle["low"]
-                zone_high = origin_candle["high"]
+                # Zone bounds: for FVG use the gap (fair value) only; for BOS use full candle range
+                if "gap_bottom" in poi_zone and "gap_top" in poi_zone:
+                    zone_low = float(poi_zone["gap_bottom"])
+                    zone_high = float(poi_zone["gap_top"])
+                else:
+                    zone_low = origin_candle["low"]
+                    zone_high = origin_candle["high"]
 
                 # Zone type from POI zone data (preserves FVG-based types)
                 zone_type = poi_zone.get("zone_type")
@@ -698,9 +702,17 @@ class LiquidationService:
                 )
                 return False
 
-            # Find liquidation zones
+            # Exclude the latest (developing) candle; zones are built from closed candles only
+            closed_df = df.iloc[:-1]
+            if len(closed_df) < 5:
+                self.logger.warning(
+                    f"[{symbol}] Not enough closed candles for zone analysis ({len(closed_df)} after excluding developing)"
+                )
+                return False
+
+            # Find liquidation zones from closed candles only
             liquidation_zones = self._find_liquidation_zone(
-                df,
+                closed_df,
                 direction,
                 symbol,
                 direction_data,

@@ -107,10 +107,10 @@ class ExecutionService:
             smc_config.get("breakout_candle_min_body_ratio", 0.8)
         )
         self.breakout_candle_respect_candles = int(
-            smc_config.get("breakout_candle_respect_candles", 3)
+            smc_config.get("breakout_candle_respect_candles", 5)
         )
         self.breakout_candle_respect_tolerance = float(
-            smc_config.get("breakout_candle_respect_tolerance", 0.0015)
+            smc_config.get("breakout_candle_respect_tolerance", 0.001)
         )
 
         # Stop Loss Configuration
@@ -853,7 +853,12 @@ class ExecutionService:
 
                 # Respect filter: N candles BEFORE breakout must respect zone boundary (BODY ONLY)
                 respect_n = max(0, self.breakout_candle_respect_candles)
-                closed_idx = closed_df.index.get_loc(candle.name)
+                # Ensure integer position (get_loc can return slice for duplicate index)
+                _loc = closed_df.index.get_loc(candle.name)
+                if isinstance(_loc, slice):
+                    closed_idx = int(_loc.start)
+                else:
+                    closed_idx = int(_loc)
                 if respect_n > 0:
                     if closed_idx < respect_n:
                         self.logger.debug(
@@ -872,12 +877,20 @@ class ExecutionService:
                             1 + self.breakout_candle_respect_tolerance
                         )
                         prior_body_high = prior_slice[["open", "close"]].max(axis=1)
-                        if (prior_body_high > respect_level).any():
+                        violators = prior_body_high > respect_level
+                        if violators.any():
+                            failed_idxs = prior_slice.index[violators].tolist()
+                            failed_vals = prior_body_high[violators].tolist()
                             self.logger.debug(
                                 f"[{symbol}] BreakoutCandle FAILED respect filter (bullish): "
-                                f"some prior body highs > respect_level {respect_level:.6f}"
+                                f"prior body high > respect_level {respect_level:.6f} "
+                                f"at candles {failed_idxs} (body_highs={failed_vals})"
                             )
                             continue
+                        self.logger.debug(
+                            f"[{symbol}] BreakoutCandle respect filter (bullish): {respect_n} prior candles "
+                            f"(pos {prior_start}..{closed_idx - 1}) all had body_high <= {respect_level:.6f}"
+                        )
                     elif market_direction == "bearish":
                         # Resistance zone: prior candle BODIES must NOT cross below zone low (with small tolerance)
                         # i.e., min(open, close) must be >= zone_low * (1 - tol)
@@ -885,12 +898,20 @@ class ExecutionService:
                             1 - self.breakout_candle_respect_tolerance
                         )
                         prior_body_low = prior_slice[["open", "close"]].min(axis=1)
-                        if (prior_body_low < respect_level).any():
+                        violators = prior_body_low < respect_level
+                        if violators.any():
+                            failed_idxs = prior_slice.index[violators].tolist()
+                            failed_vals = prior_body_low[violators].tolist()
                             self.logger.debug(
                                 f"[{symbol}] BreakoutCandle FAILED respect filter (bearish): "
-                                f"some prior body lows < respect_level {respect_level:.6f}"
+                                f"prior body low < respect_level {respect_level:.6f} "
+                                f"at candles {failed_idxs} (body_lows={failed_vals})"
                             )
                             continue
+                        self.logger.debug(
+                            f"[{symbol}] BreakoutCandle respect filter (bearish): {respect_n} prior candles "
+                            f"(pos {prior_start}..{closed_idx - 1}) all had body_low >= {respect_level:.6f}"
+                        )
 
                 # Touch zone (including wicks): candle range overlaps zone range
                 touches_zone = (candle_low <= poi_high) and (candle_high >= poi_low)

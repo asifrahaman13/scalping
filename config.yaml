@@ -115,20 +115,20 @@ risk_management:
 
     breakout_candle:
       enabled: true
-      default_multiplier: 2.0
+      default_multiplier: 1.5
       brackets:
         - max_sl_distance_pct: 0.10
           tp_multiplier: 3
         - max_sl_distance_pct: 0.20
           tp_multiplier: 3
         - max_sl_distance_pct: 0.30
-          tp_multiplier: 2.0
+          tp_multiplier: 1.5
         - max_sl_distance_pct: 0.50
-          tp_multiplier: 2.0
+          tp_multiplier: 1.5
         - max_sl_distance_pct: 0.70
-          tp_multiplier: 2.0
+          tp_multiplier: 1.5
         - max_sl_distance_pct: 1.00
-          tp_multiplier: 2.0
+          tp_multiplier: 1.5
 
 market:
   timeframe: "15m"  # Base timeframe for analysis
@@ -577,12 +577,12 @@ strategy:
     # Scans the last N CLOSED candles (excluding the latest/developing candle).
     breakout_candle_enabled: true
     breakout_candle_scan_candles: 3
-    breakout_candle_tp_multiplier: 3.0
+    breakout_candle_tp_multiplier: 2.0
     breakout_candle_atr_period: 14       # ATR period (high-low) for breakout candle strength filter
     breakout_candle_atr_multiplier: 0.3  # Candle range must be >= ATR × this (e.g. 1.5 = 1.5× ATR)
     breakout_candle_min_body_ratio: 0.65  # Body / (high-low) must be >= 65% (to avoid long wicks)
     breakout_candle_respect_candles: 5   # N candles BEFORE breakout that must respect zone (see algorithm.md)
-    breakout_candle_respect_tolerance: 0.000  # 0.15% tolerance for prior wick respect to zone boundary. Currently zero
+    breakout_candle_respect_tolerance: 0.0015  # 0.15% tolerance for prior BODY respect to zone (body can be this far past zone and still pass)
 
     # Execution timeframe
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
@@ -591,7 +591,7 @@ strategy:
     trade_amount_usdt: 15.0  # Fixed trade amount in USDT per trade
     
     # Stop Loss Configuration
-    sl_type: "behind_candle"  # "behind_candle" or "liquidity_zone"
+    sl_type: "liquidity_zone"  # "behind_candle" or "liquidity_zone"
     # - "behind_candle": SL at pattern candle extreme (current implementation)
     # - "liquidity_zone": SL behind the POI zone (below zone low for longs, above zone high for shorts)
     sl_buffer_percent: 0.001  # 0.1% extra distance from candle high/low.
