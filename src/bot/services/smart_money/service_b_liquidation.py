@@ -490,10 +490,14 @@ class LiquidationService:
             for i, poi_zone in enumerate(all_poi_zones):
                 origin_candle = poi_zone["poi_candle"]
 
-                # Zone bounds: for FVG use the gap (fair value) only; for BOS use full candle range
+                # Zone bounds: FVG = gap; ranged swing = wick-based zone_low/zone_high from create_poi_zones_from_swings; BOS = full candle
                 if "gap_bottom" in poi_zone and "gap_top" in poi_zone:
                     zone_low = float(poi_zone["gap_bottom"])
                     zone_high = float(poi_zone["gap_top"])
+                elif "zone_low" in poi_zone and "zone_high" in poi_zone:
+                    # Ranged (and any other) POI from create_poi_zones_from_swings: use wick-based boundaries
+                    zone_low = float(poi_zone["zone_low"])
+                    zone_high = float(poi_zone["zone_high"])
                 else:
                     zone_low = origin_candle["low"]
                     zone_high = origin_candle["high"]

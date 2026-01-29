@@ -30,8 +30,8 @@ redis:
   liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)
   
   # Ranged Market POI Zone Configuration
-  ranged_max_resistance_zones: 3  # Maximum number of resistance zones for ranged markets
-  ranged_max_support_zones: 3     # Maximum number of support zones for ranged markets
+  ranged_max_resistance_zones: 1  # Maximum number of resistance zones for ranged markets
+  ranged_max_support_zones: 1     # Maximum number of support zones for ranged markets
 
 # MongoDB configuration for trade data persistence
 mongodb:
