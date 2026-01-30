@@ -62,6 +62,7 @@ class LiquidationConfig:
     max_candles: int
     min_zone_size_percent: float
     max_zone_size_percent: float
+    fvg_zones_enabled: bool
     fvg_atr_multiplier: float
     fvg_atr_period: int
     ranged_max_resistance_zones: int
@@ -243,6 +244,7 @@ class LiquidationService(LiquidationServiceInterface):
             max_candles=max(cfg[0] for cfg in direction_cascade) if direction_cascade else 120,
             min_zone_size_percent=0.001,
             max_zone_size_percent=0.05,
+            fvg_zones_enabled=strategy_config.get("fvg_zones_enabled", True),
             fvg_atr_multiplier=strategy_config.get("fvg_atr_multiplier", 0.15),
             fvg_atr_period=strategy_config.get("fvg_atr_period", 20),
             ranged_max_resistance_zones=redis_config.get("ranged_max_resistance_zones", 3),
@@ -265,10 +267,13 @@ class LiquidationService(LiquidationServiceInterface):
         self._logger.info(f"   Symbols: {len(self._symbols)}")
         self._logger.info(f"   Redis TTL: {self._config.liquidation_ttl}s")
         self._logger.info(f"   Max candles: {self._config.max_candles}")
-        self._logger.info(
-            f"   FVG: ATR multiplier={self._config.fvg_atr_multiplier}, "
-            f"period={self._config.fvg_atr_period}"
-        )
+        fvg_status = "✅ enabled" if self._config.fvg_zones_enabled else "❌ disabled"
+        self._logger.info(f"   FVG zones: {fvg_status}")
+        if self._config.fvg_zones_enabled:
+            self._logger.info(
+                f"   FVG params: ATR multiplier={self._config.fvg_atr_multiplier}, "
+                f"period={self._config.fvg_atr_period}"
+            )
 
     # =========================================================================
     # Data Fetching (single responsibility)
@@ -488,12 +493,14 @@ class LiquidationService(LiquidationServiceInterface):
         else:
             bos_zones = self._find_bearish_bos_zones(df, swing_lows, symbol)
 
-        # Find and filter FVG zones
-        fvg_zones = self._find_fvg_zones(df, direction, symbol)
-        relevant_fvg = self._filter_fvg_by_direction(fvg_zones, direction)
+        # Find and filter FVG zones (if enabled)
+        relevant_fvg: List[Dict] = []
+        if self._config.fvg_zones_enabled:
+            fvg_zones = self._find_fvg_zones(df, direction, symbol)
+            relevant_fvg = self._filter_fvg_by_direction(fvg_zones, direction)
 
         self._logger.debug(
-            f"[{symbol}] Found {len(bos_zones)} BOS + {len(relevant_fvg)} FVG zones"
+            f"[{symbol}] Found {len(bos_zones)} BOS + {len(relevant_fvg)} FVG zones (FVG={'ON' if self._config.fvg_zones_enabled else 'OFF'})"
         )
 
         return bos_zones + relevant_fvg

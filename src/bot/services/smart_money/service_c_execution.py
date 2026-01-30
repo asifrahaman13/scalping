@@ -86,6 +86,7 @@ class ExecutionConfig:
     adaptive_tp_atr_period: int
     adaptive_tp_max_sl_distance_pct_cap: float
     adaptive_tp_min_sl_distance_pct: float
+    skip_if_sl_exceeds_cap: bool  # If true, skip trade; if false, clamp SL
     adaptive_tp_default: float
     adaptive_tp_brackets: List[Dict] = field(default_factory=list)
     tp_multiplier_by_pattern: Dict = field(default_factory=dict)
@@ -290,6 +291,7 @@ class ExecutionService(ExecutionServiceInterface):
             adaptive_tp_atr_period=adaptive_cfg.get("atr_period", 14),
             adaptive_tp_max_sl_distance_pct_cap=float(adaptive_cfg.get("max_sl_distance_pct_cap", 0.85)),
             adaptive_tp_min_sl_distance_pct=float(adaptive_cfg.get("min_sl_distance_pct", 0.0)),
+            skip_if_sl_exceeds_cap=adaptive_cfg.get("skip_if_sl_exceeds_cap", False),
             adaptive_tp_default=adaptive_cfg.get("default_multiplier", 1.3),
             adaptive_tp_brackets=sorted_brackets,
             tp_multiplier_by_pattern=risk_config.get("tp_multiplier_by_pattern", {}),
@@ -808,6 +810,7 @@ class ExecutionService(ExecutionServiceInterface):
         
         Returns:
             Tuple of (sl_price, tp_price, sl_distance, tp_multiplier, tp_source)
+            Returns (0, 0, 0, 0, "skipped") if trade should be skipped due to SL cap
         """
         cap_pct = self._config.adaptive_tp_max_sl_distance_pct_cap
 
@@ -819,14 +822,19 @@ class ExecutionService(ExecutionServiceInterface):
             sl_price = zone_high * (1 + self._config.sl_buffer_percent)
             sl_distance = abs(zone_high - zone_low)
 
-        # Cap SL distance if needed
+        # Check SL distance against cap
         raw_distance_pct = (sl_distance / entry_price) * 100
         if cap_pct > 0 and raw_distance_pct > cap_pct:
-            sl_distance = entry_price * (cap_pct / 100.0)
-            if direction == "long":
-                sl_price = entry_price - sl_distance
+            if self._config.skip_if_sl_exceeds_cap:
+                # Skip this trade - SL exceeds cap
+                return 0.0, 0.0, 0.0, 0.0, "skipped"
             else:
-                sl_price = entry_price + sl_distance
+                # Clamp SL to cap
+                sl_distance = entry_price * (cap_pct / 100.0)
+                if direction == "long":
+                    sl_price = entry_price - sl_distance
+                else:
+                    sl_price = entry_price + sl_distance
 
         # Get TP multiplier
         if tp_multiplier_override is not None:
@@ -883,6 +891,11 @@ class ExecutionService(ExecutionServiceInterface):
             sl_price, tp_price, sl_distance, tp_multiplier, tp_source = self._calculate_sl_tp(
                 direction, entry_price, zone_low, zone_high, pattern_type, tp_override
             )
+
+            # Check if trade was skipped due to SL exceeding cap
+            if tp_source == "skipped":
+                self._logger.info(f"⏭️ [{symbol}] SKIPPING: SL distance exceeds cap (skip_if_sl_exceeds_cap=true)")
+                return False
 
             # Min SL distance check
             final_distance_pct = (sl_distance / entry_price) * 100

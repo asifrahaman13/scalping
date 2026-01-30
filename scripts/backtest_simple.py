@@ -28,20 +28,15 @@ from dotenv import load_dotenv
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from bot.exchange.coindcx_api import CoinDCXAPI
-from bot.core.swing_analysis import (
-    analyze_market_structure,
-    find_swing_points,
-    apply_bullish_criteria,
-    apply_bearish_criteria,
-)
-from bot.core.poi_zones import create_poi_zones_from_swings
 
-# Import service classes for their methods
+# Import service classes - backtest REUSES their methods directly
 from bot.services.smart_money.service_a_direction import DirectionService
+from bot.services.smart_money.service_b_liquidation import LiquidationService, DirectionData
 from bot.services.smart_money.service_c_execution import ExecutionService
 
 # Suppress service logs
 logging.getLogger("service_a_direction").setLevel(logging.WARNING)
+logging.getLogger("service_b_liquidation").setLevel(logging.WARNING)
 logging.getLogger("service_c_execution").setLevel(logging.WARNING)
 
 # Load environment
@@ -136,6 +131,7 @@ class SimpleBacktester:
 
         # Initialize services to reuse their methods
         self._direction_service = DirectionService(config_path=config_path)
+        self._liquidation_service = LiquidationService(config_path=config_path)
         self._execution_service = ExecutionService(config_path=config_path)
 
         # Load backtest parameters
@@ -213,104 +209,67 @@ class SimpleBacktester:
         print("\n📋 DIRECTION CONFIG (from Service A):")
         print(f"   Cascade Configs: {self._dir_config.direction_cascade}")
         print(f"   Min Swings: {self._dir_config.min_swings_required}")
+        print("\n📊 LIQUIDATION CONFIG (from Service B):")
+        fvg_status = "✅ enabled" if self._liquidation_service._config.fvg_zones_enabled else "❌ disabled"
+        print(f"   FVG Zones: {fvg_status}")
         print("\n📊 EXECUTION CONFIG (from Service C):")
         print(f"   Swing Point: {'enabled' if self._exec_config.swing_point_enabled else 'disabled'}")
         print(f"   Breakout Candle: {'enabled' if self._exec_config.breakout_candle_enabled else 'disabled'}")
         print(f"   Strong Wick Ratio: {self._exec_config.strong_wick_ratio}")
         print(f"   Wick Respect Candles: {self._exec_config.wick_respect_candles}")
         print(f"   SL Buffer: {self._exec_config.sl_buffer_percent * 100:.2f}%")
-        print(f"   Max SL Cap: {self._exec_config.adaptive_tp_max_sl_distance_pct_cap}%")
+        print(f"   Max SL Cap: {self._exec_config.adaptive_tp_max_sl_distance_pct_cap}% (skip={self._exec_config.skip_if_sl_exceeds_cap})")
         print(f"   Min SL: {self._exec_config.adaptive_tp_min_sl_distance_pct}%")
         print("=" * 80)
 
     # =========================================================================
-    # Service A: Direction (reuses DirectionService methods)
+    # Service A: Direction (REUSES DirectionService._run_cascade_detection)
     # =========================================================================
 
     def _analyze_direction(self, df: pd.DataFrame, symbol: str) -> Tuple[str, List, List]:
-        """Analyze market direction using Service A logic."""
-        final_direction = "ranged"
-        final_highs: List = []
-        final_lows: List = []
-
-        for candles_req, lookback in self._dir_config.direction_cascade:
-            if len(df) < candles_req:
-                continue
-
-            cascade_df = df.tail(candles_req).copy()
-
-            # Reuse DirectionService's swing detection
-            swing_highs, swing_lows = find_swing_points(
-                cascade_df,
-                lookback=lookback,
-                filter_manipulation=self._dir_config.manipulation_filter_enabled,
-                manipulation_wick_threshold=self._dir_config.manipulation_wick_threshold,
-                manipulation_atr_multiplier=self._dir_config.manipulation_atr_multiplier,
-            )
-
-            if len(swing_highs) < self._dir_config.min_swings_required or len(swing_lows) < self._dir_config.min_swings_required:
-                continue
-
-            # Analyze market structure
-            result = analyze_market_structure(
-                cascade_df,
-                lookback=lookback,
-                subsequence_threshold_pct=self._dir_config.subsequence_threshold_pct,
-                min_swings_required=self._dir_config.min_swings_required,
-                tiebreaker_delta_threshold_pct=self._dir_config.tiebreaker_delta_threshold_pct,
-                filter_manipulation=self._dir_config.manipulation_filter_enabled,
-                manipulation_wick_threshold=self._dir_config.manipulation_wick_threshold,
-                manipulation_atr_multiplier=self._dir_config.manipulation_atr_multiplier,
-            )
-
-            direction = result["direction"]
-            if result.get("tiebreaker_inconclusive", False):
-                continue
-
-            # Filter swings
-            if direction == "bullish":
-                filtered_highs, filtered_lows = apply_bullish_criteria(cascade_df, result["swing_highs"], result["swing_lows"])
-            elif direction == "bearish":
-                filtered_highs, filtered_lows = apply_bearish_criteria(cascade_df, result["swing_highs"], result["swing_lows"])
-            else:
-                filtered_highs, filtered_lows = result["swing_highs"], result["swing_lows"]
-
-            if direction in ("bullish", "bearish"):
-                return direction, filtered_highs, filtered_lows
-
-            final_highs, final_lows = filtered_highs, filtered_lows
-
-        return final_direction, final_highs, final_lows
+        """Analyze market direction by calling DirectionService method directly."""
+        # Call Service A's cascade detection method directly
+        result = self._direction_service._run_cascade_detection(df, symbol)
+        return result.direction, result.filtered_highs, result.filtered_lows
 
     # =========================================================================
-    # Service B: POI Zones (reuses poi_zones module)
+    # Service B: POI Zones (REUSES LiquidationService._find_all_poi_zones)
     # =========================================================================
 
     def _create_poi_zones(self, df: pd.DataFrame, direction: str, highs: List, lows: List) -> List[Dict]:
-        """Create POI zones using Service B logic."""
-        max_res = self._ranged_max_resistance if direction == "ranged" else 10
-        max_sup = self._ranged_max_support if direction == "ranged" else 10
-
-        raw_zones = create_poi_zones_from_swings(
-            df=df,
-            swing_highs=highs,
-            swing_lows=lows,
-            max_resistance_zones=max_res,
-            max_support_zones=max_sup,
+        """Create POI zones by calling LiquidationService method directly."""
+        # Create DirectionData object (same structure Service B expects from Redis)
+        direction_data = DirectionData(
+            symbol="BACKTEST",
             direction=direction,
+            filtered_highs=highs,
+            filtered_lows=lows,
+            timestamp="",
+            raw_data={},
         )
-
-        # Normalize zone format
+        
+        # Call Service B's _find_all_poi_zones method directly
+        raw_zones = self._liquidation_service._find_all_poi_zones(
+            df, direction, direction_data, "BACKTEST"
+        )
+        
+        # Normalize zones using Service B's _build_liquidation_zone method
         last_price = float(df.iloc[-1]["close"])
-        return [
-            {
-                "type": z.get("zone_type", "unknown"),
-                "low": z.get("zone_low", 0),
-                "high": z.get("zone_high", 0),
-                "last_price": last_price,
-            }
-            for z in raw_zones
-        ]
+        normalized_zones = []
+        
+        for poi_zone in raw_zones:
+            zone = self._liquidation_service._build_liquidation_zone(
+                poi_zone, direction, len(df), last_price
+            )
+            if zone:
+                normalized_zones.append({
+                    "type": zone.zone_type,
+                    "low": zone.low,
+                    "high": zone.high,
+                    "last_price": last_price,
+                })
+        
+        return normalized_zones
 
     # =========================================================================
     # Service C: Pattern Detection (reuses ExecutionService methods)
@@ -368,12 +327,17 @@ class SimpleBacktester:
     def _calculate_sl_tp(
         self, entry_price: float, trade_dir: str, zone: Dict, pattern_type: str,
         market_dir: str, pattern_sl: Optional[float]
-    ) -> Tuple[float, float, float, float, float]:
-        """Calculate SL/TP prices."""
+    ) -> Optional[Tuple[float, float, float, float, float]]:
+        """Calculate SL/TP prices.
+        
+        Returns:
+            Tuple of (sl_price, tp_price, sl_pct, tp_pct, tp_mult) or None if trade should be skipped
+        """
         zone_low = zone.get("low", 0)
         zone_high = zone.get("high", 0)
         buffer = self._exec_config.sl_buffer_percent
         cap = self._exec_config.adaptive_tp_max_sl_distance_pct_cap
+        skip_if_exceeds = self._exec_config.skip_if_sl_exceeds_cap
 
         # Calculate SL
         if pattern_sl is not None:
@@ -384,11 +348,16 @@ class SimpleBacktester:
         sl_distance = abs(entry_price - sl_price)
         sl_pct = (sl_distance / entry_price) * 100
 
-        # Cap SL if needed
+        # Check SL cap
         if sl_pct > cap:
-            sl_distance = entry_price * (cap / 100)
-            sl_price = entry_price - sl_distance if trade_dir == "long" else entry_price + sl_distance
-            sl_pct = cap
+            if skip_if_exceeds:
+                # Skip this trade - SL exceeds cap
+                return None
+            else:
+                # Clamp SL to cap
+                sl_distance = entry_price * (cap / 100)
+                sl_price = entry_price - sl_distance if trade_dir == "long" else entry_price + sl_distance
+                sl_pct = cap
 
         # Get TP multiplier (reuse ExecutionService method)
         tp_mult, _, _ = self._execution_service._get_pattern_tp_multiplier(pattern_type, sl_distance, entry_price)
@@ -546,10 +515,16 @@ class SimpleBacktester:
                             entry_price = float(entry_candle["open"])
                             entry_time = pd.Timestamp(str(df_15m.index[idx + 1])).to_pydatetime()
 
-                            sl, tp, sl_pct, tp_pct, tp_mult = self._calculate_sl_tp(
+                            sl_tp_result = self._calculate_sl_tp(
                                 entry_price, pattern["direction"], zone,
                                 pattern["pattern_type"], direction, pattern.get("pattern_sl_price")
                             )
+
+                            # Skip if SL exceeds cap (when skip_if_sl_exceeds_cap=true)
+                            if sl_tp_result is None:
+                                continue
+
+                            sl, tp, sl_pct, tp_pct, tp_mult = sl_tp_result
 
                             # Skip if SL too small
                             if sl_pct < self._exec_config.adaptive_tp_min_sl_distance_pct:

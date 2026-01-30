@@ -85,18 +85,16 @@ risk_management:
   # NOTE: Fixed tp_multiplier_bullish/bearish/ranged is used as fallback when a pattern's adaptive table is disabled.
   # ---------------------------------------------------------------------------
   adaptive_tp_multiplier:
-    # Shared clamp for all patterns (in %). If SL distance > cap, SL is moved closer to exactly cap%.
+    # Maximum SL distance (in %). 
     max_sl_distance_pct_cap: 3.0
     
+    # If true: SKIP trades where SL distance > max_sl_distance_pct_cap
+    # If false: CLAMP SL to exactly max_sl_distance_pct_cap and continue
+    skip_if_sl_exceeds_cap: true
+    
     # Minimum SL distance (in %). Trades with SL distance below this threshold are SKIPPED as noisy.
-    # Example: 0.3 means SL must be at least 0.3% away from entry to be a valid trade.
+    # Example: 0.5 means SL must be at least 0.5% away from entry to be a valid trade.
     min_sl_distance_pct: 0.5
-
-    # Backward-compat switch (deprecated): if tp_multiplier_by_pattern is missing, the old single-table behavior can be used.
-    enabled: true
-    enforce_max_sl_distance_pct: false  # Deprecated: no trades are skipped; SL is clamped then continues
-    default_multiplier: 1.3
-    brackets: []
 
   tp_multiplier_by_pattern:
     swing_point:
@@ -160,6 +158,7 @@ strategy:
 
     # Fair Value Gap (FVG) Detection Parameters
     # Gap validation: gap_size >= fvg_atr_multiplier × ATR(fvg_atr_period)
+    fvg_zones_enabled: false   # Enable/disable FVG zones in liquidation zone detection
     fvg_atr_multiplier: 0.15  # α multiplier for ATR-based gap validation (0.1 - 0.25 recommended)
     fvg_atr_period: 20        # ATR period for FVG gap size validation
 
