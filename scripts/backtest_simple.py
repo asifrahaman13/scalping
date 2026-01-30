@@ -189,6 +189,11 @@ class SimpleBacktester:
         risk_config = self._raw_config.get("risk_management", {})
         self._trading_fee_pct = risk_config.get("trading_fee_percent", 0.12)
 
+        # Market direction filters
+        self._trade_bullish = smc_config.get("trade_bullish_markets", True)
+        self._trade_bearish = smc_config.get("trade_bearish_markets", True)
+        self._trade_ranged = smc_config.get("trade_ranged_markets", True)
+
         # Ranged market zone limits
         redis_config = self._raw_config.get("redis", {})
         self._ranged_max_resistance = redis_config.get("ranged_max_resistance_zones", 1)
@@ -204,6 +209,7 @@ class SimpleBacktester:
         print(f"   Trade Amount: ${self._trade_amount_usdt}")
         print(f"   Trading Fee: {self._trading_fee_pct}% per trade")
         print(f"   Symbols: {len(self._symbols)}")
+        print(f"   Markets: Bullish={'✅' if self._trade_bullish else '❌'}, Bearish={'✅' if self._trade_bearish else '❌'}, Ranged={'✅' if self._trade_ranged else '❌'}")
         print("\n📋 DIRECTION CONFIG (from Service A):")
         print(f"   Cascade Configs: {self._dir_config.direction_cascade}")
         print(f"   Min Swings: {self._dir_config.min_swings_required}")
@@ -442,6 +448,16 @@ class SimpleBacktester:
             direction, highs, lows = self._analyze_direction(df_4h, symbol)
             result.market_direction = direction
             print(f"   ✅ Direction: {direction.upper()} ({len(highs)}H/{len(lows)}L swings)")
+
+            # Check if we should trade this market direction
+            skip_market = (
+                (direction == "bullish" and not self._trade_bullish) or
+                (direction == "bearish" and not self._trade_bearish) or
+                (direction == "ranged" and not self._trade_ranged)
+            )
+            if skip_market:
+                print(f"   ⏭️ Skipping {direction.upper()} market (disabled in config)")
+                return result
 
             # Step 3: POI Zones (Service B)
             zones = self._create_poi_zones(df_4h, direction, highs, lows)

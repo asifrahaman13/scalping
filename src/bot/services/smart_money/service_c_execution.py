@@ -89,6 +89,10 @@ class ExecutionConfig:
     adaptive_tp_default: float
     adaptive_tp_brackets: List[Dict] = field(default_factory=list)
     tp_multiplier_by_pattern: Dict = field(default_factory=dict)
+    # Market direction filters
+    trade_bullish_markets: bool = True
+    trade_bearish_markets: bool = True
+    trade_ranged_markets: bool = True
 
 
 @dataclass
@@ -289,6 +293,9 @@ class ExecutionService(ExecutionServiceInterface):
             adaptive_tp_default=adaptive_cfg.get("default_multiplier", 1.3),
             adaptive_tp_brackets=sorted_brackets,
             tp_multiplier_by_pattern=risk_config.get("tp_multiplier_by_pattern", {}),
+            trade_bullish_markets=smc_config.get("trade_bullish_markets", True),
+            trade_bearish_markets=smc_config.get("trade_bearish_markets", True),
+            trade_ranged_markets=smc_config.get("trade_ranged_markets", True),
         )
 
     def _load_symbols(self) -> List[str]:
@@ -304,6 +311,10 @@ class ExecutionService(ExecutionServiceInterface):
         self._logger.info(f"   Analysis interval: {self._config.analysis_interval_seconds}s")
         self._logger.info(f"   Swing Point: {'enabled' if self._config.swing_point_enabled else 'disabled'}")
         self._logger.info(f"   Breakout Candle: {'enabled' if self._config.breakout_candle_enabled else 'disabled'}")
+        bullish = "✅" if self._config.trade_bullish_markets else "❌"
+        bearish = "✅" if self._config.trade_bearish_markets else "❌"
+        ranged = "✅" if self._config.trade_ranged_markets else "❌"
+        self._logger.info(f"   Markets: Bullish={bullish}, Bearish={bearish}, Ranged={ranged}")
 
     # =========================================================================
     # Redis Key Helpers
@@ -1059,6 +1070,16 @@ class ExecutionService(ExecutionServiceInterface):
             direction_info = zone_data.get("direction", {})
             direction = direction_info.get("direction", "ranged") if isinstance(direction_info, dict) else "ranged"
             liquidation_zones = zone_data.get("liquidation_zones", [])
+
+            # Check if we should trade this market direction
+            skip_market = (
+                (direction == "bullish" and not self._config.trade_bullish_markets) or
+                (direction == "bearish" and not self._config.trade_bearish_markets) or
+                (direction == "ranged" and not self._config.trade_ranged_markets)
+            )
+            if skip_market:
+                self._logger.debug(f"[{symbol}] Skipping {direction} market (disabled in config)")
+                return None
 
             if not liquidation_zones:
                 return None

@@ -139,6 +139,11 @@ strategy:
   smart_money_execution:
     # SMC Execution Service Parameters (Service C)
     enabled: true
+    
+    # Market direction filters
+    trade_bullish_markets: true   # Enable/disable trading in bullish markets
+    trade_bearish_markets: true   # Enable/disable trading in bearish markets
+    trade_ranged_markets: false   # Enable/disable trading in ranged markets
 
     # Data requirements
     candles_required: 40  # Total candles to fetch (includes current forming candle)
@@ -151,7 +156,7 @@ strategy:
     # Wick validation applied to previous N candles + failed auction check
     strong_wick_ratio: 0.65  # Strong wick ratio for Candle A (35% of candle range)
     wick_respect_candles: 35 # Number of candles BEFORE Candle A that must respect the swing level
-    wick_respect_ratio: 0.6  # Ratio of wick used for respect level (0.05 = 5% of wick). Candles must not breach this level (Steps 2 & 3).
+    wick_respect_ratio: 0.8  # Ratio of wick used for respect level (0.05 = 5% of wick). Candles must not breach this level (Steps 2 & 3).
 
     # Fair Value Gap (FVG) Detection Parameters
     # Gap validation: gap_size >= fvg_atr_multiplier × ATR(fvg_atr_period)
@@ -173,7 +178,7 @@ strategy:
     breakout_candle_atr_period: 14       # ATR period (high-low) for breakout candle strength filter
     breakout_candle_atr_multiplier: 0.3  # Candle range must be >= ATR × this (e.g. 1.5 = 1.5× ATR)
     breakout_candle_min_body_ratio: 0.35  # Body / (high-low) must be >= 65% (to avoid long wicks)
-    breakout_candle_respect_candles: 20   # N candles BEFORE breakout whose highs/lows must respect breakout candle's close
+    breakout_candle_respect_candles: 30   # N candles BEFORE breakout whose highs/lows must respect breakout candle's close
 
     # Execution timeframe
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
