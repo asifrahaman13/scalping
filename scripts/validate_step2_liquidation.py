@@ -98,6 +98,17 @@ class LiquidationValidator:
             max(cfg[0] for cfg in direction_cascade) if direction_cascade else 120
         )
 
+        # Manipulation candle filter parameters
+        self.manipulation_filter_enabled = redis_config.get(
+            "manipulation_filter_enabled", True
+        )
+        self.manipulation_wick_threshold = redis_config.get(
+            "manipulation_wick_threshold", 0.65
+        )
+        self.manipulation_atr_multiplier = redis_config.get(
+            "manipulation_atr_multiplier", 3.0
+        )
+
         # Store precision for symbols (will be calculated as needed)
         self._precision_cache = {}
 
@@ -853,7 +864,13 @@ class LiquidationValidator:
         effective_lookback = (
             lookback if lookback is not None else self.swing_point_lookback
         )
-        return find_swing_points(df, int(effective_lookback))
+        return find_swing_points(
+            df,
+            lookback=int(effective_lookback),
+            filter_manipulation=self.manipulation_filter_enabled,
+            manipulation_wick_threshold=self.manipulation_wick_threshold,
+            manipulation_atr_multiplier=self.manipulation_atr_multiplier,
+        )
 
     async def _get_direction_data(self, symbol: str) -> dict | None:
         """Get direction data from Redis."""

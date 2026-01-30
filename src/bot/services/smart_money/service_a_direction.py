@@ -104,6 +104,20 @@ class DirectionService:
         self.subsequence_threshold_pct = redis_config.get(
             "subsequence_threshold_pct", 50.0
         )  # Min % of swings that must form increasing/decreasing subsequence
+        self.tiebreaker_delta_threshold_pct = redis_config.get(
+            "tiebreaker_delta_threshold_pct", 3.0
+        )  # Min % delta for tiebreaker to be conclusive
+
+        # Manipulation candle filter parameters
+        self.manipulation_filter_enabled = redis_config.get(
+            "manipulation_filter_enabled", True
+        )
+        self.manipulation_wick_threshold = redis_config.get(
+            "manipulation_wick_threshold", 0.65
+        )
+        self.manipulation_atr_multiplier = redis_config.get(
+            "manipulation_atr_multiplier", 3.0
+        )
 
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
@@ -184,7 +198,11 @@ class DirectionService:
 
                 # Find swing points with this lookback
                 swing_highs, swing_lows = find_swing_points(
-                    cascade_df, lookback=lookback
+                    cascade_df,
+                    lookback=lookback,
+                    filter_manipulation=self.manipulation_filter_enabled,
+                    manipulation_wick_threshold=self.manipulation_wick_threshold,
+                    manipulation_atr_multiplier=self.manipulation_atr_multiplier,
                 )
 
                 if len(swing_highs) < 2 or len(swing_lows) < 2:
@@ -194,7 +212,7 @@ class DirectionService:
                     continue
 
                 # Analyze market direction using this configuration
-                direction, filtered_highs, filtered_lows = (
+                direction, filtered_highs, filtered_lows, tiebreaker_inconclusive = (
                     self._analyze_market_direction_from_filtered_swings(
                         cascade_df, symbol, lookback
                     )
@@ -202,7 +220,15 @@ class DirectionService:
 
                 self.logger.info(
                     f"[{symbol}] CASCADE #{idx + 1}: Result = {direction.upper()}"
+                    + (" (tiebreaker inconclusive)" if tiebreaker_inconclusive else "")
                 )
+
+                # If tiebreaker was inconclusive, continue to next cascade
+                if tiebreaker_inconclusive:
+                    self.logger.info(
+                        f"[{symbol}] CASCADE #{idx + 1}: Tiebreaker inconclusive (deltas < {self.tiebreaker_delta_threshold_pct}%), trying next cascade"
+                    )
+                    continue
 
                 # If we found a clear direction, use it and stop
                 if direction in ("bullish", "bearish"):
@@ -253,7 +279,13 @@ class DirectionService:
         lookback: int = 3,
     ) -> tuple:
         """Filter swings using direction-specific logic (uses core modules)."""
-        swing_highs, swing_lows = find_swing_points(df, lookback=lookback)
+        swing_highs, swing_lows = find_swing_points(
+            df,
+            lookback=lookback,
+            filter_manipulation=self.manipulation_filter_enabled,
+            manipulation_wick_threshold=self.manipulation_wick_threshold,
+            manipulation_atr_multiplier=self.manipulation_atr_multiplier,
+        )
 
         if direction == "bullish":
             filtered_highs, filtered_lows = apply_bullish_criteria(
@@ -285,7 +317,12 @@ class DirectionService:
         4. Determine direction:
            - BULLISH: LIS(highs) >= threshold AND LIS(lows) >= threshold (HH + HL)
            - BEARISH: LDS(highs) >= threshold AND LDS(lows) >= threshold (LH + LL)
+           - CONFLICT: Both valid → tiebreaker (must exceed delta threshold)
            - RANGED: Otherwise
+
+        Returns:
+            Tuple of (direction, filtered_highs, filtered_lows, tiebreaker_inconclusive)
+            tiebreaker_inconclusive: True if tiebreaker was needed but deltas didn't meet threshold
         """
         # Use core module for market structure analysis with Swing Subsequence algorithm
         result = analyze_market_structure(
@@ -293,6 +330,10 @@ class DirectionService:
             lookback=lookback,
             subsequence_threshold_pct=self.subsequence_threshold_pct,
             min_swings_required=self.min_swings_required,
+            tiebreaker_delta_threshold_pct=self.tiebreaker_delta_threshold_pct,
+            filter_manipulation=self.manipulation_filter_enabled,
+            manipulation_wick_threshold=self.manipulation_wick_threshold,
+            manipulation_atr_multiplier=self.manipulation_atr_multiplier,
         )
 
         swing_highs = result["swing_highs"]
@@ -323,9 +364,16 @@ class DirectionService:
 
         # Log tiebreaker info if used
         if result.get("used_tiebreaker", False):
-            self.logger.info(
-                f"   🔄 TIEBREAKER USED: delta_highs={result.get('delta_highs', 0):+.6f}, delta_lows={result.get('delta_lows', 0):+.6f}"
-            )
+            tiebreaker_inconclusive = result.get("tiebreaker_inconclusive", False)
+            if tiebreaker_inconclusive:
+                self.logger.info(
+                    f"   🔄 TIEBREAKER INCONCLUSIVE: delta_highs={result.get('delta_highs', 0):+.2f}%, delta_lows={result.get('delta_lows', 0):+.2f}% "
+                    f"(threshold: {self.tiebreaker_delta_threshold_pct}%)"
+                )
+            else:
+                self.logger.info(
+                    f"   🔄 TIEBREAKER USED: delta_highs={result.get('delta_highs', 0):+.2f}%, delta_lows={result.get('delta_lows', 0):+.2f}%"
+                )
 
         # Log classification and filter swings based on direction
         if direction == "bullish":
@@ -356,11 +404,15 @@ class DirectionService:
             filtered_highs = swing_highs
             filtered_lows = swing_lows
 
+        # Get tiebreaker_inconclusive flag (used to determine if cascade should continue)
+        tiebreaker_inconclusive = result.get("tiebreaker_inconclusive", False)
+
         self.logger.debug(
             f"[{symbol}] Returning direction={direction}, "
-            f"highs={len(filtered_highs)}, lows={len(filtered_lows)}"
+            f"highs={len(filtered_highs)}, lows={len(filtered_lows)}, "
+            f"tiebreaker_inconclusive={tiebreaker_inconclusive}"
         )
-        return direction, filtered_highs, filtered_lows
+        return direction, filtered_highs, filtered_lows, tiebreaker_inconclusive
 
     async def _publish_direction_data(
         self,

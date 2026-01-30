@@ -10,11 +10,99 @@ Used by:
 """
 
 import pandas as pd
+import numpy as np
 from typing import List, Tuple
 
 
+def calculate_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    """
+    Calculate Average True Range for the dataframe.
+
+    Args:
+        df: DataFrame with OHLCV data
+        period: ATR period (default: 14)
+
+    Returns:
+        Series with ATR values
+    """
+    high = df["high"]
+    low = df["low"]
+    close = df["close"].shift(1)
+
+    tr1 = high - low
+    tr2 = abs(high - close)
+    tr3 = abs(low - close)
+
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    atr = tr.rolling(window=period, min_periods=1).mean()
+
+    return atr
+
+
+def get_effective_high_low(
+    candle: pd.Series,
+    atr_value: float,
+    manipulation_wick_threshold: float = 0.65,
+    manipulation_atr_multiplier: float = 3.0,
+) -> Tuple[float, float]:
+    """
+    Get effective high/low for a candle, using body if it's a manipulation candle.
+
+    Manipulation candle definition:
+    - Wick ratio > manipulation_wick_threshold (default 65%)
+    - Range >= manipulation_atr_multiplier × ATR (default 3x)
+
+    For manipulation candles, returns body (open/close) instead of high/low.
+
+    Args:
+        candle: Single candle row with OHLC data
+        atr_value: ATR value at this candle
+        manipulation_wick_threshold: Wick % threshold (default 0.65 = 65%)
+        manipulation_atr_multiplier: ATR multiplier for range check (default 3.0)
+
+    Returns:
+        Tuple of (effective_high, effective_low)
+    """
+    high = float(candle["high"])
+    low = float(candle["low"])
+    open_price = float(candle["open"])
+    close_price = float(candle["close"])
+
+    candle_range = high - low
+
+    # If range is 0, return original values
+    if candle_range <= 0:
+        return high, low
+
+    # Calculate body and wicks
+    body_high = max(open_price, close_price)
+    body_low = min(open_price, close_price)
+    body_size = body_high - body_low
+
+    # Wick size = total range minus body
+    wick_size = candle_range - body_size
+    wick_ratio = wick_size / candle_range
+
+    # Check if manipulation candle
+    is_manipulation = (
+        wick_ratio > manipulation_wick_threshold
+        and atr_value > 0
+        and candle_range >= manipulation_atr_multiplier * atr_value
+    )
+
+    if is_manipulation:
+        # Use body instead of full range
+        return body_high, body_low
+    else:
+        return high, low
+
+
 def find_swing_points(
-    df: pd.DataFrame, lookback: int = 3
+    df: pd.DataFrame,
+    lookback: int = 3,
+    filter_manipulation: bool = True,
+    manipulation_wick_threshold: float = 0.65,
+    manipulation_atr_multiplier: float = 3.0,
 ) -> Tuple[List[Tuple[int, float]], List[Tuple[int, float]]]:
     """
     Find swing highs and swing lows in the dataframe for market structure analysis.
@@ -25,9 +113,15 @@ def find_swing_points(
     A swing low is a candle with a low that is lower than all candles
     within the lookback period on both sides.
 
+    Manipulation candles (large wicks > 65%, range >= 3x ATR) use their body
+    instead of full high/low for comparison.
+
     Args:
-        df: DataFrame with OHLCV data (must have 'high' and 'low' columns)
+        df: DataFrame with OHLCV data (must have 'high', 'low', 'open', 'close' columns)
         lookback: Number of candles to check on each side (default: 3)
+        filter_manipulation: Whether to filter manipulation candles (default: True)
+        manipulation_wick_threshold: Wick % threshold for manipulation (default: 0.65)
+        manipulation_atr_multiplier: ATR multiplier for manipulation (default: 3.0)
 
     Returns:
         Tuple of (swing_highs, swing_lows) where each is a list of (index, price) tuples
@@ -39,24 +133,50 @@ def find_swing_points(
     if len(df) < lookback * 2 + 1:
         return swing_highs, swing_lows
 
+    # Calculate ATR for manipulation detection
+    atr = calculate_atr(df, period=14) if filter_manipulation else None
+
+    # Pre-compute effective highs and lows for all candles
+    effective_highs = []
+    effective_lows = []
+
+    for i in range(len(df)):
+        candle = df.iloc[i]
+        if filter_manipulation and atr is not None:
+            atr_value = atr.iloc[i] if not np.isnan(atr.iloc[i]) else 0
+            eff_high, eff_low = get_effective_high_low(
+                candle,
+                atr_value,
+                manipulation_wick_threshold,
+                manipulation_atr_multiplier,
+            )
+        else:
+            eff_high = float(candle["high"])
+            eff_low = float(candle["low"])
+        effective_highs.append(eff_high)
+        effective_lows.append(eff_low)
+
     for i in range(lookback, len(df) - lookback):
+        current_high = effective_highs[i]
+        current_low = effective_lows[i]
+
         # Check for swing high (higher than candles on both sides)
         is_swing_high = True
         for j in range(-lookback, lookback + 1):
-            if j != 0 and df.iloc[i]["high"] < df.iloc[i + j]["high"]:
+            if j != 0 and current_high < effective_highs[i + j]:
                 is_swing_high = False
                 break
         if is_swing_high:
-            swing_highs.append((i, float(df.iloc[i]["high"])))
+            swing_highs.append((i, current_high))
 
         # Check for swing low (lower than candles on both sides)
         is_swing_low = True
         for j in range(-lookback, lookback + 1):
-            if j != 0 and df.iloc[i]["low"] > df.iloc[i + j]["low"]:
+            if j != 0 and current_low > effective_lows[i + j]:
                 is_swing_low = False
                 break
         if is_swing_low:
-            swing_lows.append((i, float(df.iloc[i]["low"])))
+            swing_lows.append((i, current_low))
 
     return swing_highs, swing_lows
 
@@ -351,6 +471,10 @@ def analyze_market_structure(
     lookback: int = 3,
     subsequence_threshold_pct: float = 50.0,
     min_swings_required: int = 3,
+    tiebreaker_delta_threshold_pct: float = 3.0,
+    filter_manipulation: bool = True,
+    manipulation_wick_threshold: float = 0.65,
+    manipulation_atr_multiplier: float = 3.0,
 ) -> dict:
     """
     Analyze market structure using Swing Subsequence algorithm.
@@ -363,6 +487,8 @@ def analyze_market_structure(
     4. Determine direction:
        - BULLISH: LIS(highs) >= threshold AND LIS(lows) >= threshold (Higher Highs + Higher Lows)
        - BEARISH: LDS(highs) >= threshold AND LDS(lows) >= threshold (Lower Highs + Lower Lows)
+       - CONFLICT: Both patterns valid → Use first-to-last delta % as tiebreaker
+         (both deltas must exceed tiebreaker_delta_threshold_pct to be conclusive)
        - RANGED: Otherwise
 
     Args:
@@ -370,6 +496,10 @@ def analyze_market_structure(
         lookback: Number of candles to check on each side for swing detection (default: 3)
         subsequence_threshold_pct: Minimum % of swings required in subsequence (default: 50%)
         min_swings_required: Minimum number of swing points required for analysis (default: 3)
+        tiebreaker_delta_threshold_pct: Minimum % delta for tiebreaker to be conclusive (default: 3.0)
+        filter_manipulation: Whether to filter manipulation candles (default: True)
+        manipulation_wick_threshold: Wick % threshold for manipulation (default: 0.65)
+        manipulation_atr_multiplier: ATR multiplier for manipulation (default: 3.0)
 
     Returns:
         Dictionary with:
@@ -386,9 +516,16 @@ def analyze_market_structure(
         - lds_lows_indices: Indices forming the LDS in lows
         - highs_threshold: Required subsequence length for highs
         - lows_threshold: Required subsequence length for lows
+        - tiebreaker_inconclusive: True if tiebreaker was needed but deltas didn't meet threshold
     """
-    # Step 1: Detect raw swings
-    swing_highs, swing_lows = find_swing_points(df, lookback=lookback)
+    # Step 1: Detect raw swings (with manipulation candle filtering)
+    swing_highs, swing_lows = find_swing_points(
+        df,
+        lookback=lookback,
+        filter_manipulation=filter_manipulation,
+        manipulation_wick_threshold=manipulation_wick_threshold,
+        manipulation_atr_multiplier=manipulation_atr_multiplier,
+    )
 
     # Default values if insufficient data
     if len(swing_highs) < min_swings_required or len(swing_lows) < min_swings_required:
@@ -439,15 +576,25 @@ def analyze_market_structure(
         lds_highs_length >= highs_threshold and lds_lows_length >= lows_threshold
     )
 
-    # Step 5: Calculate first-to-last delta for tiebreaker (used only in conflict)
+    # Step 5: Calculate first-to-last delta for tiebreaker (as percentage)
     first_high_price = swing_highs[0][1]
     last_high_price = swing_highs[-1][1]
     first_low_price = swing_lows[0][1]
     last_low_price = swing_lows[-1][1]
 
-    delta_highs = last_high_price - first_high_price
-    delta_lows = last_low_price - first_low_price
+    # Calculate delta as percentage change from first to last
+    delta_highs = (
+        ((last_high_price - first_high_price) / first_high_price * 100)
+        if first_high_price != 0
+        else 0
+    )
+    delta_lows = (
+        ((last_low_price - first_low_price) / first_low_price * 100)
+        if first_low_price != 0
+        else 0
+    )
     used_tiebreaker = False
+    tiebreaker_inconclusive = False
 
     # Step 6: Determine direction with tiebreaker for conflicts
     if is_bullish and not is_bearish:
@@ -465,29 +612,44 @@ def analyze_market_structure(
     elif is_bullish and is_bearish:
         # CONFLICT: Both patterns valid → Use first-to-last delta as tiebreaker
         used_tiebreaker = True
-        highs_increasing = delta_highs > 0
-        lows_increasing = delta_lows > 0
-        highs_decreasing = delta_highs < 0
-        lows_decreasing = delta_lows < 0
 
-        if highs_increasing and lows_increasing:
-            direction = "bullish"
-            reason = (
-                f"TIEBREAKER: Both patterns valid, delta→BULLISH "
-                f"(Δhighs={delta_highs:+.6f}↑, Δlows={delta_lows:+.6f}↑)"
-            )
-        elif highs_decreasing and lows_decreasing:
-            direction = "bearish"
-            reason = (
-                f"TIEBREAKER: Both patterns valid, delta→BEARISH "
-                f"(Δhighs={delta_highs:+.6f}↓, Δlows={delta_lows:+.6f}↓)"
-            )
-        else:
+        # Check if both deltas meet the threshold for a conclusive tiebreaker
+        highs_meets_threshold = abs(delta_highs) >= tiebreaker_delta_threshold_pct
+        lows_meets_threshold = abs(delta_lows) >= tiebreaker_delta_threshold_pct
+
+        if not (highs_meets_threshold and lows_meets_threshold):
+            # Tiebreaker inconclusive - deltas don't meet threshold
+            tiebreaker_inconclusive = True
             direction = "ranged"
             reason = (
-                f"TIEBREAKER: Both patterns valid, delta conflicting "
-                f"(Δhighs={delta_highs:+.6f}, Δlows={delta_lows:+.6f})"
+                f"TIEBREAKER INCONCLUSIVE: deltas below {tiebreaker_delta_threshold_pct}% threshold "
+                f"(Δhighs={delta_highs:+.2f}%, Δlows={delta_lows:+.2f}%)"
             )
+        else:
+            # Both deltas meet threshold - check direction
+            highs_increasing = delta_highs > 0
+            lows_increasing = delta_lows > 0
+            highs_decreasing = delta_highs < 0
+            lows_decreasing = delta_lows < 0
+
+            if highs_increasing and lows_increasing:
+                direction = "bullish"
+                reason = (
+                    f"TIEBREAKER: Both patterns valid, delta→BULLISH "
+                    f"(Δhighs={delta_highs:+.2f}%↑, Δlows={delta_lows:+.2f}%↑)"
+                )
+            elif highs_decreasing and lows_decreasing:
+                direction = "bearish"
+                reason = (
+                    f"TIEBREAKER: Both patterns valid, delta→BEARISH "
+                    f"(Δhighs={delta_highs:+.2f}%↓, Δlows={delta_lows:+.2f}%↓)"
+                )
+            else:
+                direction = "ranged"
+                reason = (
+                    f"TIEBREAKER: Both patterns valid, delta conflicting "
+                    f"(Δhighs={delta_highs:+.2f}%, Δlows={delta_lows:+.2f}%)"
+                )
     else:
         direction = "ranged"
         reason = (
@@ -513,5 +675,6 @@ def analyze_market_structure(
         "delta_highs": delta_highs,
         "delta_lows": delta_lows,
         "used_tiebreaker": used_tiebreaker,
+        "tiebreaker_inconclusive": tiebreaker_inconclusive,
         "reason": reason,
     }

@@ -123,6 +123,17 @@ class LiquidationService:
             max(cfg[0] for cfg in direction_cascade) if direction_cascade else 120
         )
 
+        # Manipulation candle filter parameters
+        self.manipulation_filter_enabled = redis_config.get(
+            "manipulation_filter_enabled", True
+        )
+        self.manipulation_wick_threshold = redis_config.get(
+            "manipulation_wick_threshold", 0.65
+        )
+        self.manipulation_atr_multiplier = redis_config.get(
+            "manipulation_atr_multiplier", 3.0
+        )
+
         # API setup (for data fetching)
         api_key = os.getenv("COINDCX_API_KEY")
         api_secret = os.getenv("COINDCX_API_SECRET")
@@ -191,7 +202,13 @@ class LiquidationService:
         Note: Filtering is now done by Service A and passed via Redis."""
         if lookback is None:
             lookback = self.swing_point_lookback
-        return find_swing_points(df, lookback)
+        return find_swing_points(
+            df,
+            lookback=lookback,
+            filter_manipulation=self.manipulation_filter_enabled,
+            manipulation_wick_threshold=self.manipulation_wick_threshold,
+            manipulation_atr_multiplier=self.manipulation_atr_multiplier,
+        )
 
     def _find_impulse_origin_candle(
         self, df: pd.DataFrame, direction: str, symbol: str, direction_data: dict

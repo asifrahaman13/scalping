@@ -243,8 +243,33 @@ Instead of calculating slopes or deltas, this algorithm analyzes the **structure
 │       direction = "bullish"    # Higher Highs + Higher Lows                    │
 │   elif is_bearish and not is_bullish:                                          │
 │       direction = "bearish"    # Lower Highs + Lower Lows                      │
+│   elif is_bullish and is_bearish:                                              │
+│       → CONFLICT: Use tiebreaker (see Step 5)                                  │
 │   else:                                                                        │
 │       direction = "ranged"     # Mixed or insufficient patterns                │
+│                                                                                │
+└────────────────────────────────────────────────────────────────────────────────┘
+                                       │
+                                       ▼
+┌────────────────────────────────────────────────────────────────────────────────┐
+│ STEP 5: TIEBREAKER (only if BOTH bullish AND bearish conditions met)           │
+├────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                │
+│   Calculate percentage delta from first to last swing point:                   │
+│   delta_highs = (last_high - first_high) / first_high × 100                    │
+│   delta_lows = (last_low - first_low) / first_low × 100                        │
+│                                                                                │
+│   1. Check threshold (default: 3%):                                            │
+│      if |delta_highs| < 3% OR |delta_lows| < 3%:                               │
+│          → INCONCLUSIVE: Move to next cascade config                           │
+│                                                                                │
+│   2. If both deltas meet threshold, determine direction:                       │
+│      if delta_highs > 0 AND delta_lows > 0:                                    │
+│          direction = "bullish"    # Both trending up                           │
+│      elif delta_highs < 0 AND delta_lows < 0:                                  │
+│          direction = "bearish"    # Both trending down                         │
+│      else:                                                                     │
+│          direction = "ranged"     # Mixed signals                              │
 │                                                                                │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -281,6 +306,7 @@ With 6 highs and 6 lows, threshold = 3 (50% of 6):
 | `direction_detection_cascade` | `redis.direction_detection_cascade` | `[[120, 5], [70, 3], [30, 3]]` | List of `[candles, lookback]` configs to try in sequence |
 | `min_swings_required` | `redis.min_swings_required` | 3 | Min swing highs AND lows required for direction analysis |
 | `subsequence_threshold_pct` | `redis.subsequence_threshold_pct` | 50.0 | Min % of swings that must form LIS/LDS for trend |
+| `tiebreaker_delta_threshold_pct` | `redis.tiebreaker_delta_threshold_pct` | 3.0 | Min % delta for tiebreaker to be conclusive |
 | `analysis_timeframe` | `redis.analysis_timeframe` | "4h" | Timeframe for market structure analysis |
 
 #### Cascading Direction Detection
@@ -297,15 +323,50 @@ This ensures the system can detect trends at different scales. A market may appe
 ┌─────────────────────────────────────────────────────────────┐
 │  CASCADE #1: 120 candles, lookback 5                        │
 │  ├─ Found BULLISH/BEARISH? → Use this result, STOP          │
+│  ├─ Tiebreaker INCONCLUSIVE? → Continue to next cascade     │
 │  └─ Found RANGED? → Continue to next cascade                │
 ├─────────────────────────────────────────────────────────────┤
 │  CASCADE #2: 70 candles, lookback 3                         │
 │  ├─ Found BULLISH/BEARISH? → Use this result, STOP          │
+│  ├─ Tiebreaker INCONCLUSIVE? → Continue to next cascade     │
 │  └─ Found RANGED? → Continue to next cascade                │
 ├─────────────────────────────────────────────────────────────┤
 │  CASCADE #3: 30 candles, lookback 3                         │
 │  └─ Use this result (BULLISH/BEARISH/RANGED)                │
 └─────────────────────────────────────────────────────────────┘
+```
+
+#### Manipulation Candle Filter
+
+**Problem**: Some candles have extreme wicks caused by stop hunts, liquidation cascades, or market manipulation. Using the full high/low of these candles distorts swing point detection.
+
+**Solution**: Identify manipulation candles and use their **body** (open/close) instead of full **range** (high/low) for swing calculations.
+
+**Definition of Manipulation Candle**:
+- Wick ratio > 65% of total range (combined upper + lower wick)
+- Candle range ≥ 3× ATR (abnormally large)
+
+```text
+Normal Candle:              Manipulation Candle:
+    │                            │
+   ─┼─ high                     ─┼─ high (ignored)
+    │                            │
+   ┌┴┐                          │   ← upper wick > 65%
+   │ │ body                     ┌┴┐
+   └┬┘                          │ │ body ← USE THIS
+    │                           └┬┘
+   ─┼─ low                       │   ← lower wick > 65%
+    │                           ─┼─ low (ignored)
+
+   Use high/low               Use body (open/close)
+```
+
+**Configuration**:
+```yaml
+redis:
+  manipulation_filter_enabled: true   # Enable/disable filter
+  manipulation_wick_threshold: 0.65   # Wick % threshold (65%)
+  manipulation_atr_multiplier: 3.0    # Range must be ≥ 3× ATR
 ```
 
 #### Why Swing Subsequence?
@@ -314,6 +375,48 @@ This ensures the system can detect trends at different scales. A market may appe
 2. **Noise resistance**: LIS/LDS algorithms naturally filter out temporary reversals
 3. **Configurable sensitivity**: Threshold percentage controls how strict the pattern must be
 4. **No time dependency**: Doesn't rely on candle duration calculations
+5. **Manipulation resistance**: Filters out extreme wicks from stop hunts
+
+#### Tiebreaker Logic
+
+When **both** bullish (LIS) and bearish (LDS) conditions are simultaneously met (a conflict), the algorithm uses a **first-to-last delta tiebreaker**:
+
+**Delta Calculation** (as percentage):
+```
+delta_highs = (last_swing_high - first_swing_high) / first_swing_high × 100
+delta_lows = (last_swing_low - first_swing_low) / first_swing_low × 100
+```
+
+**Threshold Requirement** (default: 3%):
+- Both `|delta_highs|` AND `|delta_lows|` must exceed the threshold for a conclusive result
+- If either delta is below 3%, the tiebreaker is **inconclusive** → move to next cascade
+
+**Direction Determination**:
+| delta_highs | delta_lows | Result |
+|-------------|------------|--------|
+| > 0 (up)    | > 0 (up)   | BULLISH |
+| < 0 (down)  | < 0 (down) | BEARISH |
+| Mixed       | Mixed      | RANGED |
+
+**Example**:
+```
+First swing high: $100.00    Last swing high: $98.89
+First swing low:  $95.00     Last swing low:  $85.67
+
+delta_highs = (98.89 - 100.00) / 100.00 × 100 = -1.11%
+delta_lows  = (85.67 - 95.00) / 95.00 × 100 = -9.83%
+
+Check threshold (3%):
+  |delta_highs| = 1.11% < 3% → DOES NOT meet threshold
+  |delta_lows|  = 9.83% > 3% → Meets threshold
+
+Result: TIEBREAKER INCONCLUSIVE → Try next cascade configuration
+```
+
+**Why use a threshold?**
+- Small deltas (< 3%) indicate the market hasn't moved significantly in either direction
+- This prevents false signals from minor price fluctuations
+- Ensures the tiebreaker only fires when there's meaningful price movement
 
 ---
 
@@ -1797,8 +1900,18 @@ redis:
   
   min_swings_required: 3             # Minimum swing highs AND lows required for direction analysis
   subsequence_threshold_pct: 50.0    # Min % of swings that must form LIS/LDS for trend
+  tiebreaker_delta_threshold_pct: 3.0  # Min % delta for tiebreaker to be conclusive
   # BULLISH = LIS(highs) >= threshold AND LIS(lows) >= threshold
   # BEARISH = LDS(highs) >= threshold AND LDS(lows) >= threshold
+  # CONFLICT (both valid) = Use first-to-last delta % as tiebreaker (both must exceed threshold)
+  # If tiebreaker inconclusive (deltas < threshold) → move to next cascade
+  # RANGED = otherwise
+  
+  # Manipulation Candle Filter - use body instead of range for extreme wicks
+  manipulation_filter_enabled: true        # Enable manipulation candle filtering
+  manipulation_wick_threshold: 0.65        # Wick % threshold (0.65 = 65% wicks)
+  manipulation_atr_multiplier: 3.0         # Range must be >= this × ATR to be manipulation
+  
   analysis_interval_seconds: 600     # Service A & B execution interval (configurable)
   execution_interval_seconds: 180    # Service C execution interval (configurable)
   direction_ttl: 30000               # TTL for direction data in seconds (configurable)

@@ -116,6 +116,20 @@ class DirectionValidator:
             "subsequence_threshold_pct", 50.0
         )
         self.min_swings_required = redis_config.get("min_swings_required", 3)
+        self.tiebreaker_delta_threshold_pct = redis_config.get(
+            "tiebreaker_delta_threshold_pct", 3.0
+        )
+
+        # Manipulation candle filter parameters
+        self.manipulation_filter_enabled = redis_config.get(
+            "manipulation_filter_enabled", True
+        )
+        self.manipulation_wick_threshold = redis_config.get(
+            "manipulation_wick_threshold", 0.65
+        )
+        self.manipulation_atr_multiplier = redis_config.get(
+            "manipulation_atr_multiplier", 3.0
+        )
 
     def _analyze_market_structure_manual(
         self, df: pd.DataFrame, symbol: str, timeframe: str, limit: int = 250
@@ -175,7 +189,13 @@ class DirectionValidator:
             cascade_df = df.tail(candles_required).copy()
 
             # Find swing points with this lookback
-            raw_highs, raw_lows = find_swing_points(cascade_df, lookback=lookback)
+            raw_highs, raw_lows = find_swing_points(
+                cascade_df,
+                lookback=lookback,
+                filter_manipulation=self.manipulation_filter_enabled,
+                manipulation_wick_threshold=self.manipulation_wick_threshold,
+                manipulation_atr_multiplier=self.manipulation_atr_multiplier,
+            )
             print(f"📊 Raw swings: {len(raw_highs)} highs, {len(raw_lows)} lows")
 
             if len(raw_highs) < 2 or len(raw_lows) < 2:
@@ -200,6 +220,10 @@ class DirectionValidator:
                 lookback=lookback,
                 subsequence_threshold_pct=self.subsequence_threshold_pct,
                 min_swings_required=self.min_swings_required,
+                tiebreaker_delta_threshold_pct=self.tiebreaker_delta_threshold_pct,
+                filter_manipulation=self.manipulation_filter_enabled,
+                manipulation_wick_threshold=self.manipulation_wick_threshold,
+                manipulation_atr_multiplier=self.manipulation_atr_multiplier,
             )
 
             direction = result["direction"]
@@ -260,18 +284,32 @@ class DirectionValidator:
 
             # Show tiebreaker info if used
             used_tiebreaker = result.get("used_tiebreaker", False)
+            tiebreaker_inconclusive = result.get("tiebreaker_inconclusive", False)
             delta_highs = result.get("delta_highs", 0.0)
             delta_lows = result.get("delta_lows", 0.0)
             if used_tiebreaker:
-                print("\n   🔄 TIEBREAKER USED (both LIS and LDS valid):")
+                if tiebreaker_inconclusive:
+                    print(
+                        f"\n   🔄 TIEBREAKER INCONCLUSIVE (deltas < {self.tiebreaker_delta_threshold_pct}% threshold):"
+                    )
+                else:
+                    print("\n   🔄 TIEBREAKER USED (both LIS and LDS valid):")
                 print(
-                    f"      delta_highs = {delta_highs:+.6f} ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})"
+                    f"      delta_highs = {delta_highs:+.2f}% ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})"
                 )
                 print(
-                    f"      delta_lows = {delta_lows:+.6f} ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})"
+                    f"      delta_lows = {delta_lows:+.2f}% ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})"
                 )
 
-            print(f"\n   CASCADE #{idx + 1} RESULT: {direction.upper()}")
+            print(
+                f"\n   CASCADE #{idx + 1} RESULT: {direction.upper()}"
+                + (" (tiebreaker inconclusive)" if tiebreaker_inconclusive else "")
+            )
+
+            # If tiebreaker was inconclusive, continue to next cascade
+            if tiebreaker_inconclusive:
+                print("\n   ⏩ Tiebreaker inconclusive, trying next cascade...")
+                continue
 
             # If we found a clear direction, use it and stop
             if direction in ("bullish", "bearish"):
@@ -520,7 +558,13 @@ class DirectionValidator:
 
     def _find_swing_points(self, df: pd.DataFrame, lookback: int = 3) -> tuple:
         """Find swing highs and swing lows (uses core module)."""
-        return find_swing_points(df, int(lookback))
+        return find_swing_points(
+            df,
+            lookback=int(lookback),
+            filter_manipulation=self.manipulation_filter_enabled,
+            manipulation_wick_threshold=self.manipulation_wick_threshold,
+            manipulation_atr_multiplier=self.manipulation_atr_multiplier,
+        )
 
     async def validate_symbol(
         self,

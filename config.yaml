@@ -26,10 +26,18 @@ redis:
   # Uses LIS/LDS to find increasing/decreasing patterns in swing points
   min_swings_required: 3   # Minimum swing highs AND lows required for direction analysis
   subsequence_threshold_pct: 50.0  # Min % of swings that must form LIS/LDS pattern
+  tiebreaker_delta_threshold_pct: 3.0  # Min % delta required for tiebreaker to be conclusive
   # BULLISH = LIS(highs) >= threshold AND LIS(lows) >= threshold
   # BEARISH = LDS(highs) >= threshold AND LDS(lows) >= threshold
-  # CONFLICT (both valid) = Use first-to-last delta as tiebreaker
+  # CONFLICT (both valid) = Use first-to-last delta % as tiebreaker (both must exceed threshold)
   # RANGED = otherwise
+  
+  # Manipulation Candle Filter - ignore wicks of manipulation candles for swing detection
+  # Manipulation candle = large wicks + abnormally large range
+  # For these candles, use body (open/close) instead of high/low for swing calculations
+  manipulation_filter_enabled: true        # Enable manipulation candle filtering
+  manipulation_wick_threshold: 0.65        # Wick % of range threshold (0.65 = 65% wicks)
+  manipulation_atr_multiplier: 3.0         # Range must be >= this × ATR to be manipulation
 
   # Liquidity filtering mode - balance quality vs quantity
   liquidity_mode: "permissive"  # "strict" (fewer but higher quality signals) or "permissive" (more signals, higher risk)

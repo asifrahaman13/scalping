@@ -101,6 +101,20 @@ class DirectionChecker:
         self.subsequence_threshold_pct = redis_config.get(
             "subsequence_threshold_pct", 50.0
         )
+        self.tiebreaker_delta_threshold_pct = redis_config.get(
+            "tiebreaker_delta_threshold_pct", 3.0
+        )
+
+        # Manipulation candle filter parameters
+        self.manipulation_filter_enabled = redis_config.get(
+            "manipulation_filter_enabled", True
+        )
+        self.manipulation_wick_threshold = redis_config.get(
+            "manipulation_wick_threshold", 0.65
+        )
+        self.manipulation_atr_multiplier = redis_config.get(
+            "manipulation_atr_multiplier", 3.0
+        )
 
     def _load_config(self, config_path: str) -> dict:
         """Load configuration from YAML file."""
@@ -191,6 +205,10 @@ class DirectionChecker:
             lookback=self.swing_point_lookback,
             subsequence_threshold_pct=self.subsequence_threshold_pct,
             min_swings_required=self.min_swings_required,
+            tiebreaker_delta_threshold_pct=self.tiebreaker_delta_threshold_pct,
+            filter_manipulation=self.manipulation_filter_enabled,
+            manipulation_wick_threshold=self.manipulation_wick_threshold,
+            manipulation_atr_multiplier=self.manipulation_atr_multiplier,
         )
 
         swing_highs = result["swing_highs"]
@@ -233,12 +251,18 @@ class DirectionChecker:
         if result.get("used_tiebreaker", False):
             delta_highs = result.get("delta_highs", 0.0)
             delta_lows = result.get("delta_lows", 0.0)
-            print("\n      🔄 TIEBREAKER USED (both LIS and LDS valid):")
+            tiebreaker_inconclusive = result.get("tiebreaker_inconclusive", False)
+            if tiebreaker_inconclusive:
+                print(
+                    f"\n      🔄 TIEBREAKER INCONCLUSIVE (deltas < {self.tiebreaker_delta_threshold_pct}% threshold):"
+                )
+            else:
+                print("\n      🔄 TIEBREAKER USED (both LIS and LDS valid):")
             print(
-                f"         delta_highs = {delta_highs:+.6f} ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})"
+                f"         delta_highs = {delta_highs:+.2f}% ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})"
             )
             print(
-                f"         delta_lows = {delta_lows:+.6f} ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})"
+                f"         delta_lows = {delta_lows:+.2f}% ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})"
             )
 
         # Show classification result
