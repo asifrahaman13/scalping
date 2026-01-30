@@ -405,22 +405,24 @@ class SimpleBacktester:
     # SERVICE C: Pattern Detection (REUSES PRODUCTION ExecutionService)
     # =========================================================================
     
-    def _detect_patterns_in_zone(
-        self, df: pd.DataFrame, direction: str, zone: Dict, symbol: str = "BACKTEST"
-    ) -> List[Dict]:
+    def _check_pattern_at_candle(
+        self, df_up_to_candle: pd.DataFrame, direction: str, zone: Dict, symbol: str
+    ) -> Optional[Dict]:
         """
-        Detect all patterns in a zone using PRODUCTION ExecutionService code.
+        Check if a pattern exists at the current candle using PRODUCTION ExecutionService.
         
-        This simulates Service C by creating sub-dataframes at each point in time
-        and calling the same pattern detection methods used in production.
+        This simulates what Service C does at each execution cycle - checks if
+        the current market state produces a valid entry signal.
+        
+        Args:
+            df_up_to_candle: DataFrame including all candles up to and including current
+            direction: Market direction ("bullish", "bearish", "ranged")
+            zone: POI zone dict with "low", "high", "type"
+            symbol: Symbol name for logging
+            
+        Returns:
+            Pattern dict if signal found, None otherwise
         """
-        # If ExecutionService is not available, use simplified detection
-        if self.execution_service is None:
-            return self._detect_patterns_in_zone_simplified(df, direction, zone, symbol)
-        
-        patterns = []
-        poi_low = zone.get("low", 0)
-        poi_high = zone.get("high", 0)
         zone_type = zone.get("type", "")
         
         # Determine valid trade direction based on market direction and zone type
@@ -428,110 +430,96 @@ class SimpleBacktester:
         # - Bearish market: only SHORT from resistance zones  
         # - Ranged market: LONG from support, SHORT from resistance
         if direction == "bullish" and zone_type != "support":
-            return []
+            return None
         if direction == "bearish" and zone_type != "resistance":
-            return []
+            return None
         
         # For ranged, support → long, resistance → short
         if direction == "ranged":
             if zone_type == "support":
-                pattern_bias = "bullish"  # Will look for long entries
+                pattern_bias = "bullish"
             elif zone_type == "resistance":
-                pattern_bias = "bearish"  # Will look for short entries
+                pattern_bias = "bearish"
             else:
-                return []
+                return None
         else:
             pattern_bias = direction
         
-        # Scan through candles, simulating being at each point in time
-        # Service C checks the most recent `pattern_detection_lookback` candles
-        min_candles_required = max(
-            self.execution_service.wick_respect_candles + self.execution_service.pattern_detection_lookback + 5,
-            50  # Minimum for meaningful analysis
-        )
+        # Use production ExecutionService if available
+        if self.execution_service is not None:
+            return self._check_pattern_production(df_up_to_candle, pattern_bias, zone, symbol)
+        else:
+            return self._check_pattern_simplified(df_up_to_candle, pattern_bias, zone)
+    
+    def _check_pattern_production(
+        self, df: pd.DataFrame, pattern_bias: str, zone: Dict, symbol: str
+    ) -> Optional[Dict]:
+        """Use production ExecutionService pattern detection."""
+        poi_low = zone.get("low", 0)
+        poi_high = zone.get("high", 0)
         
-        for end_idx in range(min_candles_required, len(df)):
-            # Create a sub-dataframe as if we're at this point in time
-            # This simulates what Service C sees when it runs
-            sub_df = df.iloc[:end_idx + 1].copy()
+        # === TRY SWING POINT PATTERN (production code) ===
+        if self.execution_service.swing_point_enabled:
+            lookback = self.execution_service.pattern_detection_lookback
             
-            # === TRY SWING POINT PATTERN (production code) ===
-            if self.execution_service.swing_point_enabled:
-                # Service C scans the last N candles for swing point candidates
-                lookback = self.execution_service.pattern_detection_lookback
+            for offset in range(lookback):
+                candle_a_idx = len(df) - 2 - offset  # -1 is developing, -2 is last closed
+                if candle_a_idx < self.execution_service.wick_respect_candles:
+                    continue
                 
-                # Find potential Candle A candidates in the lookback window
-                for offset in range(lookback):
-                    candle_a_idx = len(sub_df) - 2 - offset  # -1 is developing candle, -2 is last closed
-                    if candle_a_idx < self.execution_service.wick_respect_candles:
-                        continue
-                    
-                    candle_a = sub_df.iloc[candle_a_idx]
-                    
-                    # Call production pattern detection
-                    pattern_result = self.execution_service._check_swing_point_pattern(
-                        candle_a, pattern_bias, sub_df, symbol, poi_low, poi_high
-                    )
-                    
-                    if pattern_result and pattern_result.get("direction"):
-                        # Map production result to backtest format
-                        patterns.append({
-                            "pattern_type": "swing_point",
-                            "direction": pattern_result["direction"],
-                            "candle_idx": end_idx,  # Entry would be at next candle
-                            "candle": sub_df.iloc[-1],  # Latest candle at detection time
-                            "pattern_sl_price": pattern_result.get("pattern_sl_price"),
-                            "production_result": pattern_result,
-                        })
-                        break  # Found pattern, don't check more offsets
-            
-            # === TRY BREAKOUT CANDLE PATTERN (production code) ===
-            if self.execution_service.breakout_candle_enabled and not patterns:
-                pattern_result = self.execution_service._detect_breakout_candle_in_zone(
-                    sub_df, pattern_bias, poi_low, poi_high, symbol
+                candle_a = df.iloc[candle_a_idx]
+                
+                pattern_result = self.execution_service._check_swing_point_pattern(
+                    candle_a, pattern_bias, df, symbol, poi_low, poi_high
                 )
                 
                 if pattern_result and pattern_result.get("direction"):
-                    patterns.append({
-                        "pattern_type": "breakout_candle",
+                    return {
+                        "pattern_type": "swing_point",
                         "direction": pattern_result["direction"],
-                        "candle_idx": end_idx,
-                        "candle": sub_df.iloc[-1],
                         "pattern_sl_price": pattern_result.get("pattern_sl_price"),
                         "production_result": pattern_result,
-                    })
+                    }
         
-        return patterns
+        # === TRY BREAKOUT CANDLE PATTERN (production code) ===
+        if self.execution_service.breakout_candle_enabled:
+            pattern_result = self.execution_service._detect_breakout_candle_in_zone(
+                df, pattern_bias, poi_low, poi_high, symbol
+            )
+            
+            if pattern_result and pattern_result.get("direction"):
+                return {
+                    "pattern_type": "breakout_candle",
+                    "direction": pattern_result["direction"],
+                    "pattern_sl_price": pattern_result.get("pattern_sl_price"),
+                    "production_result": pattern_result,
+                }
+        
+        return None
     
-    def _detect_patterns_in_zone_simplified(
-        self, df: pd.DataFrame, direction: str, zone: Dict, symbol: str = "BACKTEST"
-    ) -> List[Dict]:
-        """
-        Simplified pattern detection when ExecutionService is not available.
-        Uses config parameters but simpler logic.
-        """
-        patterns = []
+    def _check_pattern_simplified(
+        self, df: pd.DataFrame, pattern_bias: str, zone: Dict
+    ) -> Optional[Dict]:
+        """Simplified pattern detection when ExecutionService is not available."""
         poi_low = zone.get("low", 0)
         poi_high = zone.get("high", 0)
         zone_type = zone.get("type", "")
-        
-        # Determine valid trade direction based on market direction and zone type
-        if direction == "bullish" and zone_type != "support":
-            return []
-        if direction == "bearish" and zone_type != "resistance":
-            return []
         
         if zone_type == "support":
             trade_direction = "long"
         elif zone_type == "resistance":
             trade_direction = "short"
         else:
-            return []
+            return None
         
-        # Scan through candles
-        scan_start = max(self.wick_respect_candles + 1, len(df) - 100)
+        # Check the last few candles for a pattern
+        lookback = self.pattern_detection_lookback
         
-        for candle_idx in range(scan_start, len(df) - 1):
+        for offset in range(lookback):
+            candle_idx = len(df) - 2 - offset
+            if candle_idx < self.wick_respect_candles:
+                continue
+            
             candle = df.iloc[candle_idx]
             
             # Check zone overlap
@@ -574,16 +562,13 @@ class SimpleBacktester:
             if not respect_passed:
                 continue
             
-            # Pattern found
-            patterns.append({
+            return {
                 "pattern_type": "swing_point",
                 "direction": trade_direction,
-                "candle_idx": candle_idx,
-                "candle": candle,
                 "pattern_sl_price": wick_level,
-            })
+            }
         
-        return patterns
+        return None
 
     # =========================================================================
     # SL/TP Calculation
@@ -792,117 +777,211 @@ class SimpleBacktester:
             print(f"   ✅ Got {len(df_15m)} 15m candles")
             print(f"      Range: {df_15m.index[0]} to {df_15m.index[-1]}")
             
-            # Step 5: Detect patterns and check outcomes (Service C - PRODUCTION CODE)
-            print("   🔍 Detecting patterns (using production ExecutionService)...")
+            # Step 5: Simulate Service C candle-by-candle (EXACTLY like production)
+            print("   🔍 Running Service C simulation (candle by candle)...")
             
-            # Track total patterns found
-            total_patterns_found = 0
-            zones_with_patterns = 0
+            # Filter zones by market direction
+            valid_zones = []
+            for zone in zones:
+                zone_type = zone.get("type", "")
+                if direction == "bullish" and zone_type == "support":
+                    valid_zones.append(zone)
+                elif direction == "bearish" and zone_type == "resistance":
+                    valid_zones.append(zone)
+                elif direction == "ranged":
+                    valid_zones.append(zone)
             
-            for zone_idx, zone in enumerate(zones):
-                # Zone filtering is now done inside _detect_patterns_in_zone (matches production)
-                patterns = self._detect_patterns_in_zone(df_15m, direction, zone, symbol=symbol)
-                total_patterns_found += len(patterns)
-                if patterns:
-                    zones_with_patterns += 1
+            print(f"      Valid zones for {direction.upper()}: {len(valid_zones)}")
+            
+            # Track active trade (only one at a time per symbol, like production)
+            active_trade: Optional[Dict] = None
+            min_candles = max(
+                self.wick_respect_candles + self.pattern_detection_lookback + 5,
+                50
+            )
+            
+            # Process each 15m candle sequentially (simulating real-time)
+            for current_idx in range(min_candles, len(df_15m)):
+                current_candle = df_15m.iloc[current_idx]
                 
-                for pattern in patterns:
-                    candle_idx = pattern["candle_idx"]
-                    trade_direction = pattern["direction"]
-                    pattern_type = pattern["pattern_type"]
+                # If we have an active trade, check if it hit SL or TP
+                if active_trade is not None:
+                    high = current_candle["high"]
+                    low = current_candle["low"]
+                    trade_dir = active_trade["direction"]
+                    sl = active_trade["sl_price"]
+                    tp = active_trade["tp_price"]
                     
-                    # Entry at next candle's open
-                    if candle_idx + 1 >= len(df_15m):
-                        continue
+                    trade_closed = False
+                    if trade_dir == "long":
+                        if high >= tp:
+                            active_trade["status"] = "win"
+                            active_trade["exit_price"] = tp
+                            trade_closed = True
+                        elif low <= sl:
+                            active_trade["status"] = "loss"
+                            active_trade["exit_price"] = sl
+                            trade_closed = True
+                    else:  # short
+                        if low <= tp:
+                            active_trade["status"] = "win"
+                            active_trade["exit_price"] = tp
+                            trade_closed = True
+                        elif high >= sl:
+                            active_trade["status"] = "loss"
+                            active_trade["exit_price"] = sl
+                            trade_closed = True
                     
-                    entry_candle = df_15m.iloc[candle_idx + 1]
-                    entry_price = entry_candle["open"]
-                    entry_time: datetime = pd.Timestamp(str(df_15m.index[candle_idx + 1])).to_pydatetime()  # type: ignore[assignment]
-                    
-                    # Get pattern SL price from production (if available)
-                    pattern_sl_price = pattern.get("pattern_sl_price")
-                    
-                    # Calculate SL/TP (using production pattern SL when available)
-                    sl_price, tp_price, sl_pct, tp_pct, tp_mult = self._calculate_sl_tp(
-                        entry_price, trade_direction, zone, pattern_type, direction, pattern_sl_price
-                    )
-                    
-                    # Skip if SL distance too small
-                    if sl_pct < self.min_sl_distance_pct:
-                        continue
-                    
-                    # Check outcome
-                    status, exit_idx, exit_price, candles_checked = self._check_outcome(
-                        df_15m, candle_idx + 1, entry_price, trade_direction, sl_price, tp_price
-                    )
-                    
-                    # Calculate P&L
-                    if status == "win":
-                        if trade_direction == "long":
-                            pnl_pct = (tp_price - entry_price) / entry_price * 100
+                    if trade_closed:
+                        active_trade["exit_idx"] = current_idx
+                        active_trade["exit_time"] = pd.Timestamp(str(df_15m.index[current_idx])).to_pydatetime()
+                        active_trade["candles_checked"] = current_idx - active_trade["entry_idx"]
+                        
+                        # Calculate P&L
+                        entry_price = active_trade["entry_price"]
+                        if active_trade["status"] == "win":
+                            if trade_dir == "long":
+                                pnl_pct = (tp - entry_price) / entry_price * 100
+                            else:
+                                pnl_pct = (entry_price - tp) / entry_price * 100
                         else:
-                            pnl_pct = (entry_price - tp_price) / entry_price * 100
-                    elif status == "loss":
-                        if trade_direction == "long":
-                            pnl_pct = (sl_price - entry_price) / entry_price * 100
-                        else:
-                            pnl_pct = (entry_price - sl_price) / entry_price * 100
-                    else:
-                        pnl_pct = 0.0
+                            if trade_dir == "long":
+                                pnl_pct = (sl - entry_price) / entry_price * 100
+                            else:
+                                pnl_pct = (entry_price - sl) / entry_price * 100
+                        
+                        active_trade["pnl_pct"] = pnl_pct
+                        active_trade["pnl_usdt"] = pnl_pct / 100 * self.trade_amount_usdt
+                        
+                        # Create Trade object and add to results
+                        trade = Trade(
+                            symbol=symbol,
+                            direction=active_trade["direction"],
+                            market_direction=direction,
+                            pattern_type=active_trade["pattern_type"],
+                            entry_time=active_trade["entry_time"],
+                            entry_price=active_trade["entry_price"],
+                            sl_price=active_trade["sl_price"],
+                            tp_price=active_trade["tp_price"],
+                            sl_distance_pct=active_trade["sl_pct"],
+                            tp_distance_pct=active_trade["tp_pct"],
+                            tp_multiplier=active_trade["tp_mult"],
+                            zone_type=active_trade["zone_type"],
+                            zone_low=active_trade["zone_low"],
+                            zone_high=active_trade["zone_high"],
+                            status=active_trade["status"],
+                            exit_time=active_trade["exit_time"],
+                            exit_price=active_trade["exit_price"],
+                            pnl_pct=active_trade["pnl_pct"],
+                            pnl_usdt=active_trade["pnl_usdt"],
+                            candles_checked=active_trade["candles_checked"],
+                        )
+                        result.trades.append(trade)
+                        
+                        # Print trade result
+                        status_emoji = "✅" if trade.status == "win" else "❌"
+                        print(f"\n   {status_emoji} Trade #{len(result.trades)}: {trade.direction.upper()} ({trade.pattern_type})")
+                        print(f"      Entry: ${trade.entry_price:.6f} at {trade.entry_time}")
+                        print(f"      Exit: ${trade.exit_price:.6f} at {trade.exit_time}")
+                        print(f"      SL: ${trade.sl_price:.6f} ({trade.sl_distance_pct:.2f}%), TP: ${trade.tp_price:.6f} ({trade.tp_distance_pct:.2f}%)")
+                        print(f"      PnL: {trade.pnl_pct:+.2f}% (${trade.pnl_usdt:+.2f})")
+                        
+                        active_trade = None  # Ready for next trade
+                        continue  # Don't look for new signals on the same candle we closed
+                
+                # No active trade - look for new signals
+                if active_trade is None:
+                    # Create sub-dataframe up to current candle (what Service C would see)
+                    df_up_to_now = df_15m.iloc[:current_idx + 1]
                     
-                    pnl_usdt = pnl_pct / 100 * self.trade_amount_usdt
-                    
-                    exit_time: Optional[datetime] = None
-                    if exit_idx is not None:
-                        exit_time = pd.Timestamp(str(df_15m.index[exit_idx])).to_pydatetime()  # type: ignore[assignment]
-                    
-                    trade = Trade(
-                        symbol=symbol,
-                        direction=trade_direction,
-                        market_direction=direction,
-                        pattern_type=pattern_type,
-                        entry_time=entry_time,
-                        entry_price=entry_price,
-                        sl_price=sl_price,
-                        tp_price=tp_price,
-                        sl_distance_pct=sl_pct,
-                        tp_distance_pct=tp_pct,
-                        tp_multiplier=tp_mult,
-                        zone_type=zone.get("type", "unknown"),
-                        zone_low=zone.get("low", 0),
-                        zone_high=zone.get("high", 0),
-                        status=status,
-                        exit_time=exit_time,
-                        exit_price=exit_price,
-                        pnl_pct=pnl_pct,
-                        pnl_usdt=pnl_usdt,
-                        candles_checked=candles_checked,
-                    )
-                    result.trades.append(trade)
-                    
-                    # Print trade
-                    status_emoji = "✅" if status == "win" else "❌" if status == "loss" else "⏳"
-                    print(f"\n   {status_emoji} Trade #{len(result.trades)}: {trade_direction.upper()} ({pattern_type})")
-                    print(f"      Entry: ${entry_price:.6f} at {entry_time}")
-                    print(f"      SL: ${sl_price:.6f} ({sl_pct:.2f}%), TP: ${tp_price:.6f} ({tp_pct:.2f}%)")
-                    print(f"      Mult: {tp_mult:.1f}x | Zone: {zone.get('type', '')} [{zone.get('low', 0):.6f}, {zone.get('high', 0):.6f}]")
-                    print(f"      Candles checked: {candles_checked}")
-                    if status in ["win", "loss"]:
-                        print(f"      Exit: ${exit_price:.6f} at {exit_time}")
-                        print(f"      PnL: {pnl_pct:+.2f}% (${pnl_usdt:+.2f})")
-                    else:
-                        print(f"      ⚠️ Open: SL/TP not hit within {candles_checked} candles (~{candles_checked * 15 / 60:.1f}h)")
+                    # Check each valid zone for a pattern
+                    for zone in valid_zones:
+                        pattern = self._check_pattern_at_candle(df_up_to_now, direction, zone, symbol)
+                        
+                        if pattern is not None:
+                            # Signal detected! Entry will be at NEXT candle's open
+                            if current_idx + 1 >= len(df_15m):
+                                continue  # No next candle for entry
+                            
+                            entry_candle = df_15m.iloc[current_idx + 1]
+                            entry_price = entry_candle["open"]
+                            entry_time = pd.Timestamp(str(df_15m.index[current_idx + 1])).to_pydatetime()
+                            
+                            # Get pattern SL price
+                            pattern_sl_price = pattern.get("pattern_sl_price")
+                            
+                            # Calculate SL/TP
+                            sl_price, tp_price, sl_pct, tp_pct, tp_mult = self._calculate_sl_tp(
+                                entry_price, pattern["direction"], zone, 
+                                pattern["pattern_type"], direction, pattern_sl_price
+                            )
+                            
+                            # Skip if SL distance too small
+                            if sl_pct < self.min_sl_distance_pct:
+                                continue
+                            
+                            # Create active trade
+                            active_trade = {
+                                "direction": pattern["direction"],
+                                "pattern_type": pattern["pattern_type"],
+                                "entry_idx": current_idx + 1,
+                                "entry_time": entry_time,
+                                "entry_price": entry_price,
+                                "sl_price": sl_price,
+                                "tp_price": tp_price,
+                                "sl_pct": sl_pct,
+                                "tp_pct": tp_pct,
+                                "tp_mult": tp_mult,
+                                "zone_type": zone.get("type", "unknown"),
+                                "zone_low": zone.get("low", 0),
+                                "zone_high": zone.get("high", 0),
+                                "status": "open",
+                            }
+                            
+                            print(f"\n   🔔 Signal #{len(result.trades) + 1}: {pattern['direction'].upper()} ({pattern['pattern_type']})")
+                            print(f"      Entry: ${entry_price:.6f} at candle {current_idx + 1}")
+                            print(f"      SL: ${sl_price:.6f} ({sl_pct:.2f}%), TP: ${tp_price:.6f} ({tp_pct:.2f}%)")
+                            
+                            break  # Only one trade at a time
+            
+            # Handle any remaining open trade at end of data
+            if active_trade is not None:
+                active_trade["status"] = "open"
+                active_trade["candles_checked"] = len(df_15m) - 1 - active_trade["entry_idx"]
+                
+                trade = Trade(
+                    symbol=symbol,
+                    direction=active_trade["direction"],
+                    market_direction=direction,
+                    pattern_type=active_trade["pattern_type"],
+                    entry_time=active_trade["entry_time"],
+                    entry_price=active_trade["entry_price"],
+                    sl_price=active_trade["sl_price"],
+                    tp_price=active_trade["tp_price"],
+                    sl_distance_pct=active_trade["sl_pct"],
+                    tp_distance_pct=active_trade["tp_pct"],
+                    tp_multiplier=active_trade["tp_mult"],
+                    zone_type=active_trade["zone_type"],
+                    zone_low=active_trade["zone_low"],
+                    zone_high=active_trade["zone_high"],
+                    status="open",
+                    exit_time=None,
+                    exit_price=None,
+                    pnl_pct=0.0,
+                    pnl_usdt=0.0,
+                    candles_checked=active_trade["candles_checked"],
+                )
+                result.trades.append(trade)
+                
+                print(f"\n   ⏳ Trade #{len(result.trades)}: STILL OPEN after {trade.candles_checked} candles")
             
             # Count zones by type
             resistance_zones = len([z for z in zones if z.get("type") == "resistance"])
             support_zones = len([z for z in zones if z.get("type") == "support"])
-            zones_used = resistance_zones if direction == "bearish" else (
-                support_zones if direction == "bullish" else len(zones)
-            )
             
             # Summary for symbol
-            print(f"\n   📊 Summary: {result.num_trades} signals, {result.closed_count} closed ({result.wins}W/{result.losses}L), {result.open_count} open")
-            print(f"      Zones: {len(zones)} total ({resistance_zones}R/{support_zones}S), {zones_used} used for {direction.upper()}")
+            print(f"\n   📊 Summary: {result.num_trades} trades, {result.closed_count} closed ({result.wins}W/{result.losses}L), {result.open_count} open")
+            print(f"      Zones: {len(zones)} total ({resistance_zones}R/{support_zones}S), {len(valid_zones)} valid for {direction.upper()}")
             print(f"      Win Rate: {result.win_rate:.1f}% (of closed)")
             print(f"      Total PnL: {result.total_pnl_pct:+.2f}% (${result.total_pnl_usdt:+.2f})")
             
