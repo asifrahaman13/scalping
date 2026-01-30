@@ -349,11 +349,25 @@ trading:
 
 ## 📊 Performance Analysis
 
-### Backtesting (Future Feature)
+### Backtesting
 ```bash
-# When backtesting is implemented
-python run_backtest.py --symbol BTCUSDT --start 2024-01-01 --end 2024-01-31
+# Run backtest for all configured symbols
+uv run python scripts/backtest_simple.py
+
+# Run backtest for specific symbols
+uv run python scripts/backtest_simple.py --symbols BTCUSDT ETHUSDT
+
+# Run with custom candle count (default: 120 4h candles)
+uv run python scripts/backtest_simple.py --candles 200
 ```
+
+**Backtest Features:**
+- Reuses production Service A/B/C logic for consistency
+- Outputs Excel file with trade details and timestamps (IST)
+- Per-symbol, per-pattern, and per-market-direction statistics
+- Tracks open trades that didn't hit SL/TP
+
+**Output Location:** `logs/backtest_YYYYMMDD_HHMMSS.xlsx`
 
 ### Trade Analysis
 ```bash
@@ -420,12 +434,69 @@ mypy src/
 - Take profit at configurable risk multiples
 - Maximum concurrent position limits
 
+## 🏗️ Code Architecture
+
+### Clean Code Principles
+
+The codebase follows these design principles:
+
+1. **Single Responsibility Principle (SRP)**: Each method does one thing only
+2. **Abstraction**: Abstract interfaces (`*ServiceInterface`) define contracts
+3. **Dataclasses**: Immutable configuration and result structures
+4. **Code Reuse**: Validation scripts and backtest reuse service methods
+
+### Service Structure
+
+Each service follows this pattern:
+
+```python
+# Data classes for configuration and results
+@dataclass
+class ServiceConfig:
+    param1: str
+    param2: int
+
+# Abstract interface
+class ServiceInterface(ABC):
+    @abstractmethod
+    async def analyze_symbol(self, symbol: str) -> Result:
+        pass
+
+# Implementation
+class Service(ServiceInterface):
+    def __init__(self, config_path: str):
+        self._config = self._parse_config()
+    
+    # Single-responsibility methods
+    def _fetch_data(self) -> Data: ...
+    def _process_data(self, data: Data) -> Result: ...
+    def _publish_result(self, result: Result) -> None: ...
+```
+
+### Code Reuse in Backtest
+
+The backtest script (`scripts/backtest_simple.py`) reuses service methods directly:
+
+```python
+# Initialize services for their methods
+self._direction_service = DirectionService(config_path)
+self._execution_service = ExecutionService(config_path)
+
+# Reuse pattern detection
+pattern = self._execution_service._detect_breakout_candle_in_zone(df, bias, poi_low, poi_high, symbol)
+
+# Reuse TP multiplier calculation
+tp_mult, _, _ = self._execution_service._get_pattern_tp_multiplier(pattern_type, sl_distance, entry_price)
+```
+
+For detailed architecture diagrams, see [docs/architecture.md](docs/architecture.md)
+
 ## 🤝 Support
 
 ### Documentation
 - [README.md](README.md) - Project overview and setup
-- [docs/SMART_MONEY_SERVICES.md](docs/SMART_MONEY_SERVICES.md) - Detailed service documentation
-- [docs/LOG_REFERENCE.md](docs/LOG_REFERENCE.md) - Log interpretation guide
+- [docs/algorithm.md](docs/algorithm.md) - Detailed algorithm documentation
+- [docs/architecture.md](docs/architecture.md) - Service architecture and code structure
 
 ### Getting Help
 1. Check existing documentation
