@@ -186,10 +186,11 @@ strategy:
     trade_amount_usdt: 1000.0  # Fixed trade amount in USDT per trade
     
     # Stop Loss Configuration
-    sl_type: "liquidity_zone"  # "behind_candle" or "liquidity_zone"
-    # - "behind_candle": SL at pattern candle extreme (current implementation)
-    # - "liquidity_zone": SL behind the POI zone (below zone low for longs, above zone high for shorts)
-    sl_buffer_percent: 0.001  # 0.1% extra distance from candle high/low.
+    sl_type: "behind_candle"  # "behind_candle" or "liquidity_zone"
+    # - "behind_candle": Swing Point SL at swing candle A high/low + buffer
+    # - "liquidity_zone": SL behind the POI zone (below zone_low for longs, above zone_high for shorts)
+    # Note: Breakout Candle ALWAYS uses behind_candle (previous candle high/low) regardless of this setting
+    sl_buffer_percent: 0.001  # 0.1% extra buffer distance from SL level
 
 execution:
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders

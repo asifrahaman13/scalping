@@ -793,8 +793,110 @@ class ExecutionService(ExecutionServiceInterface):
         return None
 
     # =========================================================================
-    # SL/TP Calculation
+    # SL/TP Calculation (Abstracted with separate methods for each SL type)
     # =========================================================================
+
+    def _calculate_sl_zone_based(
+        self,
+        direction: str,
+        entry_price: float,
+        zone_low: float,
+        zone_high: float,
+    ) -> Tuple[float, float]:
+        """
+        Calculate SL using liquidity zone boundaries.
+        
+        - Long: SL below zone_low with buffer
+        - Short: SL above zone_high with buffer
+        
+        Returns:
+            Tuple of (sl_price, sl_distance based on zone size)
+        """
+        buffer = self._config.sl_buffer_percent
+        zone_size = abs(zone_high - zone_low)
+        
+        if direction == "long":
+            sl_price = zone_low * (1 - buffer)
+        else:
+            sl_price = zone_high * (1 + buffer)
+        
+        return sl_price, zone_size
+
+    def _calculate_sl_behind_candle(
+        self,
+        direction: str,
+        entry_price: float,
+        pattern_sl_price: float,
+    ) -> Tuple[float, float]:
+        """
+        Calculate SL behind the pattern candle.
+        
+        - Long: SL below pattern candle low with buffer
+        - Short: SL above pattern candle high with buffer
+        
+        Returns:
+            Tuple of (sl_price, sl_distance from entry to SL)
+        """
+        buffer = self._config.sl_buffer_percent
+        
+        if direction == "long":
+            sl_price = pattern_sl_price * (1 - buffer)
+        else:
+            sl_price = pattern_sl_price * (1 + buffer)
+        
+        sl_distance = abs(entry_price - sl_price)
+        return sl_price, sl_distance
+
+    def _apply_sl_cap(
+        self,
+        direction: str,
+        entry_price: float,
+        sl_price: float,
+        sl_distance: float,
+    ) -> Tuple[float, float, bool]:
+        """
+        Apply SL distance cap if configured.
+        
+        Returns:
+            Tuple of (adjusted_sl_price, adjusted_sl_distance, should_skip)
+        """
+        cap_pct = self._config.adaptive_tp_max_sl_distance_pct_cap
+        if cap_pct <= 0:
+            return sl_price, sl_distance, False
+        
+        raw_distance_pct = (sl_distance / entry_price) * 100
+        
+        if raw_distance_pct > cap_pct:
+            if self._config.skip_if_sl_exceeds_cap:
+                return 0.0, 0.0, True  # Skip trade
+            else:
+                # Clamp SL to cap
+                sl_distance = entry_price * (cap_pct / 100.0)
+                if direction == "long":
+                    sl_price = entry_price - sl_distance
+                else:
+                    sl_price = entry_price + sl_distance
+        
+        return sl_price, sl_distance, False
+
+    def _calculate_tp(
+        self,
+        direction: str,
+        entry_price: float,
+        sl_distance: float,
+        tp_multiplier: float,
+    ) -> float:
+        """Calculate TP price based on SL distance and multiplier."""
+        if direction == "long":
+            return entry_price + (sl_distance * tp_multiplier)
+        else:
+            return entry_price - (sl_distance * tp_multiplier)
+
+    def _determine_sl_type(self, force_sl_type: Optional[str]) -> str:
+        """Determine which SL calculation method to use."""
+        if force_sl_type is not None:
+            return force_sl_type
+        return self._config.sl_type
 
     def _calculate_sl_tp(
         self,
@@ -804,37 +906,46 @@ class ExecutionService(ExecutionServiceInterface):
         zone_high: float,
         pattern_type: str,
         tp_multiplier_override: Optional[float],
+        pattern_sl_price: Optional[float] = None,
+        force_sl_type: Optional[str] = None,
     ) -> Tuple[float, float, float, float, str]:
         """
-        Calculate SL and TP prices.
+        Calculate SL and TP prices using the configured SL type.
+        
+        Args:
+            direction: "long" or "short"
+            entry_price: Trade entry price
+            zone_low: POI zone low boundary
+            zone_high: POI zone high boundary
+            pattern_type: Type of pattern detected
+            tp_multiplier_override: Optional TP multiplier override
+            pattern_sl_price: Pattern candle price for "behind_candle" SL type
+            force_sl_type: Override config sl_type ("behind_candle" or "liquidity_zone")
         
         Returns:
             Tuple of (sl_price, tp_price, sl_distance, tp_multiplier, tp_source)
             Returns (0, 0, 0, 0, "skipped") if trade should be skipped due to SL cap
         """
-        cap_pct = self._config.adaptive_tp_max_sl_distance_pct_cap
-
-        # Calculate SL based on zone
-        if direction == "long":
-            sl_price = zone_low * (1 - self._config.sl_buffer_percent)
-            sl_distance = abs(zone_high - zone_low)
+        # Determine SL type
+        sl_type = self._determine_sl_type(force_sl_type)
+        
+        # Calculate SL based on type
+        if sl_type == "behind_candle" and pattern_sl_price is not None:
+            sl_price, sl_distance = self._calculate_sl_behind_candle(
+                direction, entry_price, pattern_sl_price
+            )
         else:
-            sl_price = zone_high * (1 + self._config.sl_buffer_percent)
-            sl_distance = abs(zone_high - zone_low)
-
-        # Check SL distance against cap
-        raw_distance_pct = (sl_distance / entry_price) * 100
-        if cap_pct > 0 and raw_distance_pct > cap_pct:
-            if self._config.skip_if_sl_exceeds_cap:
-                # Skip this trade - SL exceeds cap
-                return 0.0, 0.0, 0.0, 0.0, "skipped"
-            else:
-                # Clamp SL to cap
-                sl_distance = entry_price * (cap_pct / 100.0)
-                if direction == "long":
-                    sl_price = entry_price - sl_distance
-                else:
-                    sl_price = entry_price + sl_distance
+            # Default to zone-based SL
+            sl_price, sl_distance = self._calculate_sl_zone_based(
+                direction, entry_price, zone_low, zone_high
+            )
+        
+        # Apply SL cap
+        sl_price, sl_distance, should_skip = self._apply_sl_cap(
+            direction, entry_price, sl_price, sl_distance
+        )
+        if should_skip:
+            return 0.0, 0.0, 0.0, 0.0, "skipped"
 
         # Get TP multiplier
         if tp_multiplier_override is not None:
@@ -850,10 +961,7 @@ class ExecutionService(ExecutionServiceInterface):
                 tp_source = "fixed"
 
         # Calculate TP
-        if direction == "long":
-            tp_price = entry_price + (sl_distance * tp_multiplier)
-        else:
-            tp_price = entry_price - (sl_distance * tp_multiplier)
+        tp_price = self._calculate_tp(direction, entry_price, sl_distance, tp_multiplier)
 
         return sl_price, tp_price, sl_distance, tp_multiplier, tp_source
 
@@ -887,9 +995,18 @@ class ExecutionService(ExecutionServiceInterface):
             # Calculate SL/TP
             pattern_type = trade_data.get("pattern_type", "swing_point")
             tp_override = trade_data.get("tp_multiplier_override")
+            pattern_sl_price = trade_data.get("pattern_sl_price")
+            force_sl_type = trade_data.get("force_sl_type")
 
             sl_price, tp_price, sl_distance, tp_multiplier, tp_source = self._calculate_sl_tp(
-                direction, entry_price, zone_low, zone_high, pattern_type, tp_override
+                direction=direction,
+                entry_price=entry_price,
+                zone_low=zone_low,
+                zone_high=zone_high,
+                pattern_type=pattern_type,
+                tp_multiplier_override=tp_override,
+                pattern_sl_price=pattern_sl_price,
+                force_sl_type=force_sl_type,
             )
 
             # Check if trade was skipped due to SL exceeding cap

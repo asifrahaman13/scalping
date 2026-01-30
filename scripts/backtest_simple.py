@@ -217,6 +217,7 @@ class SimpleBacktester:
         print(f"   Breakout Candle: {'enabled' if self._exec_config.breakout_candle_enabled else 'disabled'}")
         print(f"   Strong Wick Ratio: {self._exec_config.strong_wick_ratio}")
         print(f"   Wick Respect Candles: {self._exec_config.wick_respect_candles}")
+        print(f"   SL Type: {self._exec_config.sl_type} (Breakout always uses behind_candle)")
         print(f"   SL Buffer: {self._exec_config.sl_buffer_percent * 100:.2f}%")
         print(f"   Max SL Cap: {self._exec_config.adaptive_tp_max_sl_distance_pct_cap}% (skip={self._exec_config.skip_if_sl_exceeds_cap})")
         print(f"   Min SL: {self._exec_config.adaptive_tp_min_sl_distance_pct}%")
@@ -304,6 +305,7 @@ class SimpleBacktester:
                     "pattern_type": "breakout_candle",
                     "direction": result["direction"],
                     "pattern_sl_price": result.get("pattern_sl_price"),
+                    "force_sl_type": result.get("force_sl_type"),  # Always behind_candle for breakout
                 }
 
         # Try Swing Point (reuse ExecutionService method)
@@ -316,6 +318,7 @@ class SimpleBacktester:
                     "pattern_type": "swing_point",
                     "direction": result["direction"],
                     "pattern_sl_price": result.get("pattern_sl_price"),
+                    "force_sl_type": None,  # Uses config sl_type setting
                 }
 
         return None
@@ -326,7 +329,7 @@ class SimpleBacktester:
 
     def _calculate_sl_tp(
         self, entry_price: float, trade_dir: str, zone: Dict, pattern_type: str,
-        market_dir: str, pattern_sl: Optional[float]
+        market_dir: str, pattern_sl: Optional[float], force_sl_type: Optional[str] = None
     ) -> Optional[Tuple[float, float, float, float, float]]:
         """Calculate SL/TP prices by calling ExecutionService method directly.
         
@@ -336,7 +339,7 @@ class SimpleBacktester:
         zone_low = zone.get("low", 0)
         zone_high = zone.get("high", 0)
 
-        # Call Service C's _calculate_sl_tp method directly
+        # Call Service C's _calculate_sl_tp method directly (with pattern SL support)
         sl_price, tp_price, sl_distance, tp_mult, tp_source = self._execution_service._calculate_sl_tp(
             direction=trade_dir,
             entry_price=entry_price,
@@ -344,6 +347,8 @@ class SimpleBacktester:
             zone_high=zone_high,
             pattern_type=pattern_type,
             tp_multiplier_override=None,
+            pattern_sl_price=pattern_sl,
+            force_sl_type=force_sl_type,
         )
 
         # Check if trade was skipped due to SL cap
@@ -520,7 +525,9 @@ class SimpleBacktester:
 
                             sl_tp_result = self._calculate_sl_tp(
                                 entry_price, pattern["direction"], zone,
-                                pattern["pattern_type"], direction, pattern.get("pattern_sl_price")
+                                pattern["pattern_type"], direction, 
+                                pattern.get("pattern_sl_price"),
+                                pattern.get("force_sl_type"),
                             )
 
                             # Skip if SL exceeds cap (when skip_if_sl_exceeds_cap=true)
