@@ -321,51 +321,37 @@ class SimpleBacktester:
         return None
 
     # =========================================================================
-    # SL/TP Calculation (reuses ExecutionService logic)
+    # SL/TP Calculation (REUSES ExecutionService._calculate_sl_tp directly)
     # =========================================================================
 
     def _calculate_sl_tp(
         self, entry_price: float, trade_dir: str, zone: Dict, pattern_type: str,
         market_dir: str, pattern_sl: Optional[float]
     ) -> Optional[Tuple[float, float, float, float, float]]:
-        """Calculate SL/TP prices.
+        """Calculate SL/TP prices by calling ExecutionService method directly.
         
         Returns:
             Tuple of (sl_price, tp_price, sl_pct, tp_pct, tp_mult) or None if trade should be skipped
         """
         zone_low = zone.get("low", 0)
         zone_high = zone.get("high", 0)
-        buffer = self._exec_config.sl_buffer_percent
-        cap = self._exec_config.adaptive_tp_max_sl_distance_pct_cap
-        skip_if_exceeds = self._exec_config.skip_if_sl_exceeds_cap
 
-        # Calculate SL
-        if pattern_sl is not None:
-            sl_price = pattern_sl * (1 - buffer) if trade_dir == "long" else pattern_sl * (1 + buffer)
-        else:
-            sl_price = zone_low * (1 - buffer) if trade_dir == "long" else zone_high * (1 + buffer)
+        # Call Service C's _calculate_sl_tp method directly
+        sl_price, tp_price, sl_distance, tp_mult, tp_source = self._execution_service._calculate_sl_tp(
+            direction=trade_dir,
+            entry_price=entry_price,
+            zone_low=zone_low,
+            zone_high=zone_high,
+            pattern_type=pattern_type,
+            tp_multiplier_override=None,
+        )
 
-        sl_distance = abs(entry_price - sl_price)
-        sl_pct = (sl_distance / entry_price) * 100
+        # Check if trade was skipped due to SL cap
+        if tp_source == "skipped":
+            return None
 
-        # Check SL cap
-        if sl_pct > cap:
-            if skip_if_exceeds:
-                # Skip this trade - SL exceeds cap
-                return None
-            else:
-                # Clamp SL to cap
-                sl_distance = entry_price * (cap / 100)
-                sl_price = entry_price - sl_distance if trade_dir == "long" else entry_price + sl_distance
-                sl_pct = cap
-
-        # Get TP multiplier (reuse ExecutionService method)
-        tp_mult, _, _ = self._execution_service._get_pattern_tp_multiplier(pattern_type, sl_distance, entry_price)
-        if tp_mult == 0:
-            tp_mult = self._execution_service._get_tp_multiplier(market_dir)
-
-        # Calculate TP
-        tp_price = entry_price + (sl_distance * tp_mult) if trade_dir == "long" else entry_price - (sl_distance * tp_mult)
+        # Calculate percentages for reporting
+        sl_pct = (abs(entry_price - sl_price) / entry_price) * 100
         tp_pct = (abs(tp_price - entry_price) / entry_price) * 100
 
         return sl_price, tp_price, sl_pct, tp_pct, tp_mult
@@ -506,8 +492,25 @@ class SimpleBacktester:
                 # Look for new signals
                 if active_trade is None:
                     df_window = df_15m.iloc[:idx + 1]
+                    current_candle = df_15m.iloc[idx]
+                    current_high = float(current_candle["high"])
+                    current_low = float(current_candle["low"])
 
                     for zone in valid_zones:
+                        poi_low = zone.get("low", 0)
+                        poi_high = zone.get("high", 0)
+                        
+                        # CRITICAL: Only check for patterns if CURRENT candle touches the zone
+                        # This prevents re-detecting old patterns when price is far from zone
+                        current_touches_zone = (
+                            (poi_low <= current_low <= poi_high) or
+                            (poi_low <= current_high <= poi_high) or
+                            (current_low <= poi_low and current_high >= poi_high)
+                        )
+                        
+                        if not current_touches_zone:
+                            continue
+                        
                         pattern = self._check_pattern(df_window, direction, zone, symbol)
 
                         if pattern and idx + 1 < len(df_15m):
