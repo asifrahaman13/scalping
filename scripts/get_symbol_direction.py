@@ -39,7 +39,11 @@ import pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "src"))
 
 from bot.exchange.coindcx_api import CoinDCXAPI
-from bot.core.swing_analysis import analyze_market_structure, apply_bullish_criteria, apply_bearish_criteria
+from bot.core.swing_analysis import (
+    analyze_market_structure,
+    apply_bullish_criteria,
+    apply_bearish_criteria,
+)
 import redis.asyncio as redis
 from dotenv import load_dotenv
 import pandas as pd
@@ -82,12 +86,21 @@ class DirectionChecker:
             decode_responses=True,
         )
 
-        self.candles_required = redis_config.get("validation_candles", 70)
-        
-        # Swing point detection configuration
-        self.swing_point_lookback = redis_config.get("swing_point_lookback", 3)
+        # Get settings from cascade configuration
+        direction_cascade = redis_config.get(
+            "direction_detection_cascade", [[120, 5], [70, 3], [30, 3]]
+        )
+        # Use max candles from cascade for data fetching
+        self.candles_required = (
+            max(cfg[0] for cfg in direction_cascade) if direction_cascade else 120
+        )
+        # Use first cascade config's lookback
+        self.swing_point_lookback = direction_cascade[0][1] if direction_cascade else 5
+
         self.min_swings_required = redis_config.get("min_swings_required", 3)
-        self.subsequence_threshold_pct = redis_config.get("subsequence_threshold_pct", 50.0)
+        self.subsequence_threshold_pct = redis_config.get(
+            "subsequence_threshold_pct", 50.0
+        )
 
     def _load_config(self, config_path: str) -> dict:
         """Load configuration from YAML file."""
@@ -95,7 +108,9 @@ class DirectionChecker:
             with open(config_path, "r") as file:
                 return yaml.safe_load(file)
         except Exception as e:
-            logging.warning(f"Could not load config from {config_path}: {e}, using defaults")
+            logging.warning(
+                f"Could not load config from {config_path}: {e}, using defaults"
+            )
             return {}
 
     async def get_symbol_direction(
@@ -158,7 +173,11 @@ class DirectionChecker:
             return "error"
 
     def _analyze_market_structure(
-        self, df: pd.DataFrame, symbol: str, timeframe: str, redis_direction: str | None = None
+        self,
+        df: pd.DataFrame,
+        symbol: str,
+        timeframe: str,
+        redis_direction: str | None = None,
     ) -> str:
         """
         Analyze market structure using Swing Subsequence algorithm (same as Service A).
@@ -179,7 +198,9 @@ class DirectionChecker:
         direction = result["direction"]
         reason = result.get("reason", "")
 
-        print(f"   📊 Found {len(swing_highs)} swing highs, {len(swing_lows)} swing lows")
+        print(
+            f"   📊 Found {len(swing_highs)} swing highs, {len(swing_lows)} swing lows"
+        )
 
         # Show raw swing points
         if swing_highs:
@@ -193,30 +214,46 @@ class DirectionChecker:
                 print(f"      Low #{i}: {price:.8f} at candle index {idx}")
 
         # Show LIS/LDS analysis
-        print(f"\n   🔍 SWING SUBSEQUENCE ANALYSIS:")
-        print(f"      LIS(highs) - Higher Highs: {result.get('lis_highs_length', 0)} (threshold: {result.get('highs_threshold', 0)})")
-        print(f"      LDS(highs) - Lower Highs: {result.get('lds_highs_length', 0)} (threshold: {result.get('highs_threshold', 0)})")
-        print(f"      LIS(lows) - Higher Lows: {result.get('lis_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})")
-        print(f"      LDS(lows) - Lower Lows: {result.get('lds_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})")
+        print("\n   🔍 SWING SUBSEQUENCE ANALYSIS:")
+        print(
+            f"      LIS(highs) - Higher Highs: {result.get('lis_highs_length', 0)} (threshold: {result.get('highs_threshold', 0)})"
+        )
+        print(
+            f"      LDS(highs) - Lower Highs: {result.get('lds_highs_length', 0)} (threshold: {result.get('highs_threshold', 0)})"
+        )
+        print(
+            f"      LIS(lows) - Higher Lows: {result.get('lis_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})"
+        )
+        print(
+            f"      LDS(lows) - Lower Lows: {result.get('lds_lows_length', 0)} (threshold: {result.get('lows_threshold', 0)})"
+        )
         print(f"      Subsequence threshold: {self.subsequence_threshold_pct}%")
 
         # Show tiebreaker info if used
         if result.get("used_tiebreaker", False):
             delta_highs = result.get("delta_highs", 0.0)
             delta_lows = result.get("delta_lows", 0.0)
-            print(f"\n      🔄 TIEBREAKER USED (both LIS and LDS valid):")
-            print(f"         delta_highs = {delta_highs:+.6f} ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})")
-            print(f"         delta_lows = {delta_lows:+.6f} ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})")
+            print("\n      🔄 TIEBREAKER USED (both LIS and LDS valid):")
+            print(
+                f"         delta_highs = {delta_highs:+.6f} ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})"
+            )
+            print(
+                f"         delta_lows = {delta_lows:+.6f} ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})"
+            )
 
         # Show classification result
         if direction == "bullish":
             print(f"\n   ✅ RESULT: BULLISH ({reason})")
             # Filter swings using bullish criteria
-            valid_highs, valid_lows = apply_bullish_criteria(df, swing_highs, swing_lows)
+            valid_highs, valid_lows = apply_bullish_criteria(
+                df, swing_highs, swing_lows
+            )
         elif direction == "bearish":
             print(f"\n   ❌ RESULT: BEARISH ({reason})")
             # Filter swings using bearish criteria
-            valid_highs, valid_lows = apply_bearish_criteria(df, swing_highs, swing_lows)
+            valid_highs, valid_lows = apply_bearish_criteria(
+                df, swing_highs, swing_lows
+            )
         else:
             print(f"\n   🟡 RESULT: RANGED ({reason})")
             valid_highs = swing_highs
@@ -231,9 +268,13 @@ class DirectionChecker:
 
         # Show filtered pattern results
         if direction == "bullish":
-            print(f"   📊 Filtered: {len(valid_highs)} Higher Highs, {len(valid_lows)} Higher Lows (unbroken)")
+            print(
+                f"   📊 Filtered: {len(valid_highs)} Higher Highs, {len(valid_lows)} Higher Lows (unbroken)"
+            )
         elif direction == "bearish":
-            print(f"   📊 Filtered: {len(valid_highs)} Lower Highs (unbroken), {len(valid_lows)} Lower Lows")
+            print(
+                f"   📊 Filtered: {len(valid_highs)} Lower Highs (unbroken), {len(valid_lows)} Lower Lows"
+            )
 
         # Show POIs (Potential Areas of Interest)
         if pois:

@@ -106,156 +106,242 @@ class DirectionValidator:
             password=redis_config.get("password"),
             decode_responses=True,
         )
-        # Swing point detection configuration
-        self.swing_point_lookback = redis_config.get("swing_point_lookback", 3)
+        # Cascading direction detection configuration
+        self.direction_cascade = redis_config.get(
+            "direction_detection_cascade",
+            [[120, 5], [70, 3], [30, 3]],  # Default: [candles, lookback]
+        )
+        # Swing Subsequence algorithm parameters
+        self.subsequence_threshold_pct = redis_config.get(
+            "subsequence_threshold_pct", 50.0
+        )
+        self.min_swings_required = redis_config.get("min_swings_required", 3)
 
     def _analyze_market_structure_manual(
         self, df: pd.DataFrame, symbol: str, timeframe: str, limit: int = 250
     ) -> str:
         """
         Manual implementation of market structure analysis for validation.
-        This mirrors the logic in DirectionService but with detailed logging.
+        Uses cascading direction detection - tries multiple configurations.
         """
         print(f"\n🔍 Manual Market Structure Analysis for {symbol}")
         print("=" * 60)
 
-        validation_candles = self.config["redis"]["validation_candles"]
-        if len(df) < validation_candles:
+        min_candles = (
+            min(cfg[0] for cfg in self.direction_cascade)
+            if self.direction_cascade
+            else 30
+        )
+        if len(df) < min_candles:
             print(
-                f"❌ Insufficient data: {len(df)} candles (need {validation_candles})"
+                f"❌ Insufficient data: {len(df)} candles (need at least {min_candles})"
             )
             return "insufficient_data"
 
         # Display recent candles
-        print("📊 Recent 1-hour candles (last 5):")
+        print("📊 Recent candles (last 5):")
         recent_df = df.tail(5)
         for idx, row in recent_df.iterrows():
             print(f"  Close: {row['close']:.8f}, Volume: {row['volume']:.2f}")
 
-        # Find swing points for proper market structure analysis
-        swing_highs, swing_lows = self._find_swing_points(df)
-
-        print("\n📈 Structure Analysis:")
-        print(f"   Swing Highs found: {len(swing_highs)}")
-        print(f"   Swing Lows found: {len(swing_lows)}")
-
-        if len(swing_highs) >= 2:
-            recent_highs = [price for _, price in swing_highs[-3:]]
-            print(f"   Recent Swing Highs: {recent_highs}")
-
-        if len(swing_lows) >= 2:
-            recent_lows = [price for _, price in swing_lows[-3:]]
-            print(f"   Recent Swing Lows: {recent_lows}")
-
-        # Apply direction-specific swing analysis
-        print(f"\n🎯 FILTERED SWING ANALYSIS ({timeframe}):")
+        # Cascading direction detection
+        print("\n🔄 CASCADING DIRECTION DETECTION")
+        print(f"   Cascade configs: {self.direction_cascade}")
         print("=" * 60)
 
-        raw_highs, raw_lows = self._find_swing_points(df)
-        print(f"📊 Raw swings: {len(raw_highs)} highs, {len(raw_lows)} lows")
+        final_direction = "ranged"
+        final_filtered_highs = []
+        final_filtered_lows = []
+        final_raw_highs = []
+        final_raw_lows = []
+        final_result = {}
+        used_config = None
 
-        # Print all raw swing highs
-        if raw_highs:
-            print("\n📈 ALL RAW SWING HIGHS:")
-            for i, (idx, price) in enumerate(raw_highs, 1):
-                hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
-                print(f"  High #{i}: {price:.8f} at candle index {idx}")
+        for idx, cascade_config in enumerate(self.direction_cascade):
+            candles_required, lookback = cascade_config
+            print(f"\n{'=' * 60}")
+            print(
+                f"🔍 CASCADE #{idx + 1}: {candles_required} candles, lookback {lookback}"
+            )
+            print("=" * 60)
 
-        # Print all raw swing lows
-        if raw_lows:
-            print("\n📉 ALL RAW SWING LOWS:")
-            for i, (idx, price) in enumerate(raw_lows, 1):
-                hours_ago = (len(df) - idx) * 0.5  # Assuming 30m candles
-                print(f"  Low #{i}: {price:.8f} at candle index {idx}")
+            if len(df) < candles_required:
+                print(
+                    f"   ⚠️ Skipping - insufficient data ({len(df)} < {candles_required})"
+                )
+                continue
 
-        # Use Swing Subsequence algorithm
-        print("\n🔍 SWING SUBSEQUENCE ANALYSIS:")
-        # Get subsequence parameters from config
-        subsequence_threshold_pct = self.config["redis"].get("subsequence_threshold_pct", 50.0)
-        min_swings_required = self.config["redis"].get("min_swings_required", 3)
-        result = analyze_market_structure(
-            df,
-            lookback=self.swing_point_lookback,
-            subsequence_threshold_pct=subsequence_threshold_pct,
-            min_swings_required=min_swings_required,
-        )
+            # Use only the required candles for this cascade level
+            cascade_df = df.tail(candles_required).copy()
 
-        direction = result["direction"]
-        reason = result.get("reason", "")
-        lis_highs_length = result.get("lis_highs_length", 0)
-        lds_highs_length = result.get("lds_highs_length", 0)
-        lis_lows_length = result.get("lis_lows_length", 0)
-        lds_lows_length = result.get("lds_lows_length", 0)
-        highs_threshold = result.get("highs_threshold", 0)
-        lows_threshold = result.get("lows_threshold", 0)
-        lis_highs_indices = result.get("lis_highs_indices", [])
-        lds_highs_indices = result.get("lds_highs_indices", [])
-        lis_lows_indices = result.get("lis_lows_indices", [])
-        lds_lows_indices = result.get("lds_lows_indices", [])
+            # Find swing points with this lookback
+            raw_highs, raw_lows = find_swing_points(cascade_df, lookback=lookback)
+            print(f"📊 Raw swings: {len(raw_highs)} highs, {len(raw_lows)} lows")
 
-        print(f"   LIS(highs) - Higher Highs: {lis_highs_length} (threshold: {highs_threshold})")
-        print(f"   LDS(highs) - Lower Highs: {lds_highs_length} (threshold: {highs_threshold})")
-        print(f"   LIS(lows) - Higher Lows: {lis_lows_length} (threshold: {lows_threshold})")
-        print(f"   LDS(lows) - Lower Lows: {lds_lows_length} (threshold: {lows_threshold})")
-        print(f"   Subsequence threshold: {subsequence_threshold_pct}%")
+            if len(raw_highs) < 2 or len(raw_lows) < 2:
+                print("   ⚠️ Insufficient swing points, trying next config...")
+                continue
 
-        # Show the subsequence indices
-        if lis_highs_indices:
-            lis_prices = [raw_highs[i][1] for i in lis_highs_indices if i < len(raw_highs)]
-            print(f"   LIS(highs) indices: {lis_highs_indices} → prices: {[f'{p:.6f}' for p in lis_prices]}")
-        if lds_highs_indices:
-            lds_prices = [raw_highs[i][1] for i in lds_highs_indices if i < len(raw_highs)]
-            print(f"   LDS(highs) indices: {lds_highs_indices} → prices: {[f'{p:.6f}' for p in lds_prices]}")
-        if lis_lows_indices:
-            lis_prices = [raw_lows[i][1] for i in lis_lows_indices if i < len(raw_lows)]
-            print(f"   LIS(lows) indices: {lis_lows_indices} → prices: {[f'{p:.6f}' for p in lis_prices]}")
-        if lds_lows_indices:
-            lds_prices = [raw_lows[i][1] for i in lds_lows_indices if i < len(raw_lows)]
-            print(f"   LDS(lows) indices: {lds_lows_indices} → prices: {[f'{p:.6f}' for p in lds_prices]}")
+            # Print raw swing points
+            if raw_highs:
+                print("\n📈 RAW SWING HIGHS:")
+                for i, (idx_val, price) in enumerate(raw_highs, 1):
+                    print(f"  High #{i}: {price:.8f} at candle index {idx_val}")
 
-        # Show tiebreaker info if used
-        used_tiebreaker = result.get("used_tiebreaker", False)
-        delta_highs = result.get("delta_highs", 0.0)
-        delta_lows = result.get("delta_lows", 0.0)
-        if used_tiebreaker:
-            print(f"\n   🔄 TIEBREAKER USED (both LIS and LDS valid):")
-            print(f"      delta_highs = {delta_highs:+.6f} ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})")
-            print(f"      delta_lows = {delta_lows:+.6f} ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})")
+            if raw_lows:
+                print("\n📉 RAW SWING LOWS:")
+                for i, (idx_val, price) in enumerate(raw_lows, 1):
+                    print(f"  Low #{i}: {price:.8f} at candle index {idx_val}")
 
-        print("\n📊 MARKET CLASSIFICATION:")
+            # Use Swing Subsequence algorithm
+            print("\n🔍 SWING SUBSEQUENCE ANALYSIS:")
+            result = analyze_market_structure(
+                cascade_df,
+                lookback=lookback,
+                subsequence_threshold_pct=self.subsequence_threshold_pct,
+                min_swings_required=self.min_swings_required,
+            )
+
+            direction = result["direction"]
+            lis_highs_length = result.get("lis_highs_length", 0)
+            lds_highs_length = result.get("lds_highs_length", 0)
+            lis_lows_length = result.get("lis_lows_length", 0)
+            lds_lows_length = result.get("lds_lows_length", 0)
+            highs_threshold = result.get("highs_threshold", 0)
+            lows_threshold = result.get("lows_threshold", 0)
+            lis_highs_indices = result.get("lis_highs_indices", [])
+            lds_highs_indices = result.get("lds_highs_indices", [])
+            lis_lows_indices = result.get("lis_lows_indices", [])
+            lds_lows_indices = result.get("lds_lows_indices", [])
+
+            print(
+                f"   LIS(highs) - Higher Highs: {lis_highs_length} (threshold: {highs_threshold})"
+            )
+            print(
+                f"   LDS(highs) - Lower Highs: {lds_highs_length} (threshold: {highs_threshold})"
+            )
+            print(
+                f"   LIS(lows) - Higher Lows: {lis_lows_length} (threshold: {lows_threshold})"
+            )
+            print(
+                f"   LDS(lows) - Lower Lows: {lds_lows_length} (threshold: {lows_threshold})"
+            )
+            print(f"   Subsequence threshold: {self.subsequence_threshold_pct}%")
+
+            # Show the subsequence indices
+            if lis_highs_indices:
+                lis_prices = [
+                    raw_highs[i][1] for i in lis_highs_indices if i < len(raw_highs)
+                ]
+                print(
+                    f"   LIS(highs) indices: {lis_highs_indices} → prices: {[f'{p:.6f}' for p in lis_prices]}"
+                )
+            if lds_highs_indices:
+                lds_prices = [
+                    raw_highs[i][1] for i in lds_highs_indices if i < len(raw_highs)
+                ]
+                print(
+                    f"   LDS(highs) indices: {lds_highs_indices} → prices: {[f'{p:.6f}' for p in lds_prices]}"
+                )
+            if lis_lows_indices:
+                lis_prices = [
+                    raw_lows[i][1] for i in lis_lows_indices if i < len(raw_lows)
+                ]
+                print(
+                    f"   LIS(lows) indices: {lis_lows_indices} → prices: {[f'{p:.6f}' for p in lis_prices]}"
+                )
+            if lds_lows_indices:
+                lds_prices = [
+                    raw_lows[i][1] for i in lds_lows_indices if i < len(raw_lows)
+                ]
+                print(
+                    f"   LDS(lows) indices: {lds_lows_indices} → prices: {[f'{p:.6f}' for p in lds_prices]}"
+                )
+
+            # Show tiebreaker info if used
+            used_tiebreaker = result.get("used_tiebreaker", False)
+            delta_highs = result.get("delta_highs", 0.0)
+            delta_lows = result.get("delta_lows", 0.0)
+            if used_tiebreaker:
+                print("\n   🔄 TIEBREAKER USED (both LIS and LDS valid):")
+                print(
+                    f"      delta_highs = {delta_highs:+.6f} ({'↑' if delta_highs > 0 else '↓' if delta_highs < 0 else '→'})"
+                )
+                print(
+                    f"      delta_lows = {delta_lows:+.6f} ({'↑' if delta_lows > 0 else '↓' if delta_lows < 0 else '→'})"
+                )
+
+            print(f"\n   CASCADE #{idx + 1} RESULT: {direction.upper()}")
+
+            # If we found a clear direction, use it and stop
+            if direction in ("bullish", "bearish"):
+                final_direction = direction
+                final_raw_highs = raw_highs
+                final_raw_lows = raw_lows
+                final_result = result
+                used_config = cascade_config
+                print(
+                    f"\n   ✅ CASCADE SUCCESS: Found {direction.upper()} using [{candles_required}, {lookback}]"
+                )
+                break
+            else:
+                # Keep this ranged result but continue trying
+                if idx == len(self.direction_cascade) - 1:
+                    final_direction = direction
+                    final_raw_highs = raw_highs
+                    final_raw_lows = raw_lows
+                    final_result = result
+                    used_config = cascade_config
+                    print("\n   ⚠️ CASCADE COMPLETE: All configs returned RANGED")
+
+        # Final classification
+        print("\n" + "=" * 60)
+        print(f"📊 FINAL MARKET CLASSIFICATION (config: {used_config}):")
 
         # Log classification reason and filter swings based on direction
-        if direction == "bullish":
-            print(f"   ✅ BULLISH ({reason})")
+        if final_direction == "bullish":
+            print(f"   ✅ BULLISH ({final_result.get('reason', '')})")
             criteria_type = "bullish"
-            # Filter using bullish criteria: HH + unbroken lows (HL)
             filtered_highs, filtered_lows = apply_bullish_criteria(
-                df, raw_highs, raw_lows
+                df.tail(used_config[0]) if used_config else df,
+                final_raw_highs,
+                final_raw_lows,
             )
+            final_filtered_highs = filtered_highs
+            final_filtered_lows = filtered_lows
             print("\n📊 Filtered swings (bullish criteria):")
             print(f"   Higher Highs: {len(filtered_highs)}")
             print(f"   Higher Lows (unbroken): {len(filtered_lows)}")
 
-        elif direction == "bearish":
-            print(f"   ✅ BEARISH ({reason})")
+        elif final_direction == "bearish":
+            print(f"   ✅ BEARISH ({final_result.get('reason', '')})")
             criteria_type = "bearish"
-            # Filter using bearish criteria: unbroken highs (LH) + LL
             filtered_highs, filtered_lows = apply_bearish_criteria(
-                df, raw_highs, raw_lows
+                df.tail(used_config[0]) if used_config else df,
+                final_raw_highs,
+                final_raw_lows,
             )
+            final_filtered_highs = filtered_highs
+            final_filtered_lows = filtered_lows
             print("\n📊 Filtered swings (bearish criteria):")
             print(f"   Lower Highs (unbroken): {len(filtered_highs)}")
             print(f"   Lower Lows: {len(filtered_lows)}")
 
         else:  # ranged
-            print(f"   ⚠️ RANGED ({reason})")
+            print(f"   ⚠️ RANGED ({final_result.get('reason', 'no config succeeded')})")
             criteria_type = "ranged"
-            # For ranged markets, use raw swings
-            filtered_highs = raw_highs
-            filtered_lows = raw_lows
+            final_filtered_highs = final_raw_highs
+            final_filtered_lows = final_raw_lows
             print(
-                f"\n📊 Using raw swings (ranged): {len(filtered_highs)} highs, {len(filtered_lows)} lows"
+                f"\n📊 Using raw swings (ranged): {len(final_filtered_highs)} highs, {len(final_filtered_lows)} lows"
             )
+
+        # Use final values for the rest of the function
+        raw_highs = final_raw_highs
+        raw_lows = final_raw_lows
+        filtered_highs = final_filtered_highs
+        filtered_lows = final_filtered_lows
+        direction = final_direction
 
         # Print valid swing highs and lows based on selected criteria
         if filtered_highs:
@@ -370,10 +456,14 @@ class DirectionValidator:
         return bearish_highs, bearish_lows
 
     def _filter_swings_by_structure(
-        self, df: pd.DataFrame, symbol: str, direction: str = "bullish"
+        self,
+        df: pd.DataFrame,
+        symbol: str,
+        direction: str = "bullish",
+        lookback: int = 3,
     ) -> tuple:
         """Filter swings using direction-specific logic like Service B."""
-        swing_highs, swing_lows = self._find_swing_points(df)
+        swing_highs, swing_lows = self._find_swing_points(df, lookback=lookback)
 
         filtered_highs = []
         filtered_lows = []
@@ -428,10 +518,9 @@ class DirectionValidator:
 
         return filtered_highs, filtered_lows
 
-    def _find_swing_points(self, df: pd.DataFrame, lookback: int | None = None) -> tuple:
+    def _find_swing_points(self, df: pd.DataFrame, lookback: int = 3) -> tuple:
         """Find swing highs and swing lows (uses core module)."""
-        effective_lookback = lookback if lookback is not None else self.swing_point_lookback
-        return find_swing_points(df, int(effective_lookback))
+        return find_swing_points(df, int(lookback))
 
     async def validate_symbol(
         self,
@@ -451,15 +540,19 @@ class DirectionValidator:
         print("=" * 80)
 
         try:
-            # Fetch candle data - use configured number of candles for validation
-            validation_candles = self.config["redis"]["validation_candles"]
+            # Fetch candle data - use max from cascade configuration
+            max_candles = (
+                max(cfg[0] for cfg in self.direction_cascade)
+                if self.direction_cascade
+                else 120
+            )
             print(
-                f"📡 Fetching {timeframe} candle data for {symbol} ({validation_candles} candles)..."
+                f"📡 Fetching {timeframe} candle data for {symbol} (max: {max_candles} candles)..."
             )
             df = await self.api.get_klines(
                 pair=symbol,
                 interval=timeframe,
-                limit=validation_candles,
+                limit=max_candles,
             )
 
             if df is None or len(df) == 0:
@@ -468,7 +561,7 @@ class DirectionValidator:
 
             print(f"✅ Received {len(df)} candles")
 
-            # Manual analysis for validation
+            # Manual analysis for validation (uses cascading detection)
             manual_direction = self._analyze_market_structure_manual(
                 df, symbol, timeframe, limit
             )
@@ -476,8 +569,11 @@ class DirectionValidator:
             # Service analysis (using same logic as updated Service A)
             print("\n🔧 Testing DirectionService logic...")
 
-            # Use the same bullish/bearish criteria comparison as Service A
-            raw_highs, raw_lows = self._find_swing_points(df)
+            # Use first cascade config's lookback for raw swing detection
+            first_lookback = (
+                self.direction_cascade[0][1] if self.direction_cascade else 5
+            )
+            raw_highs, raw_lows = self._find_swing_points(df, lookback=first_lookback)
 
             # Apply bullish criteria
             bullish_highs, bullish_lows = self._apply_bullish_criteria(

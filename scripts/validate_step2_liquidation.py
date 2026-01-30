@@ -86,9 +86,17 @@ class LiquidationValidator:
             "ranged_max_resistance_zones", 3
         )
         self.ranged_max_support_zones = redis_config.get("ranged_max_support_zones", 3)
-        
-        # Swing point detection configuration
-        self.swing_point_lookback = redis_config.get("swing_point_lookback", 3)
+
+        # Get swing point lookback from cascade configuration (use first config)
+        direction_cascade = redis_config.get(
+            "direction_detection_cascade", [[120, 5], [70, 3], [30, 3]]
+        )
+        # Use first cascade config's lookback for liquidation zone detection
+        self.swing_point_lookback = direction_cascade[0][1] if direction_cascade else 5
+        # Use max candles from cascade for data fetching
+        self.max_candles = (
+            max(cfg[0] for cfg in direction_cascade) if direction_cascade else 120
+        )
 
         # Store precision for symbols (will be calculated as needed)
         self._precision_cache = {}
@@ -842,7 +850,9 @@ class LiquidationValidator:
         self, df: pd.DataFrame, direction: str = "bullish", lookback: int | None = None
     ) -> tuple:
         """Find swing highs and swing lows (uses core module)."""
-        effective_lookback = lookback if lookback is not None else self.swing_point_lookback
+        effective_lookback = (
+            lookback if lookback is not None else self.swing_point_lookback
+        )
         return find_swing_points(df, int(effective_lookback))
 
     async def _get_direction_data(self, symbol: str) -> dict | None:
@@ -977,15 +987,14 @@ class LiquidationValidator:
                 print("🔄 Ranged direction - analyzing swing levels as POI zones")
                 # Continue with analysis - swing levels become POI zones
 
-            # Fetch candle data - use configured number of candles for liquidation analysis
-            validation_candles = self.config["redis"]["validation_candles"]
+            # Fetch candle data - use max candles from cascade for liquidation analysis
             print(
-                f"\n📡 Fetching latest {self.timeframe} candle data for {symbol} ({validation_candles} candles)..."
+                f"\n📡 Fetching latest {self.timeframe} candle data for {symbol} ({self.max_candles} candles)..."
             )
             df = await self.api.get_klines(
                 pair=symbol,
                 interval=self.timeframe,
-                limit=validation_candles,  # Use configured number of candles for liquidation zone analysis
+                limit=self.max_candles,  # Use max candles from cascade for liquidation zone analysis
             )
 
             if df is None or len(df) == 0:

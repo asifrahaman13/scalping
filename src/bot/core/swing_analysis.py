@@ -267,82 +267,82 @@ def count_swing_patterns(
 def find_longest_increasing_subsequence(values: List[float]) -> List[int]:
     """
     Find the Longest Increasing Subsequence (LIS) in a list of values.
-    
+
     Uses dynamic programming with binary search for O(n log n) complexity.
-    
+
     Args:
         values: List of numeric values
-        
+
     Returns:
         List of indices that form the longest increasing subsequence
     """
     if not values:
         return []
-    
+
     n = len(values)
     # dp[i] = length of LIS ending at index i
     dp = [1] * n
     # parent[i] = previous index in the LIS ending at i
     parent = [-1] * n
-    
+
     for i in range(1, n):
         for j in range(i):
             if values[j] < values[i] and dp[j] + 1 > dp[i]:
                 dp[i] = dp[j] + 1
                 parent[i] = j
-    
+
     # Find the index with maximum LIS length
     max_length = max(dp)
     max_idx = dp.index(max_length)
-    
+
     # Reconstruct the subsequence indices
     result = []
     idx = max_idx
     while idx != -1:
         result.append(idx)
         idx = parent[idx]
-    
+
     return list(reversed(result))
 
 
 def find_longest_decreasing_subsequence(values: List[float]) -> List[int]:
     """
     Find the Longest Decreasing Subsequence (LDS) in a list of values.
-    
+
     Uses dynamic programming with O(n^2) complexity.
-    
+
     Args:
         values: List of numeric values
-        
+
     Returns:
         List of indices that form the longest decreasing subsequence
     """
     if not values:
         return []
-    
+
     n = len(values)
     # dp[i] = length of LDS ending at index i
     dp = [1] * n
     # parent[i] = previous index in the LDS ending at i
     parent = [-1] * n
-    
+
     for i in range(1, n):
         for j in range(i):
             if values[j] > values[i] and dp[j] + 1 > dp[i]:
                 dp[i] = dp[j] + 1
                 parent[i] = j
-    
+
     # Find the index with maximum LDS length
     max_length = max(dp)
     max_idx = dp.index(max_length)
-    
+
     # Reconstruct the subsequence indices
     result = []
     idx = max_idx
     while idx != -1:
         result.append(idx)
         idx = parent[idx]
-    
+
     return list(reversed(result))
 
 
@@ -433,7 +433,7 @@ def analyze_market_structure(
     is_bullish = (
         lis_highs_length >= highs_threshold and lis_lows_length >= lows_threshold
     )
-    
+
     # BEARISH: Lower Highs (LDS in highs) + Lower Lows (LDS in lows)
     is_bearish = (
         lds_highs_length >= highs_threshold and lds_lows_length >= lows_threshold
@@ -444,7 +444,7 @@ def analyze_market_structure(
     last_high_price = swing_highs[-1][1]
     first_low_price = swing_lows[0][1]
     last_low_price = swing_lows[-1][1]
-    
+
     delta_highs = last_high_price - first_high_price
     delta_lows = last_low_price - first_low_price
     used_tiebreaker = False
@@ -469,7 +469,7 @@ def analyze_market_structure(
         lows_increasing = delta_lows > 0
         highs_decreasing = delta_highs < 0
         lows_decreasing = delta_lows < 0
-        
+
         if highs_increasing and lows_increasing:
             direction = "bullish"
             reason = (

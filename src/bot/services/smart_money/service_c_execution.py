@@ -470,7 +470,9 @@ class ExecutionService:
             # For bullish reversal at a SUPPORT zone [poi_low, poi_high]:
             # - Candle A's low must be within or touch the zone area
             # - Zone overlaps with candle's lower portion
-            zone_touches_candle = candle_a["low"] <= poi_high and candle_a["high"] >= poi_low
+            zone_touches_candle = (
+                candle_a["low"] <= poi_high and candle_a["high"] >= poi_low
+            )
             if not zone_touches_candle:
                 self.logger.debug(
                     f"[{symbol}] Pattern FAILED at Step 1b (Zone Overlap, bullish): "
@@ -626,7 +628,9 @@ class ExecutionService:
             # For bearish reversal at a RESISTANCE zone [poi_low, poi_high]:
             # - Candle A's high must be within or touch the zone area
             # - Zone overlaps with candle's upper portion
-            zone_touches_candle = candle_a["low"] <= poi_high and candle_a["high"] >= poi_low
+            zone_touches_candle = (
+                candle_a["low"] <= poi_high and candle_a["high"] >= poi_low
+            )
             if not zone_touches_candle:
                 self.logger.debug(
                     f"[{symbol}] Pattern FAILED at Step 1b (Zone Overlap, bearish): "
@@ -1202,7 +1206,11 @@ class ExecutionService:
             # Min SL distance check: skip noisy trades with SL too close to entry
             final_distance_pct = (sl_distance / entry_price) * 100
             min_sl_pct = self.adaptive_tp_min_sl_distance_pct
-            if min_sl_pct is not None and min_sl_pct > 0 and final_distance_pct < min_sl_pct:
+            if (
+                min_sl_pct is not None
+                and min_sl_pct > 0
+                and final_distance_pct < min_sl_pct
+            ):
                 self.logger.info(
                     f"⏭️ [{symbol}] SKIPPING: SL distance {final_distance_pct:.3f}% < min {min_sl_pct:.3f}% (noisy trade)"
                 )

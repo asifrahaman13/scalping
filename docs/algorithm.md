@@ -98,7 +98,7 @@ def find_swing_points(df, lookback=3):
     
     Parameters:
         df: DataFrame with columns ['open', 'high', 'low', 'close', 'volume']
-        lookback: Number of candles to check on each side (configurable via redis.swing_point_lookback)
+        lookback: Number of candles to check on each side (from direction_detection_cascade)
     
     Returns:
         Tuple of (swing_highs, swing_lows)
@@ -190,7 +190,7 @@ Instead of calculating slopes or deltas, this algorithm analyzes the **structure
 ├────────────────────────────────────────────────────────────────────────────────┤
 │                                                                                │
 │   Input: N candles of configurable timeframe data (configured via              │
-│          redis.validation_candles and redis.analysis_timeframe)              │
+│          redis.direction_detection_cascade and redis.analysis_timeframe)     │
 │   Output: List of swing_highs, List of swing_lows                              │
 │                                                                                │
 │   swing_highs = [(idx1, price1), (idx2, price2), ...]                          │
@@ -278,11 +278,35 @@ With 6 highs and 6 lows, threshold = 3 (50% of 6):
 
 | Parameter | Config Path | Default | Description |
 |-----------|-------------|---------|-------------|
-| `swing_point_lookback` | `redis.swing_point_lookback` | 5 | Candles to check on each side for swing detection |
+| `direction_detection_cascade` | `redis.direction_detection_cascade` | `[[120, 5], [70, 3], [30, 3]]` | List of `[candles, lookback]` configs to try in sequence |
 | `min_swings_required` | `redis.min_swings_required` | 3 | Min swing highs AND lows required for direction analysis |
 | `subsequence_threshold_pct` | `redis.subsequence_threshold_pct` | 50.0 | Min % of swings that must form LIS/LDS for trend |
-| `validation_candles` | `redis.validation_candles` | 70 | Number of candles to analyze |
 | `analysis_timeframe` | `redis.analysis_timeframe` | "4h" | Timeframe for market structure analysis |
+
+#### Cascading Direction Detection
+
+The system uses a **cascading approach** to determine market direction:
+
+1. **First**: Try 120 candles with lookback 5 (widest view)
+2. **Second**: If ranged, try 70 candles with lookback 3 (medium view)
+3. **Third**: If still ranged, try 30 candles with lookback 3 (narrow view)
+
+This ensures the system can detect trends at different scales. A market may appear ranged on the 120-candle view but show a clear trend on the 30-candle view.
+
+```text
+┌─────────────────────────────────────────────────────────────┐
+│  CASCADE #1: 120 candles, lookback 5                        │
+│  ├─ Found BULLISH/BEARISH? → Use this result, STOP          │
+│  └─ Found RANGED? → Continue to next cascade                │
+├─────────────────────────────────────────────────────────────┤
+│  CASCADE #2: 70 candles, lookback 3                         │
+│  ├─ Found BULLISH/BEARISH? → Use this result, STOP          │
+│  └─ Found RANGED? → Continue to next cascade                │
+├─────────────────────────────────────────────────────────────┤
+│  CASCADE #3: 30 candles, lookback 3                         │
+│  └─ Use this result (BULLISH/BEARISH/RANGED)                │
+└─────────────────────────────────────────────────────────────┘
+```
 
 #### Why Swing Subsequence?
 
@@ -1763,12 +1787,18 @@ All shared analysis logic resides in `src/bot/core/`:
 ```yaml
 redis:
   analysis_timeframe: "4h"           # Timeframe for market structure analysis (configurable)
-  swing_point_lookback: 5            # Candles to check on each side for swing detection (configurable)
+  
+  # Cascading Direction Detection - tries multiple configs until direction found
+  # Each entry: [validation_candles, swing_point_lookback]
+  direction_detection_cascade:
+    - [120, 5]  # First: 120 candles, lookback 5 (widest view)
+    - [70, 3]   # Second: 70 candles, lookback 3 (medium view)
+    - [30, 3]   # Third: 30 candles, lookback 3 (narrow view)
+  
   min_swings_required: 3             # Minimum swing highs AND lows required for direction analysis
   subsequence_threshold_pct: 50.0    # Min % of swings that must form LIS/LDS for trend
   # BULLISH = LIS(highs) >= threshold AND LIS(lows) >= threshold
   # BEARISH = LDS(highs) >= threshold AND LDS(lows) >= threshold
-  validation_candles: 70             # Number of candles to analyze (configurable)
   analysis_interval_seconds: 600     # Service A & B execution interval (configurable)
   execution_interval_seconds: 180    # Service C execution interval (configurable)
   direction_ttl: 30000               # TTL for direction data in seconds (configurable)
