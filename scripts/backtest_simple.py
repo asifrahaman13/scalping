@@ -185,6 +185,10 @@ class SimpleBacktester:
         smc_config = self._raw_config.get("strategy", {}).get("smart_money_execution", {})
         self._trade_amount_usdt = smc_config.get("trade_amount_usdt", 30.0)
 
+        # Trading fee (for PnL calculation)
+        risk_config = self._raw_config.get("risk_management", {})
+        self._trading_fee_pct = risk_config.get("trading_fee_percent", 0.12)
+
         # Ranged market zone limits
         redis_config = self._raw_config.get("redis", {})
         self._ranged_max_resistance = redis_config.get("ranged_max_resistance_zones", 1)
@@ -198,6 +202,7 @@ class SimpleBacktester:
         print(f"   4H Candles: {self._candles_4h}")
         print(f"   15M Candles: {self._candles_15m}")
         print(f"   Trade Amount: ${self._trade_amount_usdt}")
+        print(f"   Trading Fee: {self._trading_fee_pct}% per trade")
         print(f"   Symbols: {len(self._symbols)}")
         print("\n📋 DIRECTION CONFIG (from Service A):")
         print(f"   Cascade Configs: {self._dir_config.direction_cascade}")
@@ -492,12 +497,14 @@ class SimpleBacktester:
                         active_trade["exit_time"] = pd.Timestamp(str(df_15m.index[idx])).to_pydatetime()
                         active_trade["candles_checked"] = idx - active_trade["entry_idx"]
 
-                        # Calculate PnL
+                        # Calculate PnL (with trading fees deducted)
                         entry = active_trade["entry_price"]
                         exit_p = active_trade["exit_price"]
-                        pnl_pct = ((exit_p - entry) / entry * 100) if trade_dir == "long" else ((entry - exit_p) / entry * 100)
+                        gross_pnl_pct = ((exit_p - entry) / entry * 100) if trade_dir == "long" else ((entry - exit_p) / entry * 100)
                         if active_trade["status"] == "loss":
-                            pnl_pct = -abs(pnl_pct)
+                            gross_pnl_pct = -abs(gross_pnl_pct)
+                        # Deduct trading fee from PnL
+                        pnl_pct = gross_pnl_pct - self._trading_fee_pct
                         active_trade["pnl_pct"] = pnl_pct
                         active_trade["pnl_usdt"] = pnl_pct / 100 * self._trade_amount_usdt
 
@@ -631,7 +638,7 @@ class SimpleBacktester:
         self._export_to_excel(all_trades)
 
     def _export_to_excel(self, trades: List[Trade]) -> None:
-        """Export trades to Excel with timestamps for manual validation."""
+        """Export trades to Excel with multiple sheets."""
         if not trades:
             return
 
@@ -646,9 +653,10 @@ class SimpleBacktester:
                 dt = pytz.utc.localize(dt)
             return dt.astimezone(ist).strftime("%Y-%m-%d %H:%M IST")
 
-        rows = []
+        # Sheet 1: Trade Details
+        trade_rows = []
         for t in trades:
-            rows.append({
+            trade_rows.append({
                 "Symbol": t.symbol,
                 "Entry Time (IST)": format_time(t.entry_time),
                 "Direction": t.direction.upper(),
@@ -671,19 +679,114 @@ class SimpleBacktester:
                 "PnL%": f"{t.pnl_pct:+.2f}%" if t.status != "open" else "",
                 "PnL$": f"${t.pnl_usdt:+.2f}" if t.status != "open" else "",
             })
+        df_trades = pd.DataFrame(trade_rows)
 
-        df = pd.DataFrame(rows)
+        # Sheet 2: Per-Symbol Statistics
+        symbols = set(t.symbol for t in trades)
+        symbol_rows = []
+        for sym in sorted(symbols):
+            sym_trades = [t for t in trades if t.symbol == sym]
+            closed = [t for t in sym_trades if t.status in ("win", "loss")]
+            wins = len([t for t in closed if t.status == "win"])
+            losses = len([t for t in closed if t.status == "loss"])
+            open_count = len([t for t in sym_trades if t.status == "open"])
+            total_pnl = sum(t.pnl_usdt for t in closed)
+            total_pnl_pct = sum(t.pnl_pct for t in closed)
+            win_rate = (wins / len(closed) * 100) if closed else 0
+            market_dir = sym_trades[0].market_direction if sym_trades else "unknown"
+
+            symbol_rows.append({
+                "Symbol": sym,
+                "Market Direction": market_dir.upper(),
+                "Total Trades": len(sym_trades),
+                "Closed": len(closed),
+                "Open": open_count,
+                "Wins": wins,
+                "Losses": losses,
+                "Win Rate": f"{win_rate:.1f}%",
+                "Net PnL%": f"{total_pnl_pct:+.2f}%",
+                "Net PnL$": f"${total_pnl:+.2f}",
+                "Avg PnL/Trade": f"${total_pnl / len(closed):.2f}" if closed else "$0.00",
+            })
+        df_symbols = pd.DataFrame(symbol_rows)
+
+        # Sheet 3: Overall Summary
+        closed_trades = [t for t in trades if t.status in ("win", "loss")]
+        total_wins = len([t for t in closed_trades if t.status == "win"])
+        total_losses = len([t for t in closed_trades if t.status == "loss"])
+        total_open = len([t for t in trades if t.status == "open"])
+        net_pnl = sum(t.pnl_usdt for t in closed_trades)
+        net_pnl_pct = sum(t.pnl_pct for t in closed_trades)
+        win_rate = (total_wins / len(closed_trades) * 100) if closed_trades else 0
+
+        # By pattern type
+        swing_trades = [t for t in closed_trades if t.pattern_type == "swing_point"]
+        breakout_trades = [t for t in closed_trades if t.pattern_type == "breakout_candle"]
+
+        # By market direction
+        bullish_trades = [t for t in closed_trades if t.market_direction == "bullish"]
+        bearish_trades = [t for t in closed_trades if t.market_direction == "bearish"]
+        ranged_trades = [t for t in closed_trades if t.market_direction == "ranged"]
+
+        def calc_stats(trade_list: List[Trade]) -> Tuple[int, int, float, float]:
+            if not trade_list:
+                return 0, 0, 0.0, 0.0
+            wins = len([t for t in trade_list if t.status == "win"])
+            wr = (wins / len(trade_list) * 100) if trade_list else 0
+            pnl = sum(t.pnl_usdt for t in trade_list)
+            return len(trade_list), wins, wr, pnl
+
+        summary_rows = [
+            {"Metric": "OVERALL STATISTICS", "Value": ""},
+            {"Metric": "Total Trades", "Value": len(trades)},
+            {"Metric": "Closed Trades", "Value": len(closed_trades)},
+            {"Metric": "Open Trades", "Value": total_open},
+            {"Metric": "Wins", "Value": total_wins},
+            {"Metric": "Losses", "Value": total_losses},
+            {"Metric": "Win Rate", "Value": f"{win_rate:.1f}%"},
+            {"Metric": "Net PnL%", "Value": f"{net_pnl_pct:+.2f}%"},
+            {"Metric": "Net PnL$", "Value": f"${net_pnl:+.2f}"},
+            {"Metric": "Avg PnL/Trade", "Value": f"${net_pnl / len(closed_trades):.2f}" if closed_trades else "$0.00"},
+            {"Metric": "", "Value": ""},
+            {"Metric": "BY PATTERN TYPE", "Value": ""},
+        ]
+
+        for name, tlist in [("Swing Point", swing_trades), ("Breakout Candle", breakout_trades)]:
+            cnt, wins, wr, pnl = calc_stats(tlist)
+            if cnt > 0:
+                summary_rows.append({"Metric": f"  {name} - Trades", "Value": cnt})
+                summary_rows.append({"Metric": f"  {name} - Win Rate", "Value": f"{wr:.1f}%"})
+                summary_rows.append({"Metric": f"  {name} - PnL$", "Value": f"${pnl:+.2f}"})
+
+        summary_rows.append({"Metric": "", "Value": ""})
+        summary_rows.append({"Metric": "BY MARKET DIRECTION", "Value": ""})
+
+        for name, tlist in [("Bullish", bullish_trades), ("Bearish", bearish_trades), ("Ranged", ranged_trades)]:
+            cnt, wins, wr, pnl = calc_stats(tlist)
+            if cnt > 0:
+                summary_rows.append({"Metric": f"  {name} - Trades", "Value": cnt})
+                summary_rows.append({"Metric": f"  {name} - Win Rate", "Value": f"{wr:.1f}%"})
+                summary_rows.append({"Metric": f"  {name} - PnL$", "Value": f"${pnl:+.2f}"})
+
+        df_summary = pd.DataFrame(summary_rows)
+
+        # Write to Excel with multiple sheets
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = project_root / "logs" / f"backtest_{timestamp}.xlsx"
         (project_root / "logs").mkdir(exist_ok=True)
 
         try:
-            df.to_excel(filepath, index=False)
+            with pd.ExcelWriter(filepath, engine="openpyxl") as writer:
+                df_trades.to_excel(writer, sheet_name="Trades", index=False)
+                df_symbols.to_excel(writer, sheet_name="Per Symbol", index=False)
+                df_summary.to_excel(writer, sheet_name="Summary", index=False)
+
             print(f"\n📄 Exported: {filepath}")
+            print("   Sheets: Trades, Per Symbol, Summary")
         except Exception:
             csv_path = project_root / "logs" / f"backtest_{timestamp}.csv"
-            df.to_csv(csv_path, index=False)
-            print(f"\n📄 Exported (CSV): {csv_path}")
+            df_trades.to_csv(csv_path, index=False)
+            print(f"\n📄 Exported (CSV, trades only): {csv_path}")
 
 
 # =============================================================================
