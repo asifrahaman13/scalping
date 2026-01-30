@@ -83,7 +83,7 @@ risk_management:
   # ---------------------------------------------------------------------------
   adaptive_tp_multiplier:
     # Shared clamp for all patterns (in %). If SL distance > cap, SL is moved closer to exactly cap%.
-    max_sl_distance_pct_cap: 2.0
+    max_sl_distance_pct_cap: 5.0
     
     # Minimum SL distance (in %). Trades with SL distance below this threshold are SKIPPED as noisy.
     # Example: 0.3 means SL must be at least 0.3% away from entry to be a valid trade.
