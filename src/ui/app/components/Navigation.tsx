@@ -18,6 +18,12 @@ export default function Navigation() {
       href: '/trades',
       icon: '📋',
       description: 'Trade History'
+    },
+    {
+      name: 'Directions',
+      href: '/directions',
+      icon: '🧭',
+      description: 'Market Bias'
     }
   ];
 
