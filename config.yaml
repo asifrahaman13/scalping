@@ -208,6 +208,17 @@ strategy:
     # - "liquidity_zone": SL behind the POI zone (below zone_low for longs, above zone_high for shorts)
     sl_buffer_percent: 0.001  # 0.1% extra buffer distance from SL level
 
+    # Order Type Configuration
+    order_type: "limit"  # "market" or "limit"
+    # - "market": Execute immediately at current price
+    # - "limit": Place limit order at calculated entry price based on pattern
+    
+    # Limit Order Entry Price Settings (only used when order_type is "limit")
+    # Entry price is calculated as a percentage into the pattern candle's body
+    limit_entry_displacement_pct: 0.60  # 60% into displacement candle body
+    limit_entry_swing_point_pct: 0.50   # 50% into candle next to Candle A
+    limit_entry_breakout_pct: 0.50      # 50% into breakout candle body
+
 execution:
   limit_price_min_buffer_pct: 0.001  # 0.1% minimum buffer for limit orders
   limit_price_max_buffer_pct: 0.002  # 0.2% maximum buffer for limit orders

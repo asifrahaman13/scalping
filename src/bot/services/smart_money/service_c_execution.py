@@ -103,6 +103,11 @@ class ExecutionConfig:
     displacement_atr_multiplier: float = 2.0
     displacement_rejection_pct: float = 0.50
     displacement_tp_multiplier: float = 1.5
+    # Order type settings
+    order_type: str = "market"  # "market" or "limit"
+    limit_entry_displacement_pct: float = 0.60
+    limit_entry_swing_point_pct: float = 0.50
+    limit_entry_breakout_pct: float = 0.50
 
 
 @dataclass
@@ -315,6 +320,11 @@ class ExecutionService(ExecutionServiceInterface):
             displacement_atr_multiplier=float(smc_config.get("displacement_atr_multiplier", 2.0)),
             displacement_rejection_pct=float(smc_config.get("displacement_rejection_pct", 0.50)),
             displacement_tp_multiplier=float(smc_config.get("displacement_tp_multiplier", 1.5)),
+            # Order type settings
+            order_type=smc_config.get("order_type", "market").lower(),
+            limit_entry_displacement_pct=float(smc_config.get("limit_entry_displacement_pct", 0.60)),
+            limit_entry_swing_point_pct=float(smc_config.get("limit_entry_swing_point_pct", 0.50)),
+            limit_entry_breakout_pct=float(smc_config.get("limit_entry_breakout_pct", 0.50)),
         )
 
     def _load_symbols(self) -> List[str]:
@@ -331,6 +341,7 @@ class ExecutionService(ExecutionServiceInterface):
         self._logger.info(f"   Swing Point: {'enabled' if self._config.swing_point_enabled else 'disabled'}")
         self._logger.info(f"   Breakout Candle: {'enabled' if self._config.breakout_candle_enabled else 'disabled'}")
         self._logger.info(f"   Displacement Entry: {'enabled' if self._config.displacement_entry_enabled else 'disabled'}")
+        self._logger.info(f"   Order Type: {self._config.order_type.upper()}")
         bullish = "✅" if self._config.trade_bullish_markets else "❌"
         bearish = "✅" if self._config.trade_bearish_markets else "❌"
         ranged = "✅" if self._config.trade_ranged_markets else "❌"
@@ -1096,6 +1107,128 @@ class ExecutionService(ExecutionServiceInterface):
             return None
 
     # =========================================================================
+    # Limit Order Entry Price Calculation
+    # =========================================================================
+
+    def _calculate_limit_entry_displacement(
+        self,
+        direction: str,
+        displacement_candle: Dict,
+    ) -> float:
+        """
+        Calculate limit entry price for displacement pattern.
+        
+        Entry at configured percentage into displacement candle body:
+        - Bullish (long): 60% from bottom of body (upper portion)
+        - Bearish (short): 60% from top of body (lower portion)
+        """
+        body_top = max(displacement_candle["open"], displacement_candle["close"])
+        body_bottom = min(displacement_candle["open"], displacement_candle["close"])
+        body_range = body_top - body_bottom
+        
+        pct = self._config.limit_entry_displacement_pct
+        
+        if direction == "long":
+            # For bullish: entry at upper portion (60% from bottom)
+            entry_price = body_bottom + (body_range * pct)
+        else:
+            # For bearish: entry at lower portion (60% from top = 40% from bottom)
+            entry_price = body_top - (body_range * pct)
+        
+        return entry_price
+
+    def _calculate_limit_entry_swing_point(
+        self,
+        direction: str,
+        signal_candle: Dict,
+    ) -> float:
+        """
+        Calculate limit entry price for swing point pattern.
+        
+        Entry at configured percentage into signal candle body (candle next to Candle A):
+        - Bullish (long): 50% from bottom of body
+        - Bearish (short): 50% from top of body
+        """
+        body_top = max(signal_candle["open"], signal_candle["close"])
+        body_bottom = min(signal_candle["open"], signal_candle["close"])
+        body_range = body_top - body_bottom
+        
+        pct = self._config.limit_entry_swing_point_pct
+        
+        if direction == "long":
+            # For bullish: entry at upper portion
+            entry_price = body_bottom + (body_range * pct)
+        else:
+            # For bearish: entry at lower portion
+            entry_price = body_top - (body_range * pct)
+        
+        return entry_price
+
+    def _calculate_limit_entry_breakout(
+        self,
+        direction: str,
+        breakout_candle: Dict,
+    ) -> float:
+        """
+        Calculate limit entry price for breakout candle pattern.
+        
+        Entry at configured percentage into breakout candle body:
+        - Bullish (long): 50% from bottom of body
+        - Bearish (short): 50% from top of body
+        """
+        body_top = max(breakout_candle["open"], breakout_candle["close"])
+        body_bottom = min(breakout_candle["open"], breakout_candle["close"])
+        body_range = body_top - body_bottom
+        
+        pct = self._config.limit_entry_breakout_pct
+        
+        if direction == "long":
+            # For bullish: entry at upper portion
+            entry_price = body_bottom + (body_range * pct)
+        else:
+            # For bearish: entry at lower portion
+            entry_price = body_top - (body_range * pct)
+        
+        return entry_price
+
+    def _calculate_limit_entry_price(
+        self,
+        direction: str,
+        pattern_type: str,
+        trade_data: Dict,
+    ) -> Optional[float]:
+        """
+        Calculate limit entry price based on pattern type.
+        
+        Dispatches to pattern-specific calculation methods.
+        Returns None if unable to calculate (falls back to market order).
+        """
+        try:
+            if pattern_type == "displacement":
+                # Use swing_candle (displacement candle) for entry calculation
+                swing_candle = trade_data.get("swing_candle")
+                if swing_candle:
+                    return self._calculate_limit_entry_displacement(direction, swing_candle)
+                    
+            elif pattern_type == "swing_point":
+                # Use pattern_candle (signal candle next to Candle A) for entry calculation
+                pattern_candle = trade_data.get("pattern_candle")
+                if pattern_candle:
+                    return self._calculate_limit_entry_swing_point(direction, pattern_candle)
+                    
+            elif pattern_type == "breakout_candle":
+                # Use pattern_candle (breakout candle) for entry calculation
+                pattern_candle = trade_data.get("pattern_candle")
+                if pattern_candle:
+                    return self._calculate_limit_entry_breakout(direction, pattern_candle)
+            
+            return None
+            
+        except Exception as e:
+            self._logger.error(f"Error calculating limit entry price: {e}")
+            return None
+
+    # =========================================================================
     # SL/TP Calculation (Abstracted with separate methods for each SL type)
     # =========================================================================
 
@@ -1275,16 +1408,34 @@ class ExecutionService(ExecutionServiceInterface):
     async def _execute_trade(
         self, symbol: str, trade_data: Dict, zone_data: Dict
     ) -> bool:
-        """Execute market order with SL and TP."""
+        """Execute trade with SL and TP (market or limit order based on config)."""
         try:
             direction = trade_data.get("direction")
             if not direction:
                 return False
 
-            # Get entry price
-            entry_price = await self._get_current_price(symbol)
-            if not entry_price or entry_price <= 0:
+            # Determine order type and entry price
+            use_limit_order = self._config.order_type == "limit"
+            pattern_type = trade_data.get("pattern_type", "swing_point")
+            
+            # Get current market price (needed for validation and market orders)
+            market_price = await self._get_current_price(symbol)
+            if not market_price or market_price <= 0:
                 return False
+
+            # Calculate limit entry price if using limit orders
+            if use_limit_order:
+                limit_entry_price = self._calculate_limit_entry_price(direction, pattern_type, trade_data)
+                if limit_entry_price and limit_entry_price > 0:
+                    entry_price = limit_entry_price
+                    self._logger.info(f"[{symbol}] Using LIMIT order: entry at {entry_price:.6f} (market: {market_price:.6f})")
+                else:
+                    # Fallback to market order if limit price calculation fails
+                    entry_price = market_price
+                    use_limit_order = False
+                    self._logger.warning(f"[{symbol}] Limit price calculation failed, falling back to MARKET order")
+            else:
+                entry_price = market_price
 
             # Validate direction vs entry
             zone_low = zone_data.get("low", 0)
@@ -1296,7 +1447,6 @@ class ExecutionService(ExecutionServiceInterface):
                 return False
 
             # Calculate SL/TP
-            pattern_type = trade_data.get("pattern_type", "swing_point")
             tp_override = trade_data.get("tp_multiplier_override")
             pattern_sl_price = trade_data.get("pattern_sl_price")
             force_sl_type = trade_data.get("force_sl_type")
@@ -1332,15 +1482,19 @@ class ExecutionService(ExecutionServiceInterface):
             if quantity < 0.001:
                 quantity = 0.001
 
+            # Determine order type string
+            order_type_str = "LIMIT" if use_limit_order else "MARKET"
+
             # Log trade details
             self._log_trade_details(symbol, direction, entry_price, sl_price, tp_price, sl_distance, tp_multiplier, quantity)
+            self._logger.info(f"   Order Type: {order_type_str}")
 
             # Place order
             order_result = await self._api.place_order(
                 pair=symbol,
                 price=entry_price,
                 side="buy" if direction == "long" else "sell",
-                order_type="MARKET",
+                order_type=order_type_str,
                 quantity=quantity,
                 stop_loss=sl_price,
                 take_profit=tp_price,
