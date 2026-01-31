@@ -183,13 +183,12 @@ strategy:
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
 
     # Position sizing
-    trade_amount_usdt: 1000.0  # Fixed trade amount in USDT per trade
+    trade_amount_usdt: 10.0  # Fixed trade amount in USDT per trade
     
     # Stop Loss Configuration
     sl_type: "behind_candle"  # "behind_candle" or "liquidity_zone"
-    # - "behind_candle": Swing Point SL at swing candle A high/low + buffer
+    # - "behind_candle": SL at pattern candle extreme (swing candle high/low, or prev candle for breakout)
     # - "liquidity_zone": SL behind the POI zone (below zone_low for longs, above zone_high for shorts)
-    # Note: Breakout Candle ALWAYS uses behind_candle (previous candle high/low) regardless of this setting
     sl_buffer_percent: 0.001  # 0.1% extra buffer distance from SL level
 
 execution:
@@ -271,16 +270,16 @@ market:
     # - ADAUSDT
     # - GMTUSDT
     # - XMRUSDT
-    # - 1MBABYDOGEUSDT
-    # - DASHUSDT
-    # - BNBUSDT
-    # - ATOMUSDT
-    # - FIDAUSDT
-    # - SAGAUSDT
-    # - ONTUSDT
-    # - BATUSDT
-    # - CATIUSDT
-    # - VETUSDT
+    - 1MBABYDOGEUSDT
+    - DASHUSDT
+    - BNBUSDT
+    - ATOMUSDT
+    - FIDAUSDT
+    - SAGAUSDT
+    - ONTUSDT
+    - BATUSDT
+    - CATIUSDT
+    - VETUSDT
     - NEOUSDT
     - HMSTRUSDT
     - QTUMUSDT
@@ -295,8 +294,8 @@ market:
     - RLCUSDT
     - SNXUSDT
     - CRVUSDT
-    - SUSHIUSDT
-    - STORJUSDT
+    # - SUSHIUSDT
+    # - STORJUSDT
     # - AVAXUSDT
     # - OPENUSDT
     # - ENJUSDT

@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import sys
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -528,16 +529,22 @@ class ExecutionService(ExecutionServiceInterface):
         poi_high: float,
     ) -> Optional[Dict]:
         """Check bullish swing point pattern."""
+        candle_time = str(candle_a.name)
+        
         # Step 1a: Strong wick validation
         lower_wick = min(float(candle_a["open"]), float(candle_a["close"])) - float(candle_a["low"])
         lower_wick_ratio = lower_wick / candle_range
 
         if lower_wick_ratio < self._config.strong_wick_ratio:
+            self._logger.debug(f"[{symbol}] Swing candle {candle_time}: wick ratio {lower_wick_ratio:.2f} < {self._config.strong_wick_ratio}")
             return None
 
         # Step 1b: Zone overlap
         if not (candle_a["low"] <= poi_high and candle_a["high"] >= poi_low):
+            self._logger.debug(f"[{symbol}] Swing candle {candle_time}: not in zone")
             return None
+
+        self._logger.debug(f"[{symbol}] Swing candle {candle_time}: ✓ wick ratio {lower_wick_ratio:.2f}, ✓ in zone")
 
         # Step 2: Previous candles respect
         wick_respect_level = candle_a["low"] + (lower_wick * self._config.wick_respect_ratio)
@@ -547,19 +554,23 @@ class ExecutionService(ExecutionServiceInterface):
         lookback_start = max(0, candle_a_idx - self._config.wick_respect_candles)
         for check_idx in range(lookback_start, candle_a_idx):
             if df.iloc[check_idx]["low"] < effective_level:
+                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: previous candle breached level")
                 return None
 
         # Step 3: Failed auction - subsequent candles respect
         for check_idx in range(candle_a_idx + 1, len(df)):
             if df.iloc[check_idx]["low"] < effective_level:
+                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: subsequent candle breached level")
                 return None
 
         # Step 4: Zone breakout confirmation
         latest_candle = df.iloc[-1]
         if self._config.zone_breakout_confirmation_enabled:
             if latest_candle["close"] <= poi_high:
+                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: zone breakout not confirmed")
                 return None
 
+        self._logger.info(f"[{symbol}] ✅ BULLISH SWING POINT @ {candle_time} | Low: {candle_a['low']:.6f}")
         return {
             "direction": "long",
             "pattern_sl_price": candle_a["low"],
@@ -578,16 +589,22 @@ class ExecutionService(ExecutionServiceInterface):
         poi_high: float,
     ) -> Optional[Dict]:
         """Check bearish swing point pattern."""
+        candle_time = str(candle_a.name)
+        
         # Step 1a: Strong wick validation
         upper_wick = float(candle_a["high"]) - max(float(candle_a["open"]), float(candle_a["close"]))
         upper_wick_ratio = upper_wick / candle_range
 
         if upper_wick_ratio < self._config.strong_wick_ratio:
+            self._logger.debug(f"[{symbol}] Swing candle {candle_time}: wick ratio {upper_wick_ratio:.2f} < {self._config.strong_wick_ratio}")
             return None
 
         # Step 1b: Zone overlap
         if not (candle_a["low"] <= poi_high and candle_a["high"] >= poi_low):
+            self._logger.debug(f"[{symbol}] Swing candle {candle_time}: not in zone")
             return None
+
+        self._logger.debug(f"[{symbol}] Swing candle {candle_time}: ✓ wick ratio {upper_wick_ratio:.2f}, ✓ in zone")
 
         # Step 2: Previous candles respect
         wick_respect_level = candle_a["high"] - (upper_wick * self._config.wick_respect_ratio)
@@ -597,19 +614,23 @@ class ExecutionService(ExecutionServiceInterface):
         lookback_start = max(0, candle_a_idx - self._config.wick_respect_candles)
         for check_idx in range(lookback_start, candle_a_idx):
             if df.iloc[check_idx]["high"] > effective_level:
+                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: previous candle breached level")
                 return None
 
         # Step 3: Failed auction - subsequent candles respect
         for check_idx in range(candle_a_idx + 1, len(df)):
             if df.iloc[check_idx]["high"] > effective_level:
+                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: subsequent candle breached level")
                 return None
 
         # Step 4: Zone breakout confirmation
         latest_candle = df.iloc[-1]
         if self._config.zone_breakout_confirmation_enabled:
             if latest_candle["close"] >= poi_low:
+                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: zone breakout not confirmed")
                 return None
 
+        self._logger.info(f"[{symbol}] ✅ BEARISH SWING POINT @ {candle_time} | High: {candle_a['high']:.6f}")
         return {
             "direction": "short",
             "pattern_sl_price": candle_a["high"],
@@ -716,6 +737,7 @@ class ExecutionService(ExecutionServiceInterface):
         symbol: str,
     ) -> Optional[Dict]:
         """Check if a candle is a valid breakout candle."""
+        candle_time = str(candle.name)
         candle_open = float(candle["open"])
         candle_close = float(candle["close"])
         candle_high = float(candle["high"])
@@ -726,6 +748,7 @@ class ExecutionService(ExecutionServiceInterface):
         range_atr = self._calculate_range_atr(closed_df, self._config.breakout_candle_atr_period)
         min_range_required = range_atr * self._config.breakout_candle_atr_multiplier
         if range_atr > 0 and candle_range < min_range_required:
+            self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: range {candle_range:.6f} < ATR min {min_range_required:.6f}")
             return None
 
         # Strength filter 2: Body ratio
@@ -733,6 +756,7 @@ class ExecutionService(ExecutionServiceInterface):
             body_size = abs(candle_close - candle_open)
             body_ratio = body_size / candle_range
             if body_ratio < self._config.breakout_candle_min_body_ratio:
+                self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: body ratio {body_ratio:.2f} < {self._config.breakout_candle_min_body_ratio}")
                 return None
 
         # Get candle index
@@ -749,13 +773,16 @@ class ExecutionService(ExecutionServiceInterface):
 
             if market_direction == "bullish":
                 if (prior_slice["high"] >= candle_close).any():
+                    self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: prior candles breached close (bullish)")
                     return None
             elif market_direction == "bearish":
                 if (prior_slice["low"] <= candle_close).any():
+                    self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: prior candles breached close (bearish)")
                     return None
 
         # Zone touch check
         if not (candle_low <= poi_high and candle_high >= poi_low):
+            self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: doesn't touch zone")
             return None
 
         is_bullish = candle_close > candle_open
@@ -769,6 +796,7 @@ class ExecutionService(ExecutionServiceInterface):
         pattern_candle_dict = self._candle_to_dict(candle)
 
         if market_direction == "bearish" and is_bearish and candle_close < poi_low:
+            self._logger.info(f"[{symbol}] ✅ BEARISH BREAKOUT @ {candle_time} | Close: {candle_close:.6f} < Zone: {poi_low:.6f}")
             return {
                 "direction": "short",
                 "pattern_type": "breakout_candle",
@@ -776,10 +804,10 @@ class ExecutionService(ExecutionServiceInterface):
                 "pattern_sl_price": float(prev_candle["high"]),
                 "tp_multiplier_override": self._config.breakout_candle_tp_multiplier,
                 "tp_multiplier_source": "breakout_candle",
-                "force_sl_type": "behind_candle",
             }
 
         if market_direction == "bullish" and is_bullish and candle_close > poi_high:
+            self._logger.info(f"[{symbol}] ✅ BULLISH BREAKOUT @ {candle_time} | Close: {candle_close:.6f} > Zone: {poi_high:.6f}")
             return {
                 "direction": "long",
                 "pattern_type": "breakout_candle",
@@ -787,7 +815,6 @@ class ExecutionService(ExecutionServiceInterface):
                 "pattern_sl_price": float(prev_candle["low"]),
                 "tp_multiplier_override": self._config.breakout_candle_tp_multiplier,
                 "tp_multiplier_source": "breakout_candle",
-                "force_sl_type": "behind_candle",
             }
 
         return None
@@ -1158,8 +1185,10 @@ class ExecutionService(ExecutionServiceInterface):
             if self._mongodb_storage is None:
                 return
 
-            # Build trade record
+            # Build trade record with unique order_id
+            order_id = str(uuid.uuid4())
             trade_record = {
+                "order_id": order_id,
                 "symbol": symbol,
                 "direction": direction,
                 "timestamp": execution_data["timestamp"],
@@ -1214,19 +1243,24 @@ class ExecutionService(ExecutionServiceInterface):
             if not liquidation_zones:
                 return None
 
+            self._logger.info(f"[{symbol}] Analyzing: {direction.upper()} | {len(liquidation_zones)} zones")
+
             # Fetch candles
             df = await self._fetch_candles(symbol)
             if df is None or len(df) < self._config.analysis_candles:
+                self._logger.debug(f"[{symbol}] Insufficient candles")
                 return None
 
             # Check each zone for patterns
-            for zone in liquidation_zones:
+            for zone_idx, zone in enumerate(liquidation_zones):
                 poi_low = zone.get("low", 0)
                 poi_high = zone.get("high", 0)
                 zone_type = zone.get("type") or zone.get("zone_type") or "unknown"
 
                 if poi_low <= 0 or poi_high <= 0 or poi_high <= poi_low:
                     continue
+
+                self._logger.debug(f"[{symbol}] Zone {zone_idx + 1}: {zone_type} [{poi_low:.6f} - {poi_high:.6f}]")
 
                 # Determine pattern bias
                 if direction == "ranged":
@@ -1247,12 +1281,16 @@ class ExecutionService(ExecutionServiceInterface):
                     pattern = self._detect_breakout_candle_in_zone(
                         df, pattern_bias, poi_low, poi_high, symbol
                     )
+                    if pattern:
+                        self._logger.info(f"[{symbol}] 🔔 BREAKOUT CANDLE detected in zone {zone_idx + 1}")
 
                 # Try Swing Point
                 if not pattern and self._config.swing_point_enabled:
                     pattern = self._detect_reversal_pattern_in_zone(
                         df, pattern_bias, poi_low, poi_high, symbol
                     )
+                    if pattern:
+                        self._logger.info(f"[{symbol}] 🔔 SWING POINT detected in zone {zone_idx + 1}")
 
                 if pattern and pattern.get("direction"):
                     pattern["market_structure"] = direction
@@ -1293,7 +1331,14 @@ class ExecutionService(ExecutionServiceInterface):
 
             if active_symbols:
                 tasks = [self._analyze_symbol(s) for s in active_symbols]
-                await asyncio.gather(*tasks, return_exceptions=True)
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+                
+                # Count successful trades
+                trades_executed = sum(1 for r in results if isinstance(r, TradeResult) and r.success)
+                patterns_found = sum(1 for r in results if isinstance(r, TradeResult))
+                
+                if patterns_found > 0:
+                    self._logger.info(f"📊 Patterns found: {patterns_found} | Trades executed: {trades_executed}")
 
         except Exception as e:
             self._logger.error(f"Error in execution cycle: {e}")
