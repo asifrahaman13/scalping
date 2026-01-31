@@ -1515,6 +1515,18 @@ A displacement candle shows **strong commitment** in a direction:
 - **Small wicks**: Both upper and lower wicks ≤ `displacement_max_wick_pct` of candle range (default: 20%)
 - **Direction match**: Must align with market direction (bearish candle for bearish market)
 
+#### Candle Position Rules
+
+| Position | Role | Description |
+|----------|------|-------------|
+| **-1** (forming) | **Signal Candle** | Current forming candle. Its wick is checked in real-time for zone entry. |
+| **-2** (last closed) | **SKIPPED** | Too close to signal candle. Cannot be a displacement candle. |
+| **-3 to -21** | **Displacement Search** | Lookback range where displacement candles are searched (configurable via `displacement_lookback_candles`). |
+
+**Why skip -2?**
+- The signal candle needs at least one candle of "space" from the displacement candle
+- If -2 were the displacement, the signal candle would be immediately after it with no time for price to move away and return
+
 #### Algorithm Steps
 
 ```
@@ -1526,12 +1538,12 @@ A displacement candle shows **strong commitment** in a direction:
 │  ────────────────────────────────────────────────────────────────────────────  │
 │                                                                                │
 │  Candle positions from current:                                                │
-│    -21  -20  -19  ... -3  -2  │  -1   │ current                                │
-│    ←───────────────────────────→      │                                        │
-│         Displacement scan range       │ Forming                                │
-│                                   ↑   │ (ignored)                              │
-│                              Signal   │                                        │
-│                              candle   │                                        │
+│    -21  -20  -19  ... -4  -3  │  -2   │  -1 (forming)                          │
+│    ←───────────────────────────→      │       ↑                                │
+│         Displacement scan range       │  Signal candle                         │
+│                                   ↑   │  (forming, check its wick)             │
+│                              SKIP -2  │                                        │
+│                          (too close)  │                                        │
 │                                                                                │
 │  For each candle in range (excluding signal candle):                           │
 │    ✓ body_size >= ATR × displacement_atr_multiplier                            │
@@ -1560,16 +1572,18 @@ A displacement candle shows **strong commitment** in a direction:
 │  STEP 3: CHECK SIGNAL CANDLE REQUIREMENTS                                      │
 │  ────────────────────────────────────────────────────────────────────────────  │
 │                                                                                │
-│  Signal candle = most recent CLOSED candle (not the forming one)               │
+│  Signal candle = FORMING candle (-1) - we check its current wick in real-time  │
 │                                                                                │
 │  For BEARISH entry (SHORT):                                                    │
 │    ✓ Upper wick >= signal_range × displacement_signal_min_wick_pct (30%)       │
 │    ✓ Upper wick enters or crosses the unvisited zone                           │
+│    ✓ Wick must penetrate at least 50% into the zone (displacement_zone_pct)    │
 │    ✓ Close < 50% of displacement body (rejection confirmed)                    │
 │                                                                                │
 │  For BULLISH entry (LONG):                                                     │
 │    ✓ Lower wick >= signal_range × displacement_signal_min_wick_pct (30%)       │
 │    ✓ Lower wick enters or crosses the unvisited zone                           │
+│    ✓ Wick must penetrate at least 50% into the zone (displacement_zone_pct)    │
 │    ✓ Close > 50% of displacement body (rejection confirmed)                    │
 │                                                                                │
 └────────────────────────────────────────────────────────────────────────────────┘
@@ -1581,21 +1595,21 @@ A displacement candle shows **strong commitment** in a direction:
 Price ↑
           ▲
           │
-          │    ┌─────┐ ← Displacement candle (RED, large body, small wicks)
+          │    ┌─────┐ ← Displacement candle at -3 or earlier (RED, large body)
           │    │█████│   body >= 2× ATR, wicks <= 20% of range
           │    │█████│
    open → │    │█████│ ← Zone Top (body_top)
           │    │█████│
-          │    │█████│   ← UNVISITED ZONE (body minus next candle coverage)
+          │    │█████│   ← UNVISITED ZONE
           │    │█████│
   close → │    └─────┘ ← Zone Bottom (adjusted by next candle.high)
           │
-          │         ┌────┐ ← Next candle (partially covers zone)
-          │         │    │
-          │         │    │
+          │         ┌────┐ ← Candle at -2 (SKIPPED from displacement search)
+          │         │    │   This candle partially covers zone but is too close
+          │         │    │   to be a displacement candle itself
           │         └────┘
           │
-          │              ┌──┬──┐ ← Signal candle
+          │              ┌──┬──┐ ← Signal candle at -1 (FORMING)
           │              │  │  │   Upper wick enters zone (>= 30% of range)
           │              │  │  │   Close < 50% of displacement body
           │              │  ↓  │   = REJECTION CONFIRMED
@@ -1604,6 +1618,8 @@ Price ↑
           │              SHORT ENTRY
           │
           └──────────────────────────────────────────────→ Time
+
+          Position:     -3          -2              -1 (forming)
 ```
 
 #### Visual: Bullish Displacement Entry (LONG)
@@ -1613,27 +1629,29 @@ Price ↑
           ▲
           │              LONG ENTRY
           │                 ↑
-          │              ┌─────┐ ← Signal candle
+          │              ┌─────┐ ← Signal candle at -1 (FORMING)
           │              │  ↑  │   Lower wick enters zone (>= 30% of range)
           │              │  │  │   Close > 50% of displacement body
           │              │  │  │   = REJECTION CONFIRMED
           │              └──┴──┘
           │
-          │         ┌────┐ ← Next candle (partially covers zone)
-          │         │    │
-          │         │    │
+          │         ┌────┐ ← Candle at -2 (SKIPPED from displacement search)
+          │         │    │   This candle partially covers zone but is too close
+          │         │    │   to be a displacement candle itself
           │         └────┘
           │
   close → │    ┌─────┐ ← Zone Top (adjusted by next candle.low)
           │    │█████│
-          │    │█████│   ← UNVISITED ZONE (body minus next candle coverage)
+          │    │█████│   ← UNVISITED ZONE
           │    │█████│
    open → │    │█████│ ← Zone Bottom (body_bottom)
           │    │█████│
           │    │█████│   body >= 2× ATR, wicks <= 20% of range
-          │    └─────┘ ← Displacement candle (GREEN, large body, small wicks)
+          │    └─────┘ ← Displacement candle at -3 or earlier (GREEN, large body)
           │
           └──────────────────────────────────────────────→ Time
+
+          Position:     -3          -2              -1 (forming)
 ```
 
 #### Stop Loss and Take Profit
@@ -1654,6 +1672,7 @@ Price ↑
 | `displacement_atr_multiplier` | `2.0` | Displacement body must be >= ATR × this value |
 | `displacement_rejection_pct` | `0.50` | Signal must close respecting this % of displacement body |
 | `displacement_signal_min_wick_pct` | `0.30` | Signal candle min wick size as % of its range |
+| `displacement_zone_penetration_pct` | `0.50` | Wick must penetrate at least this % into the zone |
 
 ---
 
@@ -2092,6 +2111,7 @@ strategy:
     displacement_atr_multiplier: 2.0    # Body must be >= ATR × this value
     displacement_rejection_pct: 0.50    # Signal must close respecting this % of body
     displacement_signal_min_wick_pct: 0.30  # Signal candle min wick size as % of its range
+    displacement_zone_penetration_pct: 0.50  # Wick must penetrate this % into the zone
     
     # Swing Point Parameters
     pattern_detection_lookback: 3     # Candles to scan for patterns (configurable)

@@ -86,7 +86,7 @@ risk_management:
   # ---------------------------------------------------------------------------
   adaptive_tp_multiplier:
     # Maximum SL distance (in %). 
-    max_sl_distance_pct_cap: 3.0
+    max_sl_distance_pct_cap: 4.0
     
     # If true: SKIP trades where SL distance > max_sl_distance_pct_cap
     # If false: CLAMP SL to exactly max_sl_distance_pct_cap and continue
@@ -133,20 +133,20 @@ risk_management:
 
     displacement:
       enabled: true
-      default_multiplier: 1.5
+      default_multiplier: 1.2
       brackets:
         - max_sl_distance_pct: 0.10
           tp_multiplier: 10
         - max_sl_distance_pct: 0.20
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
         - max_sl_distance_pct: 0.30
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
         - max_sl_distance_pct: 0.50
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
         - max_sl_distance_pct: 0.70
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
         - max_sl_distance_pct: 1.00
-          tp_multiplier: 1.5
+          tp_multiplier: 1.2
 
 strategy:
   smart_money_liquidation:
@@ -204,20 +204,23 @@ strategy:
     displacement_atr_period: 14          # ATR period for size validation
     displacement_atr_multiplier: 2.0     # Body must be >= ATR × this (2.0 = 2× ATR)
     displacement_rejection_pct: 0.50     # Must close below this % of displacement body (0.50 = 50%)
-    displacement_signal_min_wick_pct: 0.20  # Signal candle min wick size as % of range (0.20 = 20%)
+    displacement_signal_min_wick_pct: 0.25  # Signal candle min wick size as % of range (0.30 = 30%)
+    displacement_zone_penetration_pct: 0.40  # Wick must penetrate at least this % into the zone (0.50 = 50%)
     # Algorithm:
-    # 1. Find displacement candles: body >= ATR × multiplier, wicks <= max_wick_pct
+    # 1. Find displacement candles from -3 onwards (body >= ATR × multiplier, wicks <= max_wick_pct)
+    #    Note: -2 cannot be displacement candle (too close to forming signal candle)
     # 2. Mark unvisited zone: body of displacement candle minus area covered by next candle's wick
-    # 3. Signal candle must have min wick size (30% of range) in entry direction
-    # 4. Entry: signal candle wicks into zone but closes with rejection (< 50% of body)
-    # 5. For bearish: SHORT when upper wick enters zone but close < 50% of displacement body
-    # 6. For bullish: LONG when lower wick enters zone but close > 50% of displacement body
+    # 3. Signal candle (-1 forming) must have min wick size (30% of range) in entry direction
+    # 4. Signal candle wick must penetrate at least 50% into the zone
+    # 5. Entry: signal candle wicks into zone but closes with rejection (< 50% of body)
+    # 6. For bearish: SHORT when upper wick enters zone but close < 50% of displacement body
+    # 7. For bullish: LONG when lower wick enters zone but close > 50% of displacement body
 
     # Execution timeframe
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)
 
     # Position sizing
-    trade_amount_usdt: 10.0  # Fixed trade amount in USDT per trade
+    trade_amount_usdt: 50.0  # Fixed trade amount in USDT per trade
     
     # Stop Loss Configuration
     sl_type: "behind_candle"  # "behind_candle" or "liquidity_zone"

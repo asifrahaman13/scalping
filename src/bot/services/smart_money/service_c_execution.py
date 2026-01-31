@@ -168,6 +168,7 @@ class ExecutionConfig:
     displacement_atr_multiplier: float = 2.0
     displacement_rejection_pct: float = 0.50
     displacement_signal_min_wick_pct: float = 0.30  # Min wick size for signal candle
+    displacement_zone_penetration_pct: float = 0.50  # Wick must penetrate this % into zone
 
     # Order type settings
     order_type: OrderType = OrderType.MARKET
@@ -420,6 +421,9 @@ class ExecutionService(ExecutionServiceInterface):
             ),
             displacement_signal_min_wick_pct=float(
                 smc_config.get("displacement_signal_min_wick_pct", 0.30)
+            ),
+            displacement_zone_penetration_pct=float(
+                smc_config.get("displacement_zone_penetration_pct", 0.50)
             ),
             # Order type settings
             order_type=OrderType(smc_config.get("order_type", "market").lower()),
@@ -1104,9 +1108,11 @@ class ExecutionService(ExecutionServiceInterface):
             f"[{symbol}] Displacement: ATR={atr:.6f}, min_body={min_body_size:.6f}"
         )
 
-        # Scan for displacement candles (exclude the most recent candle - signal candle)
+        # Scan for displacement candles
+        # Exclude -2 (last closed candle) - it's too close to the forming signal candle
+        # Displacement candles can be from -3 onwards (at least 1 candle gap from signal)
         start_idx = max(0, len(closed_df) - lookback - 1)
-        end_idx = len(closed_df) - 1  # Exclude the signal candle (prev candle)
+        end_idx = len(closed_df) - 1  # Excludes -2 from displacement search
 
         for i in range(start_idx, end_idx):
             candle = closed_df.iloc[i]
@@ -1216,9 +1222,10 @@ class ExecutionService(ExecutionServiceInterface):
         Detect displacement entry pattern.
 
         Entry conditions:
-        - Found displacement candle(s) with unvisited zones
-        - Previous candle (signal candle) wicks into any unvisited zone
-        - Signal candle closes with rejection (< 50% of displacement body for bearish)
+        - Found displacement candle(s) with unvisited zones (from -3 onwards)
+        - Forming candle (signal candle at -1) wicks into any unvisited zone
+        - Signal candle shows rejection (wick >= 30% of range in entry direction)
+        - Note: -2 cannot be displacement candle (too close to signal)
         """
         if not self._config.displacement_entry_enabled:
             return None
@@ -1240,12 +1247,12 @@ class ExecutionService(ExecutionServiceInterface):
                 f"[{symbol}] Found {len(displacement_candles)} displacement candle(s)"
             )
 
-            # Get the signal candle (previous to current/latest)
-            closed_df = df.iloc[:-1]
-            if len(closed_df) < 2:
+            # Get the signal candle (forming candle - current/latest)
+            # Note: -2 cannot be displacement candle (already excluded in _find_displacement_candles)
+            if len(df) < 3:
                 return None
 
-            signal_candle = closed_df.iloc[-1]
+            signal_candle = df.iloc[-1]  # Forming candle is the signal candle
             signal_high = float(signal_candle["high"])
             signal_low = float(signal_candle["low"])
             signal_open = float(signal_candle["open"])
@@ -1300,6 +1307,19 @@ class ExecutionService(ExecutionServiceInterface):
                         )
 
                     if wick_entered_zone:
+                        # Check zone penetration: wick must penetrate at least X% into the zone
+                        zone_height = zone_top - zone_bottom
+                        penetration_depth = min(signal_high, zone_top) - zone_bottom
+                        penetration_pct = penetration_depth / zone_height if zone_height > 0 else 0
+                        min_penetration_pct = self._config.displacement_zone_penetration_pct
+
+                        if penetration_pct < min_penetration_pct:
+                            self._logger.debug(
+                                f"[{symbol}] Displacement: zone penetration {penetration_pct:.0%} < "
+                                f"min required {min_penetration_pct:.0%}"
+                            )
+                            continue
+
                         # Check rejection: close must be below rejection level
                         if signal_close < rejection_level:
                             self._logger.info(
@@ -1352,6 +1372,19 @@ class ExecutionService(ExecutionServiceInterface):
                         )
 
                     if wick_entered_zone:
+                        # Check zone penetration: wick must penetrate at least X% into the zone
+                        zone_height = zone_top - zone_bottom
+                        penetration_depth = zone_top - max(signal_low, zone_bottom)
+                        penetration_pct = penetration_depth / zone_height if zone_height > 0 else 0
+                        min_penetration_pct = self._config.displacement_zone_penetration_pct
+
+                        if penetration_pct < min_penetration_pct:
+                            self._logger.debug(
+                                f"[{symbol}] Displacement: zone penetration {penetration_pct:.0%} < "
+                                f"min required {min_penetration_pct:.0%}"
+                            )
+                            continue
+
                         # Check rejection: close must be above rejection level
                         if signal_close > rejection_level:
                             self._logger.info(
