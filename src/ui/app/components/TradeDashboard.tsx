@@ -727,6 +727,7 @@ export default function TradeDashboard() {
                   <option value="">All</option>
                   <option value="swing_point">Swing Point</option>
                   <option value="breakout_candle">Breakout Candle</option>
+                  <option value="displacement">Displacement</option>
                 </select>
               </div>
               <div>

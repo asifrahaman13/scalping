@@ -95,6 +95,14 @@ class ExecutionConfig:
     trade_bullish_markets: bool = True
     trade_bearish_markets: bool = True
     trade_ranged_markets: bool = True
+    # Displacement entry settings
+    displacement_entry_enabled: bool = False
+    displacement_lookback_candles: int = 20
+    displacement_max_wick_pct: float = 0.20
+    displacement_atr_period: int = 14
+    displacement_atr_multiplier: float = 2.0
+    displacement_rejection_pct: float = 0.50
+    displacement_tp_multiplier: float = 1.5
 
 
 @dataclass
@@ -102,7 +110,7 @@ class PatternResult:
     """Result of pattern detection."""
 
     direction: str  # "long" or "short"
-    pattern_type: str  # "swing_point" or "breakout_candle"
+    pattern_type: str  # "swing_point", "breakout_candle", or "displacement"
     pattern_sl_price: float
     pattern_candle: Dict
     swing_candle: Optional[Dict] = None
@@ -299,6 +307,14 @@ class ExecutionService(ExecutionServiceInterface):
             trade_bullish_markets=smc_config.get("trade_bullish_markets", True),
             trade_bearish_markets=smc_config.get("trade_bearish_markets", True),
             trade_ranged_markets=smc_config.get("trade_ranged_markets", True),
+            # Displacement entry
+            displacement_entry_enabled=smc_config.get("displacement_entry_enabled", False),
+            displacement_lookback_candles=int(smc_config.get("displacement_lookback_candles", 20)),
+            displacement_max_wick_pct=float(smc_config.get("displacement_max_wick_pct", 0.20)),
+            displacement_atr_period=int(smc_config.get("displacement_atr_period", 14)),
+            displacement_atr_multiplier=float(smc_config.get("displacement_atr_multiplier", 2.0)),
+            displacement_rejection_pct=float(smc_config.get("displacement_rejection_pct", 0.50)),
+            displacement_tp_multiplier=float(smc_config.get("displacement_tp_multiplier", 1.5)),
         )
 
     def _load_symbols(self) -> List[str]:
@@ -314,6 +330,7 @@ class ExecutionService(ExecutionServiceInterface):
         self._logger.info(f"   Analysis interval: {self._config.analysis_interval_seconds}s")
         self._logger.info(f"   Swing Point: {'enabled' if self._config.swing_point_enabled else 'disabled'}")
         self._logger.info(f"   Breakout Candle: {'enabled' if self._config.breakout_candle_enabled else 'disabled'}")
+        self._logger.info(f"   Displacement Entry: {'enabled' if self._config.displacement_entry_enabled else 'disabled'}")
         bullish = "✅" if self._config.trade_bullish_markets else "❌"
         bearish = "✅" if self._config.trade_bearish_markets else "❌"
         ranged = "✅" if self._config.trade_ranged_markets else "❌"
@@ -820,6 +837,265 @@ class ExecutionService(ExecutionServiceInterface):
         return None
 
     # =========================================================================
+    # Pattern Detection: Displacement Entry
+    # =========================================================================
+
+    def _find_displacement_candles(
+        self,
+        df: pd.DataFrame,
+        market_direction: str,
+        symbol: str,
+    ) -> List[Dict]:
+        """
+        Find displacement candles in the lookback period.
+        
+        Displacement candle criteria:
+        - Body size >= ATR × displacement_atr_multiplier
+        - Wicks <= displacement_max_wick_pct of candle range
+        - Direction matches market (bearish candle for bearish market, etc.)
+        """
+        displacement_candles = []
+        
+        if df is None or len(df) < 3:
+            return displacement_candles
+        
+        closed_df = df.iloc[:-1]  # Exclude current forming candle
+        lookback = min(self._config.displacement_lookback_candles, len(closed_df) - 2)
+        
+        if lookback < 1:
+            return displacement_candles
+        
+        # Calculate ATR
+        atr = self._calculate_range_atr(closed_df, self._config.displacement_atr_period)
+        min_body_size = atr * self._config.displacement_atr_multiplier
+        
+        self._logger.debug(f"[{symbol}] Displacement: ATR={atr:.6f}, min_body={min_body_size:.6f}")
+        
+        # Scan for displacement candles (exclude the most recent candle - signal candle)
+        start_idx = max(0, len(closed_df) - lookback - 1)
+        end_idx = len(closed_df) - 1  # Exclude the signal candle (prev candle)
+        
+        for i in range(start_idx, end_idx):
+            candle = closed_df.iloc[i]
+            candle_open = float(candle["open"])
+            candle_close = float(candle["close"])
+            candle_high = float(candle["high"])
+            candle_low = float(candle["low"])
+            candle_range = candle_high - candle_low
+            
+            if candle_range <= 0:
+                continue
+            
+            body_size = abs(candle_close - candle_open)
+            is_bearish = candle_close < candle_open
+            is_bullish = candle_close > candle_open
+            
+            # Check direction matches market
+            if market_direction == "bearish" and not is_bearish:
+                continue
+            if market_direction == "bullish" and not is_bullish:
+                continue
+            
+            # Check body size >= ATR × multiplier
+            if body_size < min_body_size:
+                continue
+            
+            # Check wick sizes
+            if is_bearish:
+                upper_wick = candle_high - candle_open
+                lower_wick = candle_close - candle_low
+            else:
+                upper_wick = candle_high - candle_close
+                lower_wick = candle_open - candle_low
+            
+            max_wick_allowed = candle_range * self._config.displacement_max_wick_pct
+            
+            if upper_wick > max_wick_allowed or lower_wick > max_wick_allowed:
+                self._logger.debug(
+                    f"[{symbol}] Displacement candle {i}: wicks too large "
+                    f"(upper={upper_wick:.6f}, lower={lower_wick:.6f}, max={max_wick_allowed:.6f})"
+                )
+                continue
+            
+            # Calculate the unvisited zone
+            # Zone is the body of displacement candle, minus area covered by next candle's wick
+            body_top = max(candle_open, candle_close)
+            body_bottom = min(candle_open, candle_close)
+            
+            # Check if there's a next candle to adjust the zone
+            if i + 1 < len(closed_df):
+                next_candle = closed_df.iloc[i + 1]
+                next_high = float(next_candle["high"])
+                next_low = float(next_candle["low"])
+                
+                if is_bearish:
+                    # For bearish displacement, zone is above - subtract area covered by next candle's high
+                    zone_top = body_top
+                    zone_bottom = max(body_bottom, next_high)  # Unvisited area starts above next candle's high
+                else:
+                    # For bullish displacement, zone is below - subtract area covered by next candle's low
+                    zone_bottom = body_bottom
+                    zone_top = min(body_top, next_low)  # Unvisited area ends below next candle's low
+            else:
+                zone_top = body_top
+                zone_bottom = body_bottom
+            
+            # Only valid if zone has positive size
+            if zone_top <= zone_bottom:
+                self._logger.debug(f"[{symbol}] Displacement candle {i}: no unvisited zone remaining")
+                continue
+            
+            displacement_candles.append({
+                "index": i,
+                "candle": self._candle_to_dict(candle),
+                "body_top": body_top,
+                "body_bottom": body_bottom,
+                "zone_top": zone_top,
+                "zone_bottom": zone_bottom,
+                "body_mid": (body_top + body_bottom) / 2,
+                "is_bearish": is_bearish,
+            })
+            
+            self._logger.debug(
+                f"[{symbol}] Found displacement candle {i}: "
+                f"body={body_size:.6f}, zone=[{zone_bottom:.6f}-{zone_top:.6f}]"
+            )
+        
+        return displacement_candles
+
+    def _detect_displacement_entry(
+        self,
+        df: pd.DataFrame,
+        market_direction: str,
+        poi_low: float,
+        poi_high: float,
+        symbol: str,
+    ) -> Optional[Dict]:
+        """
+        Detect displacement entry pattern.
+        
+        Entry conditions:
+        - Found displacement candle(s) with unvisited zones
+        - Previous candle (signal candle) wicks into any unvisited zone
+        - Signal candle closes with rejection (< 50% of displacement body for bearish)
+        """
+        if not self._config.displacement_entry_enabled:
+            return None
+        
+        if df is None or len(df) < 4:
+            return None
+        
+        try:
+            # Find displacement candles
+            displacement_candles = self._find_displacement_candles(df, market_direction, symbol)
+            
+            if not displacement_candles:
+                self._logger.debug(f"[{symbol}] No displacement candles found")
+                return None
+            
+            self._logger.debug(f"[{symbol}] Found {len(displacement_candles)} displacement candle(s)")
+            
+            # Get the signal candle (previous to current/latest)
+            closed_df = df.iloc[:-1]
+            if len(closed_df) < 2:
+                return None
+            
+            signal_candle = closed_df.iloc[-1]
+            signal_high = float(signal_candle["high"])
+            signal_low = float(signal_candle["low"])
+            signal_close = float(signal_candle["close"])
+            signal_candle_dict = self._candle_to_dict(signal_candle)
+            
+            # Check each displacement zone for entry
+            for disp in displacement_candles:
+                zone_top = disp["zone_top"]
+                zone_bottom = disp["zone_bottom"]
+                body_top = disp["body_top"]
+                body_bottom = disp["body_bottom"]
+                is_bearish = disp["is_bearish"]
+                disp_candle = disp["candle"]
+                
+                if market_direction == "bearish" and is_bearish:
+                    # Rejection level: must close below this (50% from bottom of body)
+                    rejection_level = body_bottom + (body_top - body_bottom) * self._config.displacement_rejection_pct
+                    
+                    # For bearish: signal candle's HIGH (upper wick) must enter the zone
+                    wick_entered_zone = signal_high >= zone_bottom and signal_high <= zone_top
+                    
+                    if not wick_entered_zone:
+                        # Also check if wick crossed through the zone
+                        wick_entered_zone = signal_high > zone_top and signal_low < zone_top
+                    
+                    if wick_entered_zone:
+                        # Check rejection: close must be below rejection level
+                        if signal_close < rejection_level:
+                            self._logger.info(
+                                f"[{symbol}] ✅ BEARISH DISPLACEMENT ENTRY | "
+                                f"Wick high: {signal_high:.6f} entered zone [{zone_bottom:.6f}-{zone_top:.6f}] | "
+                                f"Close: {signal_close:.6f} < Rejection: {rejection_level:.6f}"
+                            )
+                            
+                            # SL at top of displacement candle's body
+                            pattern_sl = body_top
+                            
+                            return {
+                                "direction": "short",
+                                "pattern_type": "displacement",
+                                "pattern_candle": signal_candle_dict,
+                                "swing_candle": disp_candle,
+                                "pattern_sl_price": pattern_sl,
+                                "tp_multiplier_override": self._config.displacement_tp_multiplier,
+                                "tp_multiplier_source": "displacement",
+                            }
+                        else:
+                            self._logger.debug(
+                                f"[{symbol}] Displacement: wick entered but close {signal_close:.6f} >= rejection {rejection_level:.6f}"
+                            )
+                
+                elif market_direction == "bullish" and not is_bearish:
+                    # Rejection level: must close above this (50% from top of body)
+                    rejection_level = body_top - (body_top - body_bottom) * self._config.displacement_rejection_pct
+                    
+                    # For bullish: signal candle's LOW (lower wick) must enter the zone
+                    wick_entered_zone = signal_low <= zone_top and signal_low >= zone_bottom
+                    
+                    if not wick_entered_zone:
+                        # Also check if wick crossed through the zone
+                        wick_entered_zone = signal_low < zone_bottom and signal_high > zone_bottom
+                    
+                    if wick_entered_zone:
+                        # Check rejection: close must be above rejection level
+                        if signal_close > rejection_level:
+                            self._logger.info(
+                                f"[{symbol}] ✅ BULLISH DISPLACEMENT ENTRY | "
+                                f"Wick low: {signal_low:.6f} entered zone [{zone_bottom:.6f}-{zone_top:.6f}] | "
+                                f"Close: {signal_close:.6f} > Rejection: {rejection_level:.6f}"
+                            )
+                            
+                            # SL at bottom of displacement candle's body
+                            pattern_sl = body_bottom
+                            
+                            return {
+                                "direction": "long",
+                                "pattern_type": "displacement",
+                                "pattern_candle": signal_candle_dict,
+                                "swing_candle": disp_candle,
+                                "pattern_sl_price": pattern_sl,
+                                "tp_multiplier_override": self._config.displacement_tp_multiplier,
+                                "tp_multiplier_source": "displacement",
+                            }
+                        else:
+                            self._logger.debug(
+                                f"[{symbol}] Displacement: wick entered but close {signal_close:.6f} <= rejection {rejection_level:.6f}"
+                            )
+            
+            return None
+            
+        except Exception as e:
+            self._logger.error(f"[{symbol}] Error in displacement entry detection: {e}")
+            return None
+
+    # =========================================================================
     # SL/TP Calculation (Abstracted with separate methods for each SL type)
     # =========================================================================
 
@@ -1291,6 +1567,14 @@ class ExecutionService(ExecutionServiceInterface):
                     )
                     if pattern:
                         self._logger.info(f"[{symbol}] 🔔 SWING POINT detected in zone {zone_idx + 1}")
+
+                # Try Displacement Entry
+                if not pattern and self._config.displacement_entry_enabled:
+                    pattern = self._detect_displacement_entry(
+                        df, pattern_bias, poi_low, poi_high, symbol
+                    )
+                    if pattern:
+                        self._logger.info(f"[{symbol}] 🔔 DISPLACEMENT ENTRY detected in zone {zone_idx + 1}")
 
                 if pattern and pattern.get("direction"):
                     pattern["market_structure"] = direction
