@@ -16,7 +16,6 @@ Key Features:
 """
 
 import asyncio
-import json
 import logging
 import os
 import sys
@@ -168,6 +167,7 @@ class ExecutionConfig:
     displacement_atr_period: int = 14
     displacement_atr_multiplier: float = 2.0
     displacement_rejection_pct: float = 0.50
+    displacement_signal_min_wick_pct: float = 0.30  # Min wick size for signal candle
 
     # Order type settings
     order_type: OrderType = OrderType.MARKET
@@ -417,6 +417,9 @@ class ExecutionService(ExecutionServiceInterface):
             ),
             displacement_rejection_pct=float(
                 smc_config.get("displacement_rejection_pct", 0.50)
+            ),
+            displacement_signal_min_wick_pct=float(
+                smc_config.get("displacement_signal_min_wick_pct", 0.30)
             ),
             # Order type settings
             order_type=OrderType(smc_config.get("order_type", "market").lower()),
@@ -1245,8 +1248,20 @@ class ExecutionService(ExecutionServiceInterface):
             signal_candle = closed_df.iloc[-1]
             signal_high = float(signal_candle["high"])
             signal_low = float(signal_candle["low"])
+            signal_open = float(signal_candle["open"])
             signal_close = float(signal_candle["close"])
             signal_candle_dict = self._candle_to_dict(signal_candle)
+
+            # Calculate signal candle wick sizes
+            signal_range = signal_high - signal_low
+            if signal_range <= 0:
+                return None
+
+            signal_upper_wick = signal_high - max(signal_open, signal_close)
+            signal_lower_wick = min(signal_open, signal_close) - signal_low
+            min_wick_required = (
+                signal_range * self._config.displacement_signal_min_wick_pct
+            )
 
             # Check each displacement zone for entry
             for disp in displacement_candles:
@@ -1258,6 +1273,14 @@ class ExecutionService(ExecutionServiceInterface):
                 disp_candle = disp["candle"]
 
                 if market_direction == "bearish" and is_bearish:
+                    # Check minimum upper wick size for bearish entry
+                    if signal_upper_wick < min_wick_required:
+                        self._logger.debug(
+                            f"[{symbol}] Displacement: upper wick {signal_upper_wick:.6f} < "
+                            f"min required {min_wick_required:.6f} ({self._config.displacement_signal_min_wick_pct:.0%})"
+                        )
+                        continue
+
                     # Rejection level: must close below this (50% from bottom of body)
                     rejection_level = (
                         body_bottom
@@ -1302,6 +1325,14 @@ class ExecutionService(ExecutionServiceInterface):
                             )
 
                 elif market_direction == "bullish" and not is_bearish:
+                    # Check minimum lower wick size for bullish entry
+                    if signal_lower_wick < min_wick_required:
+                        self._logger.debug(
+                            f"[{symbol}] Displacement: lower wick {signal_lower_wick:.6f} < "
+                            f"min required {min_wick_required:.6f} ({self._config.displacement_signal_min_wick_pct:.0%})"
+                        )
+                        continue
+
                     # Rejection level: must close above this (50% from top of body)
                     rejection_level = (
                         body_top
@@ -1915,7 +1946,9 @@ class ExecutionService(ExecutionServiceInterface):
         }
 
         # Save to Redis
-        await self._redis.set_execution(symbol, execution_data, self._config.execution_ttl)
+        await self._redis.set_execution(
+            symbol, execution_data, self._config.execution_ttl
+        )
 
         # Save to MongoDB
         await self._save_trade_to_mongodb(

@@ -16,7 +16,6 @@ POI zones are identified from:
 """
 
 import asyncio
-import json
 import os
 import sys
 import time

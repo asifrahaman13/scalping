@@ -1496,14 +1496,168 @@ Execution checks in order; each pattern can be **enabled/disabled** in `config.y
 
 | Order | Pattern | Config key | Default |
 |-------|---------|------------|---------|
-| 1 | **Breakout Candle (Zone-touch + close-through)** | `breakout_candle_enabled` | `true` |
-| 2 | **Swing Point Pattern** | `swing_point_enabled` | `true` |
+| 1 | **Displacement Entry (Momentum zone rejection)** | `displacement_entry_enabled` | `true` |
+| 2 | **Breakout Candle (Zone-touch + close-through)** | `breakout_candle_enabled` | `true` |
+| 3 | **Swing Point Pattern** | `swing_point_enabled` | `true` |
 
 Only enabled patterns are tried; if one returns a valid signal, the rest are skipped for that zone.
 
 ---
 
-### Breakout Candle Entry (Primary SMC Execution Pattern)
+### Displacement Entry (Momentum Zone Rejection Pattern)
+
+A momentum-based entry that identifies **displacement candles** (strong momentum candles with minimal wicks) and enters when a subsequent signal candle **wicks into the unvisited zone** but **closes with rejection**.
+
+#### What is a Displacement Candle?
+
+A displacement candle shows **strong commitment** in a direction:
+- **Large body**: Body size ≥ ATR × `displacement_atr_multiplier` (default: 2.0)
+- **Small wicks**: Both upper and lower wicks ≤ `displacement_max_wick_pct` of candle range (default: 20%)
+- **Direction match**: Must align with market direction (bearish candle for bearish market)
+
+#### Algorithm Steps
+
+```
+┌────────────────────────────────────────────────────────────────────────────────┐
+│                    DISPLACEMENT ENTRY ALGORITHM                                 │
+├────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                │
+│  STEP 1: FIND DISPLACEMENT CANDLES (in lookback window)                        │
+│  ────────────────────────────────────────────────────────────────────────────  │
+│                                                                                │
+│  Candle positions from current:                                                │
+│    -21  -20  -19  ... -3  -2  │  -1   │ current                                │
+│    ←───────────────────────────→      │                                        │
+│         Displacement scan range       │ Forming                                │
+│                                   ↑   │ (ignored)                              │
+│                              Signal   │                                        │
+│                              candle   │                                        │
+│                                                                                │
+│  For each candle in range (excluding signal candle):                           │
+│    ✓ body_size >= ATR × displacement_atr_multiplier                            │
+│    ✓ upper_wick <= range × displacement_max_wick_pct                           │
+│    ✓ lower_wick <= range × displacement_max_wick_pct                           │
+│    ✓ Direction matches market (bearish candle for bearish market)              │
+│                                                                                │
+├────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                │
+│  STEP 2: MARK UNVISITED ZONE                                                   │
+│  ────────────────────────────────────────────────────────────────────────────  │
+│                                                                                │
+│  The "unvisited zone" is the body of the displacement candle MINUS             │
+│  any area already covered by the next candle's wick:                           │
+│                                                                                │
+│  BEARISH displacement:                                                         │
+│    zone_top = body_top (open price)                                            │
+│    zone_bottom = max(body_bottom, next_candle.high)                            │
+│                                                                                │
+│  BULLISH displacement:                                                         │
+│    zone_bottom = body_bottom (open price)                                      │
+│    zone_top = min(body_top, next_candle.low)                                   │
+│                                                                                │
+├────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                │
+│  STEP 3: CHECK SIGNAL CANDLE REQUIREMENTS                                      │
+│  ────────────────────────────────────────────────────────────────────────────  │
+│                                                                                │
+│  Signal candle = most recent CLOSED candle (not the forming one)               │
+│                                                                                │
+│  For BEARISH entry (SHORT):                                                    │
+│    ✓ Upper wick >= signal_range × displacement_signal_min_wick_pct (30%)       │
+│    ✓ Upper wick enters or crosses the unvisited zone                           │
+│    ✓ Close < 50% of displacement body (rejection confirmed)                    │
+│                                                                                │
+│  For BULLISH entry (LONG):                                                     │
+│    ✓ Lower wick >= signal_range × displacement_signal_min_wick_pct (30%)       │
+│    ✓ Lower wick enters or crosses the unvisited zone                           │
+│    ✓ Close > 50% of displacement body (rejection confirmed)                    │
+│                                                                                │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+#### Visual: Bearish Displacement Entry (SHORT)
+
+```text
+Price ↑
+          ▲
+          │
+          │    ┌─────┐ ← Displacement candle (RED, large body, small wicks)
+          │    │█████│   body >= 2× ATR, wicks <= 20% of range
+          │    │█████│
+   open → │    │█████│ ← Zone Top (body_top)
+          │    │█████│
+          │    │█████│   ← UNVISITED ZONE (body minus next candle coverage)
+          │    │█████│
+  close → │    └─────┘ ← Zone Bottom (adjusted by next candle.high)
+          │
+          │         ┌────┐ ← Next candle (partially covers zone)
+          │         │    │
+          │         │    │
+          │         └────┘
+          │
+          │              ┌──┬──┐ ← Signal candle
+          │              │  │  │   Upper wick enters zone (>= 30% of range)
+          │              │  │  │   Close < 50% of displacement body
+          │              │  ↓  │   = REJECTION CONFIRMED
+          │              └─────┘
+          │                 ↓
+          │              SHORT ENTRY
+          │
+          └──────────────────────────────────────────────→ Time
+```
+
+#### Visual: Bullish Displacement Entry (LONG)
+
+```text
+Price ↑
+          ▲
+          │              LONG ENTRY
+          │                 ↑
+          │              ┌─────┐ ← Signal candle
+          │              │  ↑  │   Lower wick enters zone (>= 30% of range)
+          │              │  │  │   Close > 50% of displacement body
+          │              │  │  │   = REJECTION CONFIRMED
+          │              └──┴──┘
+          │
+          │         ┌────┐ ← Next candle (partially covers zone)
+          │         │    │
+          │         │    │
+          │         └────┘
+          │
+  close → │    ┌─────┐ ← Zone Top (adjusted by next candle.low)
+          │    │█████│
+          │    │█████│   ← UNVISITED ZONE (body minus next candle coverage)
+          │    │█████│
+   open → │    │█████│ ← Zone Bottom (body_bottom)
+          │    │█████│
+          │    │█████│   body >= 2× ATR, wicks <= 20% of range
+          │    └─────┘ ← Displacement candle (GREEN, large body, small wicks)
+          │
+          └──────────────────────────────────────────────→ Time
+```
+
+#### Stop Loss and Take Profit
+
+| Direction | Stop Loss Placement | Take Profit |
+|-----------|---------------------|-------------|
+| SHORT | Top of displacement candle body | Adaptive TP based on SL distance |
+| LONG | Bottom of displacement candle body | Adaptive TP based on SL distance |
+
+#### Configuration
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `displacement_entry_enabled` | `true` | Enable/disable displacement entry |
+| `displacement_lookback_candles` | `20` | Number of candles to scan for displacement candles |
+| `displacement_max_wick_pct` | `0.20` | Max wick size as % of candle range for displacement candle |
+| `displacement_atr_period` | `14` | ATR period for body size validation |
+| `displacement_atr_multiplier` | `2.0` | Displacement body must be >= ATR × this value |
+| `displacement_rejection_pct` | `0.50` | Signal must close respecting this % of displacement body |
+| `displacement_signal_min_wick_pct` | `0.30` | Signal candle min wick size as % of its range |
+
+---
+
+### Breakout Candle Entry (Zone-Touch Close-Through Pattern)
 
 A simple entry trigger designed for “confirming” a move out of the POI zone using the **last N closed 15m candles** (excluding the latest/developing candle).
 
@@ -1925,8 +2079,21 @@ strategy:
   smart_money_execution:
     candles_required: 10              # Total candles to fetch (configurable)
     analysis_candles: 8               # Candles for analysis (configurable)
-    swing_point_enabled: true         # Enable/disable swing point pattern (checked first)
-    breakout_candle_enabled: false  # Enable/disable Breakout Candle (checked second)
+    
+    # Pattern enables (checked in order: displacement → breakout → swing_point)
+    displacement_entry_enabled: true  # Enable/disable displacement entry
+    breakout_candle_enabled: true     # Enable/disable Breakout Candle
+    swing_point_enabled: true         # Enable/disable swing point pattern
+    
+    # Displacement Entry Parameters
+    displacement_lookback_candles: 20   # Candles to scan for displacement candles
+    displacement_max_wick_pct: 0.20     # Max wick size as % of range for displacement candle
+    displacement_atr_period: 14         # ATR period for body size validation
+    displacement_atr_multiplier: 2.0    # Body must be >= ATR × this value
+    displacement_rejection_pct: 0.50    # Signal must close respecting this % of body
+    displacement_signal_min_wick_pct: 0.30  # Signal candle min wick size as % of its range
+    
+    # Swing Point Parameters
     pattern_detection_lookback: 3     # Candles to scan for patterns (configurable)
     strong_wick_ratio: 0.35           # Strong wick ratio for Candle A (configurable)
     wick_respect_candles: 10          # Number of candles BEFORE Candle A that must respect swing level (configurable)
@@ -1934,6 +2101,8 @@ strategy:
     confirmation_margin_percent: 0.0015  # Confirmation buffer (configurable)
     wick_respect_tolerance: 0.0       # Tolerance for wick validation (configurable)
     zone_breakout_confirmation_enabled: false  # Enable/disable Step 4 (configurable)
+    
+    # General settings
     execution_timeframe: "15m"        # Execution timeframe (configurable: 5m, 15m, 30m, etc.)
     trade_amount_usdt: 10.0           # Position size in USDT (configurable)
     sl_type: "behind_candle"          # Stop loss type: "behind_candle" or "liquidity_zone" (configurable)
@@ -1958,18 +2127,27 @@ risk_management:
 
   # Per-pattern TP multiplier tables (preferred)
   tp_multiplier_by_pattern:
+    displacement:
+      enabled: true
+      default_multiplier: 1.5
+      brackets:
+        - max_sl_distance_pct: 0.10
+          tp_multiplier: 10
+        - max_sl_distance_pct: 0.20
+          tp_multiplier: 1.5
+        # ...
     swing_point:
       enabled: true
       default_multiplier: 1.3
       brackets:
-        - max_sl_distance_pct: 0.1
+        - max_sl_distance_pct: 0.10
           tp_multiplier: 10
         # ...
     breakout_candle:
       enabled: true
       default_multiplier: 1.3
       brackets:
-        - max_sl_distance_pct: 0.1
+        - max_sl_distance_pct: 0.10
           tp_multiplier: 10
         # ...
 ```

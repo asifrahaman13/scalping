@@ -204,12 +204,14 @@ strategy:
     displacement_atr_period: 14          # ATR period for size validation
     displacement_atr_multiplier: 2.0     # Body must be >= ATR × this (2.0 = 2× ATR)
     displacement_rejection_pct: 0.50     # Must close below this % of displacement body (0.50 = 50%)
+    displacement_signal_min_wick_pct: 0.20  # Signal candle min wick size as % of range (0.20 = 20%)
     # Algorithm:
     # 1. Find displacement candles: body >= ATR × multiplier, wicks <= max_wick_pct
     # 2. Mark unvisited zone: body of displacement candle minus area covered by next candle's wick
-    # 3. Entry: prev candle wicks into zone but closes with rejection (< 50% of body)
-    # 4. For bearish: SHORT when wick enters zone but close < 50% of displacement body
-    # 5. For bullish: LONG when wick enters zone but close > 50% of displacement body
+    # 3. Signal candle must have min wick size (30% of range) in entry direction
+    # 4. Entry: signal candle wicks into zone but closes with rejection (< 50% of body)
+    # 5. For bearish: SHORT when upper wick enters zone but close < 50% of displacement body
+    # 6. For bullish: LONG when lower wick enters zone but close > 50% of displacement body
 
     # Execution timeframe
     execution_timeframe: "15m"  # Timeframe for execution signals (5m, 15m, 30m, etc.)

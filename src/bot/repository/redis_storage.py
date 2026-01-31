@@ -140,9 +140,7 @@ class RedisRepository:
             self.logger.error(f"❌ Failed to get direction for {symbol}: {e}")
             return None
 
-    async def set_direction(
-        self, symbol: str, data: Dict[str, Any], ttl: int
-    ) -> bool:
+    async def set_direction(self, symbol: str, data: Dict[str, Any], ttl: int) -> bool:
         """
         Store direction data for a symbol.
 
@@ -277,9 +275,7 @@ class RedisRepository:
             self.logger.error(f"❌ Failed to get execution for {symbol}: {e}")
             return None
 
-    async def set_execution(
-        self, symbol: str, data: Dict[str, Any], ttl: int
-    ) -> bool:
+    async def set_execution(self, symbol: str, data: Dict[str, Any], ttl: int) -> bool:
         """
         Store execution data for a symbol.
 
@@ -329,7 +325,9 @@ class RedisRepository:
             return []
 
 
-def create_redis_repository(config: Dict[str, Any], logger: Optional[logging.Logger] = None) -> RedisRepository:
+def create_redis_repository(
+    config: Dict[str, Any], logger: Optional[logging.Logger] = None
+) -> RedisRepository:
     """
     Factory function to create RedisRepository from config dict.
 
