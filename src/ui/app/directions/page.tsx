@@ -18,7 +18,6 @@ export default function DirectionsPage() {
   const [directions, setDirections] = useState<DirectionData[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [editingSymbol, setEditingSymbol] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
 
   const fetchDirections = async () => {
@@ -60,7 +59,6 @@ export default function DirectionsPage() {
       
       // Refresh the list
       await fetchDirections();
-      setEditingSymbol(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update');
     } finally {
@@ -185,25 +183,24 @@ export default function DirectionsPage() {
             <table className="w-full">
               <thead>
                 <tr className="border-b border-slate-800">
-                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm">Symbol</th>
-                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm">Direction</th>
-                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm">Timeframe</th>
-                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm">Swings (H/L)</th>
-                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm">Last Updated</th>
-                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm">Source</th>
-                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm">Actions</th>
+                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm w-40">Symbol</th>
+                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm w-24">Timeframe</th>
+                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm w-28">Swings (H/L)</th>
+                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm w-44">Last Updated</th>
+                  <th className="text-left px-4 py-3 text-slate-400 font-medium text-sm w-32">Source</th>
+                  <th className="text-right px-4 py-3 text-slate-400 font-medium text-sm">Direction</th>
                 </tr>
               </thead>
               <tbody>
                 {loading && directions.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
                       Loading directions...
                     </td>
                   </tr>
                 ) : directions.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
                       No directions found. Make sure Service A is running and has analyzed symbols.
                     </td>
                   </tr>
@@ -212,36 +209,6 @@ export default function DirectionsPage() {
                     <tr key={item.symbol} className="border-b border-slate-800/50 hover:bg-slate-800/30 transition-colors">
                       <td className="px-4 py-3">
                         <span className="font-mono text-white font-medium">{item.symbol}</span>
-                      </td>
-                      <td className="px-4 py-3">
-                        {editingSymbol === item.symbol ? (
-                          <div className="flex gap-2">
-                            {['bullish', 'bearish', 'ranged'].map((dir) => (
-                              <button
-                                key={dir}
-                                onClick={() => updateDirection(item.symbol, dir)}
-                                disabled={saving === item.symbol}
-                                className={`px-3 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:cursor-not-allowed ${
-                                  item.direction === dir
-                                    ? getDirectionColor(dir)
-                                    : 'text-slate-400 border-slate-700 hover:border-slate-500'
-                                } ${saving === item.symbol ? 'opacity-50' : ''}`}
-                              >
-                                {getDirectionIcon(dir)} {dir}
-                              </button>
-                            ))}
-                            <button
-                              onClick={() => setEditingSymbol(null)}
-                              className="px-2 py-1 text-slate-400 hover:text-white text-xs cursor-pointer"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        ) : (
-                          <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-sm font-medium border ${getDirectionColor(item.direction)}`}>
-                            {getDirectionIcon(item.direction)} {item.direction}
-                          </span>
-                        )}
                       </td>
                       <td className="px-4 py-3 text-slate-400">{item.timeframe}</td>
                       <td className="px-4 py-3 text-slate-400">
@@ -261,12 +228,22 @@ export default function DirectionsPage() {
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <button
-                          onClick={() => setEditingSymbol(editingSymbol === item.symbol ? null : item.symbol)}
-                          className="px-3 py-1 text-blue-400 hover:text-blue-300 text-sm font-medium cursor-pointer"
-                        >
-                          {editingSymbol === item.symbol ? 'Cancel' : 'Edit'}
-                        </button>
+                        <div className="flex gap-2 justify-end">
+                          {['bullish', 'bearish', 'ranged'].map((dir) => (
+                            <button
+                              key={dir}
+                              onClick={() => updateDirection(item.symbol, dir)}
+                              disabled={saving === item.symbol || item.direction === dir}
+                              className={`px-3 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:cursor-default whitespace-nowrap ${
+                                item.direction === dir
+                                  ? getDirectionColor(dir)
+                                  : 'text-slate-500 border-slate-700/50 hover:border-slate-500 hover:text-slate-300'
+                              } ${saving === item.symbol ? 'opacity-50' : ''}`}
+                            >
+                              {getDirectionIcon(dir)} {dir}
+                            </button>
+                          ))}
+                        </div>
                       </td>
                     </tr>
                   ))
