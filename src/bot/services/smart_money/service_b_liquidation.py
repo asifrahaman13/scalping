@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
-import redis.asyncio as redis
 import yaml
 from dotenv import load_dotenv
 
@@ -41,7 +40,7 @@ load_dotenv(dotenv_path=project_root / ".env")
 from bot.core.fvg_analysis import find_fair_value_gaps  # noqa: E402
 from bot.core.logger import setup_logger  # noqa: E402
 from bot.core.poi_zones import create_poi_zones_from_swings  # noqa: E402
-from bot.core.redis_keys import get_direction_key, get_liquidation_key  # noqa: E402
+from bot.repository.redis_storage import RedisRepository  # noqa: E402
 from bot.core.swing_analysis import find_swing_points  # noqa: E402
 from bot.exchange.coindcx_api import CoinDCXAPI  # noqa: E402
 
@@ -120,7 +119,7 @@ class LiquidationResult:
 class LiquidationServiceInterface(ABC):
     """
     Abstract interface for Liquidation Service.
-    
+
     Defines the contract that any liquidation service implementation must follow.
     """
 
@@ -148,7 +147,7 @@ class LiquidationServiceInterface(ABC):
 class LiquidationService(LiquidationServiceInterface):
     """
     Service B: Liquidation Zone Identification
-    
+
     Analyzes price action to identify POI zones based on market direction:
     - Bullish: Finds support levels (bounce zones)
     - Bearish: Finds resistance levels (rejection zones)
@@ -161,11 +160,10 @@ class LiquidationService(LiquidationServiceInterface):
         self._raw_config = self._load_yaml_config(config_path)
 
         self._logger = self._setup_logger()
-        self._redis_client = self._setup_redis()
+        self._redis = self._setup_redis()
         self._api = self._setup_api()
         self._config = self._parse_liquidation_config()
         self._symbols = self._load_symbols()
-        self._key_prefix = self._raw_config.get("redis", {}).get("key_prefix", "smc")
 
         self._log_initialization()
 
@@ -190,16 +188,19 @@ class LiquidationService(LiquidationServiceInterface):
             log_file="logs/service_b_liquidation.log",
         )
 
-    def _setup_redis(self) -> redis.Redis:
-        """Setup and return Redis client."""
+    def _setup_redis(self) -> RedisRepository:
+        """Setup and return Redis repository."""
         redis_config = self._raw_config.get("redis", {})
-        return redis.Redis(
+        repo = RedisRepository(
             host=redis_config.get("host", "localhost"),
             port=redis_config.get("port", 6379),
             db=redis_config.get("db", 0),
             password=redis_config.get("password"),
-            decode_responses=True,
+            key_prefix=redis_config.get("key_prefix", "smc"),
+            logger=self._logger,
         )
+        repo.connect()
+        return repo
 
     def _setup_api(self) -> CoinDCXAPI:
         """Setup and return API client."""
@@ -239,20 +240,32 @@ class LiquidationService(LiquidationServiceInterface):
         return LiquidationConfig(
             timeframe=redis_config.get("analysis_timeframe", "4h"),
             liquidation_ttl=redis_config.get("liquidation_ttl", 300),
-            analysis_interval_seconds=redis_config.get("analysis_interval_seconds", 600),
+            analysis_interval_seconds=redis_config.get(
+                "analysis_interval_seconds", 600
+            ),
             swing_point_lookback=direction_cascade[0][1] if direction_cascade else 5,
-            max_candles=max(cfg[0] for cfg in direction_cascade) if direction_cascade else 120,
+            max_candles=max(cfg[0] for cfg in direction_cascade)
+            if direction_cascade
+            else 120,
             min_zone_size_percent=0.001,
             max_zone_size_percent=0.05,
             fvg_zones_enabled=strategy_config.get("fvg_zones_enabled", True),
             fvg_atr_multiplier=strategy_config.get("fvg_atr_multiplier", 0.15),
             fvg_atr_period=strategy_config.get("fvg_atr_period", 20),
-            ranged_max_resistance_zones=redis_config.get("ranged_max_resistance_zones", 3),
+            ranged_max_resistance_zones=redis_config.get(
+                "ranged_max_resistance_zones", 3
+            ),
             ranged_max_support_zones=redis_config.get("ranged_max_support_zones", 3),
             zone_tolerance=float(liquidation_config.get("zone_tolerance", 0.0)),
-            manipulation_filter_enabled=redis_config.get("manipulation_filter_enabled", True),
-            manipulation_wick_threshold=redis_config.get("manipulation_wick_threshold", 0.65),
-            manipulation_atr_multiplier=redis_config.get("manipulation_atr_multiplier", 3.0),
+            manipulation_filter_enabled=redis_config.get(
+                "manipulation_filter_enabled", True
+            ),
+            manipulation_wick_threshold=redis_config.get(
+                "manipulation_wick_threshold", 0.65
+            ),
+            manipulation_atr_multiplier=redis_config.get(
+                "manipulation_atr_multiplier", 3.0
+            ),
         )
 
     def _load_symbols(self) -> List[str]:
@@ -295,18 +308,16 @@ class LiquidationService(LiquidationServiceInterface):
     async def _get_direction_data(self, symbol: str) -> Optional[DirectionData]:
         """Get direction data from Redis (Service A output)."""
         try:
-            key = get_direction_key(symbol, self._key_prefix)
-            data = await self._redis_client.get(key)
+            raw_data = await self._redis.get_direction(symbol)
 
-            if not data:
+            if not raw_data:
                 return None
-
-            raw_data = json.loads(data)
             filtered_highs = [
                 (h["index"], h["price"]) for h in raw_data.get("filtered_highs", [])
             ]
             filtered_lows = [
-                (low["index"], low["price"]) for low in raw_data.get("filtered_lows", [])
+                (low["index"], low["price"])
+                for low in raw_data.get("filtered_lows", [])
             ]
 
             return DirectionData(
@@ -354,17 +365,22 @@ class LiquidationService(LiquidationServiceInterface):
         for swing_num, (swing_idx, swing_high_price) in enumerate(swing_highs):
             for i in range(swing_idx + 1, len(df)):
                 candle = df.iloc[i]
-                if candle["close"] > swing_high_price and candle["close"] > candle["open"]:
+                if (
+                    candle["close"] > swing_high_price
+                    and candle["close"] > candle["open"]
+                ):
                     if i > 0:
                         poi_candle = df.iloc[i - 1]
-                        poi_zones.append({
-                            "bos_candle_idx": i,
-                            "swing_high_idx": swing_idx,
-                            "swing_high_price": swing_high_price,
-                            "bos_price": candle["close"],
-                            "poi_candle": poi_candle,
-                            "zone_type": "support",
-                        })
+                        poi_zones.append(
+                            {
+                                "bos_candle_idx": i,
+                                "swing_high_idx": swing_idx,
+                                "swing_high_price": swing_high_price,
+                                "bos_price": candle["close"],
+                                "poi_candle": poi_candle,
+                                "zone_type": "support",
+                            }
+                        )
                         self._logger.debug(
                             f"[{symbol}] BOS #{len(poi_zones)}: Candle {i} broke above swing #{swing_num + 1}"
                         )
@@ -384,17 +400,22 @@ class LiquidationService(LiquidationServiceInterface):
         for swing_num, (swing_idx, swing_low_price) in enumerate(swing_lows):
             for i in range(swing_idx + 1, len(df)):
                 candle = df.iloc[i]
-                if candle["close"] < swing_low_price and candle["close"] < candle["open"]:
+                if (
+                    candle["close"] < swing_low_price
+                    and candle["close"] < candle["open"]
+                ):
                     if i > 0:
                         poi_candle = df.iloc[i - 1]
-                        poi_zones.append({
-                            "bos_candle_idx": i,
-                            "swing_low_idx": swing_idx,
-                            "swing_low_price": swing_low_price,
-                            "bos_price": candle["close"],
-                            "poi_candle": poi_candle,
-                            "zone_type": "resistance",
-                        })
+                        poi_zones.append(
+                            {
+                                "bos_candle_idx": i,
+                                "swing_low_idx": swing_idx,
+                                "swing_low_price": swing_low_price,
+                                "bos_price": candle["close"],
+                                "poi_candle": poi_candle,
+                                "zone_type": "resistance",
+                            }
+                        )
                         self._logger.debug(
                             f"[{symbol}] BOS #{len(poi_zones)}: Candle {i} broke below swing #{swing_num + 1}"
                         )
@@ -469,7 +490,7 @@ class LiquidationService(LiquidationServiceInterface):
     ) -> List[Dict]:
         """
         Find all POI zones based on direction.
-        
+
         Combines BOS-based and FVG-based zones for trending markets,
         or swing-based zones for ranged markets.
         """
@@ -539,8 +560,10 @@ class LiquidationService(LiquidationServiceInterface):
             return None
 
         # Calculate zone size
-        zone_size = ((zone_high_tolerated - zone_low_tolerated) /
-                     ((zone_high_tolerated + zone_low_tolerated) / 2)) * 100
+        zone_size = (
+            (zone_high_tolerated - zone_low_tolerated)
+            / ((zone_high_tolerated + zone_low_tolerated) / 2)
+        ) * 100
 
         # Build origin candle data if available
         origin_candle = None
@@ -586,7 +609,9 @@ class LiquidationService(LiquidationServiceInterface):
         zones = []
 
         for poi_zone in raw_zones:
-            zone = self._build_liquidation_zone(poi_zone, direction, len(df), last_price)
+            zone = self._build_liquidation_zone(
+                poi_zone, direction, len(df), last_price
+            )
             if zone:
                 zones.append(zone)
 
@@ -631,9 +656,8 @@ class LiquidationService(LiquidationServiceInterface):
                 "service_version": "B_v1.0",
             }
 
-            redis_key = get_liquidation_key(symbol, self._key_prefix)
-            await self._redis_client.setex(
-                redis_key, self._config.liquidation_ttl, json.dumps(liquidation_data)
+            await self._redis.set_liquidation(
+                symbol, liquidation_data, self._config.liquidation_ttl
             )
 
             self._log_published_zones(symbol, direction_data.direction, zones)
@@ -680,7 +704,9 @@ class LiquidationService(LiquidationServiceInterface):
                 return LiquidationResult(symbol, direction, [], False)
 
             # Find liquidation zones
-            zones = self._find_liquidation_zones(closed_df, direction, direction_data, symbol)
+            zones = self._find_liquidation_zones(
+                closed_df, direction, direction_data, symbol
+            )
 
             if not zones:
                 self._logger.debug(f"[{symbol}] No liquidation zones found")
@@ -707,7 +733,9 @@ class LiquidationService(LiquidationServiceInterface):
 
         zones_published = sum(1 for r in results if r.success)
         self._logger.info(f"✅ Cycle completed in {cycle_time:.2f}s")
-        self._logger.info(f"📤 Zones published for {zones_published}/{len(self._symbols)} symbols")
+        self._logger.info(
+            f"📤 Zones published for {zones_published}/{len(self._symbols)} symbols"
+        )
 
     async def _analyze_all_symbols(self) -> List[LiquidationResult]:
         """Analyze all symbols concurrently."""
@@ -729,7 +757,9 @@ class LiquidationService(LiquidationServiceInterface):
             interval_seconds = self._config.analysis_interval_seconds
 
         self._logger.info("🎯 Starting Liquidation Service (Service B)")
-        self._logger.info(f"   Interval: {interval_seconds}s ({interval_seconds // 60}min)")
+        self._logger.info(
+            f"   Interval: {interval_seconds}s ({interval_seconds // 60}min)"
+        )
         self._logger.info("=" * 80)
 
         while True:

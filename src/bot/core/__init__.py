@@ -22,7 +22,6 @@ from bot.core.swing_analysis import (
 )
 from bot.core.fvg_analysis import find_fair_value_gaps
 from bot.core.technical_indicators import calculate_atr
-from bot.core.redis_keys import get_direction_key, get_liquidation_key
 from bot.core.poi_zones import create_poi_zones_from_swings
 
 __all__ = [
@@ -38,9 +37,6 @@ __all__ = [
     "find_fair_value_gaps",
     # Technical Indicators
     "calculate_atr",
-    # Redis Keys
-    "get_direction_key",
-    "get_liquidation_key",
     # POI Zones
     "create_poi_zones_from_swings",
 ]

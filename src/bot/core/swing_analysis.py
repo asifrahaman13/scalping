@@ -34,7 +34,7 @@ def calculate_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     tr3 = abs(low - close)
 
     tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-    atr = tr.rolling(window=period, min_periods=1).mean()
+    atr: pd.Series = tr.rolling(window=period, min_periods=1).mean()  # type: ignore[assignment]
 
     return atr
 

@@ -24,14 +24,72 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from enum import Enum
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
-import redis.asyncio as redis
 import yaml
 from dotenv import load_dotenv
+
+
+# =============================================================================
+# Enums
+# =============================================================================
+
+
+class TradeDirection(str, Enum):
+    """Trade direction enum."""
+
+    LONG = "long"
+    SHORT = "short"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class OrderType(str, Enum):
+    """Order type enum."""
+
+    MARKET = "market"
+    LIMIT = "limit"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class SLType(str, Enum):
+    """Stop loss type enum."""
+
+    BEHIND_CANDLE = "behind_candle"
+    LIQUIDITY_ZONE = "liquidity_zone"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class PatternType(str, Enum):
+    """Pattern type enum."""
+
+    SWING_POINT = "swing_point"
+    BREAKOUT_CANDLE = "breakout_candle"
+    DISPLACEMENT = "displacement"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class MarketBias(str, Enum):
+    """Market bias/direction enum."""
+
+    BULLISH = "bullish"
+    BEARISH = "bearish"
+    RANGED = "ranged"
+
+    def __str__(self) -> str:
+        return self.value
+
 
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
@@ -40,7 +98,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 project_root = Path(__file__).parent.parent.parent.parent.parent
 load_dotenv(dotenv_path=project_root / ".env")
 
-from bot.core.mongodb_storage import get_mongodb_storage  # noqa: E402
+from bot.repository.mongodb_storage import get_mongodb_storage  # noqa: E402
+from bot.repository.redis_storage import RedisRepository  # noqa: E402
+from bot.core.technical_indicators import calculate_atr  # noqa: E402
 from bot.exchange.coindcx_api import CoinDCXAPI  # noqa: E402
 
 
@@ -53,12 +113,14 @@ from bot.exchange.coindcx_api import CoinDCXAPI  # noqa: E402
 class ExecutionConfig:
     """Configuration for execution service."""
 
+    # General settings
     timeframe: str
     execution_ttl: int
     analysis_interval_seconds: int
     candles_required: int
     analysis_candles: int
     pattern_detection_lookback: int
+
     # Swing point settings
     swing_point_enabled: bool
     strong_wick_ratio: float
@@ -66,19 +128,21 @@ class ExecutionConfig:
     wick_respect_ratio: float
     wick_respect_tolerance: float
     zone_breakout_confirmation_enabled: bool
+
     # Breakout candle settings
     breakout_candle_enabled: bool
     breakout_candle_scan_candles: int
-    breakout_candle_tp_multiplier: float
     breakout_candle_atr_period: int
     breakout_candle_atr_multiplier: float
     breakout_candle_min_body_ratio: float
     breakout_candle_respect_candles: int
+
     # SL/TP settings
-    sl_type: str
+    sl_type: SLType
     sl_buffer_percent: float
     confirmation_margin_percent: float
     trade_amount_usdt: float
+
     # Risk management
     tp_multiplier_bullish: float
     tp_multiplier_bearish: float
@@ -87,14 +151,16 @@ class ExecutionConfig:
     adaptive_tp_atr_period: int
     adaptive_tp_max_sl_distance_pct_cap: float
     adaptive_tp_min_sl_distance_pct: float
-    skip_if_sl_exceeds_cap: bool  # If true, skip trade; if false, clamp SL
+    skip_if_sl_exceeds_cap: bool
     adaptive_tp_default: float
     adaptive_tp_brackets: List[Dict] = field(default_factory=list)
     tp_multiplier_by_pattern: Dict = field(default_factory=dict)
+
     # Market direction filters
     trade_bullish_markets: bool = True
     trade_bearish_markets: bool = True
     trade_ranged_markets: bool = True
+
     # Displacement entry settings
     displacement_entry_enabled: bool = False
     displacement_lookback_candles: int = 20
@@ -102,9 +168,9 @@ class ExecutionConfig:
     displacement_atr_period: int = 14
     displacement_atr_multiplier: float = 2.0
     displacement_rejection_pct: float = 0.50
-    displacement_tp_multiplier: float = 1.5
+
     # Order type settings
-    order_type: str = "market"  # "market" or "limit"
+    order_type: OrderType = OrderType.MARKET
     limit_entry_displacement_pct: float = 0.60
     limit_entry_swing_point_pct: float = 0.50
     limit_entry_breakout_pct: float = 0.50
@@ -114,14 +180,14 @@ class ExecutionConfig:
 class PatternResult:
     """Result of pattern detection."""
 
-    direction: str  # "long" or "short"
-    pattern_type: str  # "swing_point", "breakout_candle", or "displacement"
+    direction: TradeDirection
+    pattern_type: PatternType
     pattern_sl_price: float
     pattern_candle: Dict
     swing_candle: Optional[Dict] = None
     tp_multiplier_override: Optional[float] = None
     tp_multiplier_source: str = "fixed"
-    force_sl_type: Optional[str] = None
+    force_sl_type: Optional[SLType] = None
 
 
 @dataclass
@@ -170,7 +236,7 @@ class ExecutionServiceInterface(ABC):
 class ExecutionService(ExecutionServiceInterface):
     """
     Service C: Execution Service
-    
+
     Monitors POI zones and executes trades when reversal patterns form.
     """
 
@@ -180,15 +246,16 @@ class ExecutionService(ExecutionServiceInterface):
         self._raw_config = self._load_yaml_config(config_path)
 
         self._logger = self._setup_logger()
-        self._redis_client = self._setup_redis()
+        self._redis = self._setup_redis()
         self._api = self._setup_api()
         self._config = self._parse_execution_config()
         self._symbols = self._load_symbols()
-        self._key_prefix = self._raw_config.get("redis", {}).get("key_prefix", "smc")
 
         # MongoDB (lazy initialization)
         self._mongodb_storage = None
-        self._mongodb_enabled = self._raw_config.get("mongodb", {}).get("enabled", False)
+        self._mongodb_enabled = self._raw_config.get("mongodb", {}).get(
+            "enabled", False
+        )
 
         self._log_initialization()
 
@@ -231,16 +298,19 @@ class ExecutionService(ExecutionServiceInterface):
 
         return logger
 
-    def _setup_redis(self) -> redis.Redis:
-        """Setup and return Redis client."""
+    def _setup_redis(self) -> RedisRepository:
+        """Setup and return Redis repository."""
         redis_config = self._raw_config.get("redis", {})
-        return redis.Redis(
+        repo = RedisRepository(
             host=redis_config.get("host", "localhost"),
             port=redis_config.get("port", 6379),
             db=redis_config.get("db", 0),
             password=redis_config.get("password"),
-            decode_responses=True,
+            key_prefix=redis_config.get("key_prefix", "smc"),
+            logger=self._logger,
         )
+        repo.connect()
+        return repo
 
     def _setup_api(self) -> CoinDCXAPI:
         """Setup and return API client."""
@@ -265,7 +335,9 @@ class ExecutionService(ExecutionServiceInterface):
     def _parse_execution_config(self) -> ExecutionConfig:
         """Parse and return execution-specific configuration."""
         redis_config = self._raw_config.get("redis", {})
-        smc_config = self._raw_config.get("strategy", {}).get("smart_money_execution", {})
+        smc_config = self._raw_config.get("strategy", {}).get(
+            "smart_money_execution", {}
+        )
         risk_config = self._raw_config.get("risk_management", {})
         adaptive_cfg = risk_config.get("adaptive_tp_multiplier", {})
 
@@ -277,7 +349,9 @@ class ExecutionService(ExecutionServiceInterface):
         return ExecutionConfig(
             timeframe=smc_config.get("execution_timeframe", "15m"),
             execution_ttl=3600,
-            analysis_interval_seconds=redis_config.get("execution_interval_seconds", 60),
+            analysis_interval_seconds=redis_config.get(
+                "execution_interval_seconds", 60
+            ),
             candles_required=smc_config.get("candles_required", 15),
             analysis_candles=smc_config.get("analysis_candles", 10),
             pattern_detection_lookback=smc_config.get("pattern_detection_lookback", 4),
@@ -286,25 +360,40 @@ class ExecutionService(ExecutionServiceInterface):
             wick_respect_candles=smc_config.get("wick_respect_candles", 10),
             wick_respect_ratio=smc_config.get("wick_respect_ratio", 0.5),
             wick_respect_tolerance=smc_config.get("wick_respect_tolerance", 0.002),
-            zone_breakout_confirmation_enabled=smc_config.get("zone_breakout_confirmation_enabled", True),
+            zone_breakout_confirmation_enabled=smc_config.get(
+                "zone_breakout_confirmation_enabled", True
+            ),
             breakout_candle_enabled=smc_config.get("breakout_candle_enabled", False),
-            breakout_candle_scan_candles=smc_config.get("breakout_candle_scan_candles", 2),
-            breakout_candle_tp_multiplier=float(smc_config.get("breakout_candle_tp_multiplier", 3.0)),
+            breakout_candle_scan_candles=smc_config.get(
+                "breakout_candle_scan_candles", 2
+            ),
             breakout_candle_atr_period=smc_config.get("breakout_candle_atr_period", 14),
-            breakout_candle_atr_multiplier=float(smc_config.get("breakout_candle_atr_multiplier", 2.0)),
-            breakout_candle_min_body_ratio=float(smc_config.get("breakout_candle_min_body_ratio", 0.8)),
-            breakout_candle_respect_candles=int(smc_config.get("breakout_candle_respect_candles", 5)),
-            sl_type=smc_config.get("sl_type", "behind_candle"),
+            breakout_candle_atr_multiplier=float(
+                smc_config.get("breakout_candle_atr_multiplier", 2.0)
+            ),
+            breakout_candle_min_body_ratio=float(
+                smc_config.get("breakout_candle_min_body_ratio", 0.8)
+            ),
+            breakout_candle_respect_candles=int(
+                smc_config.get("breakout_candle_respect_candles", 5)
+            ),
+            sl_type=SLType(smc_config.get("sl_type", "behind_candle")),
             sl_buffer_percent=smc_config.get("sl_buffer_percent", 0.002),
-            confirmation_margin_percent=smc_config.get("confirmation_margin_percent", 0.0015),
+            confirmation_margin_percent=smc_config.get(
+                "confirmation_margin_percent", 0.0015
+            ),
             trade_amount_usdt=smc_config.get("trade_amount_usdt", 10.0),
             tp_multiplier_bullish=risk_config.get("tp_multiplier_bullish", 1.3),
             tp_multiplier_bearish=risk_config.get("tp_multiplier_bearish", 1.3),
             tp_multiplier_ranged=risk_config.get("tp_multiplier_ranged", 1.0),
             adaptive_tp_enabled=adaptive_cfg.get("enabled", False),
             adaptive_tp_atr_period=adaptive_cfg.get("atr_period", 14),
-            adaptive_tp_max_sl_distance_pct_cap=float(adaptive_cfg.get("max_sl_distance_pct_cap", 0.85)),
-            adaptive_tp_min_sl_distance_pct=float(adaptive_cfg.get("min_sl_distance_pct", 0.0)),
+            adaptive_tp_max_sl_distance_pct_cap=float(
+                adaptive_cfg.get("max_sl_distance_pct_cap", 0.85)
+            ),
+            adaptive_tp_min_sl_distance_pct=float(
+                adaptive_cfg.get("min_sl_distance_pct", 0.0)
+            ),
             skip_if_sl_exceeds_cap=adaptive_cfg.get("skip_if_sl_exceeds_cap", False),
             adaptive_tp_default=adaptive_cfg.get("default_multiplier", 1.3),
             adaptive_tp_brackets=sorted_brackets,
@@ -313,18 +402,33 @@ class ExecutionService(ExecutionServiceInterface):
             trade_bearish_markets=smc_config.get("trade_bearish_markets", True),
             trade_ranged_markets=smc_config.get("trade_ranged_markets", True),
             # Displacement entry
-            displacement_entry_enabled=smc_config.get("displacement_entry_enabled", False),
-            displacement_lookback_candles=int(smc_config.get("displacement_lookback_candles", 20)),
-            displacement_max_wick_pct=float(smc_config.get("displacement_max_wick_pct", 0.20)),
+            displacement_entry_enabled=smc_config.get(
+                "displacement_entry_enabled", False
+            ),
+            displacement_lookback_candles=int(
+                smc_config.get("displacement_lookback_candles", 20)
+            ),
+            displacement_max_wick_pct=float(
+                smc_config.get("displacement_max_wick_pct", 0.20)
+            ),
             displacement_atr_period=int(smc_config.get("displacement_atr_period", 14)),
-            displacement_atr_multiplier=float(smc_config.get("displacement_atr_multiplier", 2.0)),
-            displacement_rejection_pct=float(smc_config.get("displacement_rejection_pct", 0.50)),
-            displacement_tp_multiplier=float(smc_config.get("displacement_tp_multiplier", 1.5)),
+            displacement_atr_multiplier=float(
+                smc_config.get("displacement_atr_multiplier", 2.0)
+            ),
+            displacement_rejection_pct=float(
+                smc_config.get("displacement_rejection_pct", 0.50)
+            ),
             # Order type settings
-            order_type=smc_config.get("order_type", "market").lower(),
-            limit_entry_displacement_pct=float(smc_config.get("limit_entry_displacement_pct", 0.60)),
-            limit_entry_swing_point_pct=float(smc_config.get("limit_entry_swing_point_pct", 0.50)),
-            limit_entry_breakout_pct=float(smc_config.get("limit_entry_breakout_pct", 0.50)),
+            order_type=OrderType(smc_config.get("order_type", "market").lower()),
+            limit_entry_displacement_pct=float(
+                smc_config.get("limit_entry_displacement_pct", 0.60)
+            ),
+            limit_entry_swing_point_pct=float(
+                smc_config.get("limit_entry_swing_point_pct", 0.50)
+            ),
+            limit_entry_breakout_pct=float(
+                smc_config.get("limit_entry_breakout_pct", 0.50)
+            ),
         )
 
     def _load_symbols(self) -> List[str]:
@@ -337,27 +441,25 @@ class ExecutionService(ExecutionServiceInterface):
         self._logger.info("🚀 Execution Service (Service C) initialized")
         self._logger.info(f"   Timeframe: {self._config.timeframe}")
         self._logger.info(f"   Symbols: {len(self._symbols)}")
-        self._logger.info(f"   Analysis interval: {self._config.analysis_interval_seconds}s")
-        self._logger.info(f"   Swing Point: {'enabled' if self._config.swing_point_enabled else 'disabled'}")
-        self._logger.info(f"   Breakout Candle: {'enabled' if self._config.breakout_candle_enabled else 'disabled'}")
-        self._logger.info(f"   Displacement Entry: {'enabled' if self._config.displacement_entry_enabled else 'disabled'}")
+        self._logger.info(
+            f"   Analysis interval: {self._config.analysis_interval_seconds}s"
+        )
+        self._logger.info(
+            f"   Swing Point: {'enabled' if self._config.swing_point_enabled else 'disabled'}"
+        )
+        self._logger.info(
+            f"   Breakout Candle: {'enabled' if self._config.breakout_candle_enabled else 'disabled'}"
+        )
+        self._logger.info(
+            f"   Displacement Entry: {'enabled' if self._config.displacement_entry_enabled else 'disabled'}"
+        )
         self._logger.info(f"   Order Type: {self._config.order_type.upper()}")
         bullish = "✅" if self._config.trade_bullish_markets else "❌"
         bearish = "✅" if self._config.trade_bearish_markets else "❌"
         ranged = "✅" if self._config.trade_ranged_markets else "❌"
-        self._logger.info(f"   Markets: Bullish={bullish}, Bearish={bearish}, Ranged={ranged}")
-
-    # =========================================================================
-    # Redis Key Helpers
-    # =========================================================================
-
-    def _get_redis_key(self, symbol: str) -> str:
-        """Generate Redis key for execution data."""
-        return f"{self._key_prefix}:execution:{symbol}"
-
-    def _get_liquidation_key(self, symbol: str) -> str:
-        """Generate Redis key for liquidation zone data."""
-        return f"{self._key_prefix}:liquidation:{symbol}"
+        self._logger.info(
+            f"   Markets: Bullish={bullish}, Bearish={bearish}, Ranged={ranged}"
+        )
 
     # =========================================================================
     # Data Fetching
@@ -381,11 +483,7 @@ class ExecutionService(ExecutionServiceInterface):
     async def _get_liquidation_zones(self, symbol: str) -> Optional[Dict]:
         """Get liquidation zone data from Redis."""
         try:
-            key = self._get_liquidation_key(symbol)
-            data = await self._redis_client.get(key)
-            if data:
-                return json.loads(data)
-            return None
+            return await self._redis.get_liquidation(symbol)
         except Exception as e:
             self._logger.error(f"[{symbol}] Error getting liquidation zones: {e}")
             return None
@@ -393,11 +491,7 @@ class ExecutionService(ExecutionServiceInterface):
     async def _get_direction_data(self, symbol: str) -> Optional[Dict]:
         """Get direction data from Redis."""
         try:
-            key = f"{self._key_prefix}:direction:{symbol}"
-            data = await self._redis_client.get(key)
-            if data:
-                return json.loads(data)
-            return None
+            return await self._redis.get_direction(symbol)
         except Exception as e:
             self._logger.error(f"[{symbol}] Error getting direction data: {e}")
             return None
@@ -416,21 +510,15 @@ class ExecutionService(ExecutionServiceInterface):
     async def _get_active_symbols(self) -> List[str]:
         """Get symbols that have POI zones from Service B."""
         try:
-            pattern = f"{self._key_prefix}:liquidation:*"
-            keys = await self._redis_client.keys(pattern)
+            symbols = await self._redis.get_active_liquidation_symbols()
 
             active_symbols = []
-            for key in keys:
-                symbol = key.replace(f"{self._key_prefix}:liquidation:", "")
-                data = await self._redis_client.get(key)
-                if data:
-                    try:
-                        zone_data = json.loads(data)
-                        zones = zone_data.get("liquidation_zones", [])
-                        if zones:
-                            active_symbols.append(symbol)
-                    except json.JSONDecodeError:
-                        pass
+            for symbol in symbols:
+                zone_data = await self._redis.get_liquidation(symbol)
+                if zone_data:
+                    zones = zone_data.get("liquidation_zones", [])
+                    if zones:
+                        active_symbols.append(symbol)
 
             return active_symbols
         except Exception as e:
@@ -464,7 +552,10 @@ class ExecutionService(ExecutionServiceInterface):
         for b in self._config.adaptive_tp_brackets:
             max_pct = float(b.get("max_sl_distance_pct", 0))
             if distance_pct_used < max_pct:
-                return (float(b.get("tp_multiplier", self._config.adaptive_tp_default)), distance_pct_used)
+                return (
+                    float(b.get("tp_multiplier", self._config.adaptive_tp_default)),
+                    distance_pct_used,
+                )
 
         return (self._config.adaptive_tp_default, distance_pct_used)
 
@@ -481,14 +572,22 @@ class ExecutionService(ExecutionServiceInterface):
 
         cfg = self._config.tp_multiplier_by_pattern.get(pattern_type)
         if isinstance(cfg, dict) and cfg.get("enabled", False):
-            default_mult = float(cfg.get("default_multiplier", self._config.adaptive_tp_default))
+            default_mult = float(
+                cfg.get("default_multiplier", self._config.adaptive_tp_default)
+            )
             brackets = cfg.get("brackets", [])
             if isinstance(brackets, list):
-                brackets_sorted = sorted(brackets, key=lambda b: float(b.get("max_sl_distance_pct", 0)))
+                brackets_sorted = sorted(
+                    brackets, key=lambda b: float(b.get("max_sl_distance_pct", 0))
+                )
                 for b in brackets_sorted:
                     max_pct = float(b.get("max_sl_distance_pct", 0))
                     if distance_pct_used < max_pct:
-                        return (float(b.get("tp_multiplier", default_mult)), distance_pct_used, f"adaptive:{pattern_type}")
+                        return (
+                            float(b.get("tp_multiplier", default_mult)),
+                            distance_pct_used,
+                            f"adaptive:{pattern_type}",
+                        )
             return (default_mult, distance_pct_used, f"adaptive:{pattern_type}")
 
         if self._config.adaptive_tp_enabled:
@@ -502,17 +601,8 @@ class ExecutionService(ExecutionServiceInterface):
     # =========================================================================
 
     def _calculate_range_atr(self, df: pd.DataFrame, period: int) -> float:
-        """Calculate ATR based on full candle range."""
-        if len(df) < period:
-            period = len(df)
-
-        ranges = []
-        for i in range(1, period + 1):
-            if i <= len(df):
-                c = df.iloc[-i]
-                ranges.append(c["high"] - c["low"])
-
-        return sum(ranges) / len(ranges) if ranges else 0.0
+        """Calculate ATR using core technical indicator function."""
+        return calculate_atr(df, period)
 
     # =========================================================================
     # Pattern Detection: Swing Point
@@ -558,13 +648,17 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> Optional[Dict]:
         """Check bullish swing point pattern."""
         candle_time = str(candle_a.name)
-        
+
         # Step 1a: Strong wick validation
-        lower_wick = min(float(candle_a["open"]), float(candle_a["close"])) - float(candle_a["low"])
+        lower_wick = min(float(candle_a["open"]), float(candle_a["close"])) - float(
+            candle_a["low"]
+        )
         lower_wick_ratio = lower_wick / candle_range
 
         if lower_wick_ratio < self._config.strong_wick_ratio:
-            self._logger.debug(f"[{symbol}] Swing candle {candle_time}: wick ratio {lower_wick_ratio:.2f} < {self._config.strong_wick_ratio}")
+            self._logger.debug(
+                f"[{symbol}] Swing candle {candle_time}: wick ratio {lower_wick_ratio:.2f} < {self._config.strong_wick_ratio}"
+            )
             return None
 
         # Step 1b: Zone overlap
@@ -572,35 +666,48 @@ class ExecutionService(ExecutionServiceInterface):
             self._logger.debug(f"[{symbol}] Swing candle {candle_time}: not in zone")
             return None
 
-        self._logger.debug(f"[{symbol}] Swing candle {candle_time}: ✓ wick ratio {lower_wick_ratio:.2f}, ✓ in zone")
+        self._logger.debug(
+            f"[{symbol}] Swing candle {candle_time}: ✓ wick ratio {lower_wick_ratio:.2f}, ✓ in zone"
+        )
 
         # Step 2: Previous candles respect
-        wick_respect_level = candle_a["low"] + (lower_wick * self._config.wick_respect_ratio)
+        wick_respect_level = candle_a["low"] + (
+            lower_wick * self._config.wick_respect_ratio
+        )
         tolerance = self._config.wick_respect_tolerance
         effective_level = wick_respect_level * (1 - tolerance)
 
         lookback_start = max(0, candle_a_idx - self._config.wick_respect_candles)
         for check_idx in range(lookback_start, candle_a_idx):
             if df.iloc[check_idx]["low"] < effective_level:
-                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: previous candle breached level")
+                self._logger.debug(
+                    f"[{symbol}] Swing candle {candle_time}: previous candle breached level"
+                )
                 return None
 
         # Step 3: Failed auction - subsequent candles respect
         for check_idx in range(candle_a_idx + 1, len(df)):
             if df.iloc[check_idx]["low"] < effective_level:
-                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: subsequent candle breached level")
+                self._logger.debug(
+                    f"[{symbol}] Swing candle {candle_time}: subsequent candle breached level"
+                )
                 return None
 
         # Step 4: Zone breakout confirmation
         latest_candle = df.iloc[-1]
         if self._config.zone_breakout_confirmation_enabled:
             if latest_candle["close"] <= poi_high:
-                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: zone breakout not confirmed")
+                self._logger.debug(
+                    f"[{symbol}] Swing candle {candle_time}: zone breakout not confirmed"
+                )
                 return None
 
-        self._logger.info(f"[{symbol}] ✅ BULLISH SWING POINT @ {candle_time} | Low: {candle_a['low']:.6f}")
+        self._logger.info(
+            f"[{symbol}] ✅ BULLISH SWING POINT @ {candle_time} | Low: {candle_a['low']:.6f}"
+        )
         return {
-            "direction": "long",
+            "direction": TradeDirection.LONG.value,
+            "pattern_type": PatternType.SWING_POINT.value,
             "pattern_sl_price": candle_a["low"],
             "swing_candle": self._candle_to_dict(candle_a),
             "pattern_candle": self._candle_to_dict(latest_candle),
@@ -618,13 +725,17 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> Optional[Dict]:
         """Check bearish swing point pattern."""
         candle_time = str(candle_a.name)
-        
+
         # Step 1a: Strong wick validation
-        upper_wick = float(candle_a["high"]) - max(float(candle_a["open"]), float(candle_a["close"]))
+        upper_wick = float(candle_a["high"]) - max(
+            float(candle_a["open"]), float(candle_a["close"])
+        )
         upper_wick_ratio = upper_wick / candle_range
 
         if upper_wick_ratio < self._config.strong_wick_ratio:
-            self._logger.debug(f"[{symbol}] Swing candle {candle_time}: wick ratio {upper_wick_ratio:.2f} < {self._config.strong_wick_ratio}")
+            self._logger.debug(
+                f"[{symbol}] Swing candle {candle_time}: wick ratio {upper_wick_ratio:.2f} < {self._config.strong_wick_ratio}"
+            )
             return None
 
         # Step 1b: Zone overlap
@@ -632,35 +743,48 @@ class ExecutionService(ExecutionServiceInterface):
             self._logger.debug(f"[{symbol}] Swing candle {candle_time}: not in zone")
             return None
 
-        self._logger.debug(f"[{symbol}] Swing candle {candle_time}: ✓ wick ratio {upper_wick_ratio:.2f}, ✓ in zone")
+        self._logger.debug(
+            f"[{symbol}] Swing candle {candle_time}: ✓ wick ratio {upper_wick_ratio:.2f}, ✓ in zone"
+        )
 
         # Step 2: Previous candles respect
-        wick_respect_level = candle_a["high"] - (upper_wick * self._config.wick_respect_ratio)
+        wick_respect_level = candle_a["high"] - (
+            upper_wick * self._config.wick_respect_ratio
+        )
         tolerance = self._config.wick_respect_tolerance
         effective_level = wick_respect_level * (1 + tolerance)
 
         lookback_start = max(0, candle_a_idx - self._config.wick_respect_candles)
         for check_idx in range(lookback_start, candle_a_idx):
             if df.iloc[check_idx]["high"] > effective_level:
-                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: previous candle breached level")
+                self._logger.debug(
+                    f"[{symbol}] Swing candle {candle_time}: previous candle breached level"
+                )
                 return None
 
         # Step 3: Failed auction - subsequent candles respect
         for check_idx in range(candle_a_idx + 1, len(df)):
             if df.iloc[check_idx]["high"] > effective_level:
-                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: subsequent candle breached level")
+                self._logger.debug(
+                    f"[{symbol}] Swing candle {candle_time}: subsequent candle breached level"
+                )
                 return None
 
         # Step 4: Zone breakout confirmation
         latest_candle = df.iloc[-1]
         if self._config.zone_breakout_confirmation_enabled:
             if latest_candle["close"] >= poi_low:
-                self._logger.debug(f"[{symbol}] Swing candle {candle_time}: zone breakout not confirmed")
+                self._logger.debug(
+                    f"[{symbol}] Swing candle {candle_time}: zone breakout not confirmed"
+                )
                 return None
 
-        self._logger.info(f"[{symbol}] ✅ BEARISH SWING POINT @ {candle_time} | High: {candle_a['high']:.6f}")
+        self._logger.info(
+            f"[{symbol}] ✅ BEARISH SWING POINT @ {candle_time} | High: {candle_a['high']:.6f}"
+        )
         return {
-            "direction": "short",
+            "direction": TradeDirection.SHORT.value,
+            "pattern_type": PatternType.SWING_POINT.value,
             "pattern_sl_price": candle_a["high"],
             "swing_candle": self._candle_to_dict(candle_a),
             "pattern_candle": self._candle_to_dict(latest_candle),
@@ -691,7 +815,9 @@ class ExecutionService(ExecutionServiceInterface):
             return None
 
         try:
-            lookback_candles = df.iloc[-(self._config.pattern_detection_lookback + 1):-2]
+            lookback_candles = df.iloc[
+                -(self._config.pattern_detection_lookback + 1) : -2
+            ]
 
             for i in range(len(lookback_candles)):
                 candle_a = lookback_candles.iloc[i]
@@ -722,7 +848,7 @@ class ExecutionService(ExecutionServiceInterface):
     def _detect_breakout_candle_in_zone(
         self,
         df: pd.DataFrame,
-        market_direction: str,
+        market_direction: MarketBias,
         poi_low: float,
         poi_high: float,
         symbol: str,
@@ -755,95 +881,186 @@ class ExecutionService(ExecutionServiceInterface):
             self._logger.error(f"[{symbol}] Error in BreakoutCandle detection: {e}")
             return None
 
+    def _extract_candle_data(self, candle: pd.Series) -> Dict[str, Any]:
+        """Extract OHLC data from candle Series."""
+        return {
+            "time": str(candle.name),
+            "open": float(candle["open"]),
+            "close": float(candle["close"]),
+            "high": float(candle["high"]),
+            "low": float(candle["low"]),
+            "range": float(candle["high"]) - float(candle["low"]),
+            "body": abs(float(candle["close"]) - float(candle["open"])),
+            "is_bullish": float(candle["close"]) > float(candle["open"]),
+            "is_bearish": float(candle["close"]) < float(candle["open"]),
+        }
+
+    def _validate_breakout_atr(
+        self,
+        candle_range: float,
+        closed_df: pd.DataFrame,
+        symbol: str,
+        candle_time: str,
+    ) -> bool:
+        """Validate candle range meets ATR requirement."""
+        range_atr = self._calculate_range_atr(
+            closed_df, self._config.breakout_candle_atr_period
+        )
+        min_range_required = range_atr * self._config.breakout_candle_atr_multiplier
+
+        if range_atr > 0 and candle_range < min_range_required:
+            self._logger.debug(
+                f"[{symbol}] Breakout candle {candle_time}: range {candle_range:.6f} < ATR min {min_range_required:.6f}"
+            )
+            return False
+        return True
+
+    def _validate_breakout_body_ratio(
+        self, body: float, candle_range: float, symbol: str, candle_time: str
+    ) -> bool:
+        """Validate candle body ratio meets minimum requirement."""
+        if candle_range <= 0:
+            return True
+
+        body_ratio = body / candle_range
+        if body_ratio < self._config.breakout_candle_min_body_ratio:
+            self._logger.debug(
+                f"[{symbol}] Breakout candle {candle_time}: body ratio {body_ratio:.2f} < {self._config.breakout_candle_min_body_ratio}"
+            )
+            return False
+        return True
+
+    def _validate_breakout_respect(
+        self,
+        closed_df: pd.DataFrame,
+        closed_idx: int,
+        candle_close: float,
+        market_direction: MarketBias,
+        symbol: str,
+        candle_time: str,
+    ) -> bool:
+        """Validate prior candles respect the breakout level."""
+        respect_n = self._config.breakout_candle_respect_candles
+        if respect_n <= 0:
+            return True
+
+        if closed_idx < respect_n:
+            return False
+
+        prior_slice = closed_df.iloc[closed_idx - respect_n : closed_idx]
+
+        if market_direction == MarketBias.BULLISH:
+            if (prior_slice["high"] >= candle_close).any():
+                self._logger.debug(
+                    f"[{symbol}] Breakout candle {candle_time}: prior candles breached close (bullish)"
+                )
+                return False
+        elif market_direction == MarketBias.BEARISH:
+            if (prior_slice["low"] <= candle_close).any():
+                self._logger.debug(
+                    f"[{symbol}] Breakout candle {candle_time}: prior candles breached close (bearish)"
+                )
+                return False
+        return True
+
+    def _validate_zone_touch(
+        self, candle_low: float, candle_high: float, poi_low: float, poi_high: float
+    ) -> bool:
+        """Check if candle touches the POI zone."""
+        return candle_low <= poi_high and candle_high >= poi_low
+
+    def _get_candle_index(self, closed_df: pd.DataFrame, candle: pd.Series) -> int:
+        """Get the index of a candle in the dataframe."""
+        _loc = closed_df.index.get_loc(candle.name)
+        return int(_loc.start) if isinstance(_loc, slice) else int(_loc)
+
+    def _build_breakout_result(
+        self,
+        direction: TradeDirection,
+        pattern_candle: Dict,
+        sl_price: float,
+    ) -> Dict:
+        """Build the breakout candle pattern result dictionary."""
+        return {
+            "direction": direction.value,
+            "pattern_type": PatternType.BREAKOUT_CANDLE.value,
+            "pattern_candle": pattern_candle,
+            "pattern_sl_price": sl_price,
+        }
+
     def _check_breakout_candle(
         self,
         candle: pd.Series,
         closed_df: pd.DataFrame,
-        market_direction: str,
+        market_direction: MarketBias,
         poi_low: float,
         poi_high: float,
         symbol: str,
     ) -> Optional[Dict]:
         """Check if a candle is a valid breakout candle."""
-        candle_time = str(candle.name)
-        candle_open = float(candle["open"])
-        candle_close = float(candle["close"])
-        candle_high = float(candle["high"])
-        candle_low = float(candle["low"])
-        candle_range = candle_high - candle_low
+        # Extract candle data
+        data = self._extract_candle_data(candle)
+        candle_time = str(data["time"])
 
-        # Strength filter 1: ATR check
-        range_atr = self._calculate_range_atr(closed_df, self._config.breakout_candle_atr_period)
-        min_range_required = range_atr * self._config.breakout_candle_atr_multiplier
-        if range_atr > 0 and candle_range < min_range_required:
-            self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: range {candle_range:.6f} < ATR min {min_range_required:.6f}")
+        # Validate ATR strength
+        if not self._validate_breakout_atr(
+            data["range"], closed_df, symbol, candle_time
+        ):
             return None
 
-        # Strength filter 2: Body ratio
-        if candle_range > 0:
-            body_size = abs(candle_close - candle_open)
-            body_ratio = body_size / candle_range
-            if body_ratio < self._config.breakout_candle_min_body_ratio:
-                self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: body ratio {body_ratio:.2f} < {self._config.breakout_candle_min_body_ratio}")
-                return None
+        # Validate body ratio
+        if not self._validate_breakout_body_ratio(
+            data["body"], data["range"], symbol, candle_time
+        ):
+            return None
 
         # Get candle index
-        _loc = closed_df.index.get_loc(candle.name)
-        closed_idx = int(_loc.start) if isinstance(_loc, slice) else int(_loc)
+        closed_idx = self._get_candle_index(closed_df, candle)
 
-        # Respect filter
-        respect_n = self._config.breakout_candle_respect_candles
-        if respect_n > 0:
-            if closed_idx < respect_n:
-                return None
-
-            prior_slice = closed_df.iloc[closed_idx - respect_n:closed_idx]
-
-            if market_direction == "bullish":
-                if (prior_slice["high"] >= candle_close).any():
-                    self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: prior candles breached close (bullish)")
-                    return None
-            elif market_direction == "bearish":
-                if (prior_slice["low"] <= candle_close).any():
-                    self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: prior candles breached close (bearish)")
-                    return None
-
-        # Zone touch check
-        if not (candle_low <= poi_high and candle_high >= poi_low):
-            self._logger.debug(f"[{symbol}] Breakout candle {candle_time}: doesn't touch zone")
+        # Validate respect filter
+        if not self._validate_breakout_respect(
+            closed_df, closed_idx, data["close"], market_direction, symbol, candle_time
+        ):
             return None
 
-        is_bullish = candle_close > candle_open
-        is_bearish = candle_close < candle_open
+        # Validate zone touch
+        if not self._validate_zone_touch(data["low"], data["high"], poi_low, poi_high):
+            self._logger.debug(
+                f"[{symbol}] Breakout candle {candle_time}: doesn't touch zone"
+            )
+            return None
 
         # Get previous candle for SL
         if closed_idx <= 0:
             return None
         prev_candle = closed_df.iloc[closed_idx - 1]
-
         pattern_candle_dict = self._candle_to_dict(candle)
 
-        if market_direction == "bearish" and is_bearish and candle_close < poi_low:
-            self._logger.info(f"[{symbol}] ✅ BEARISH BREAKOUT @ {candle_time} | Close: {candle_close:.6f} < Zone: {poi_low:.6f}")
-            return {
-                "direction": "short",
-                "pattern_type": "breakout_candle",
-                "pattern_candle": pattern_candle_dict,
-                "pattern_sl_price": float(prev_candle["high"]),
-                "tp_multiplier_override": self._config.breakout_candle_tp_multiplier,
-                "tp_multiplier_source": "breakout_candle",
-            }
+        # Check for bearish breakout
+        if (
+            market_direction == MarketBias.BEARISH
+            and data["is_bearish"]
+            and data["close"] < poi_low
+        ):
+            self._logger.info(
+                f"[{symbol}] ✅ BEARISH BREAKOUT @ {candle_time} | Close: {data['close']:.6f} < Zone: {poi_low:.6f}"
+            )
+            return self._build_breakout_result(
+                TradeDirection.SHORT, pattern_candle_dict, float(prev_candle["high"])
+            )
 
-        if market_direction == "bullish" and is_bullish and candle_close > poi_high:
-            self._logger.info(f"[{symbol}] ✅ BULLISH BREAKOUT @ {candle_time} | Close: {candle_close:.6f} > Zone: {poi_high:.6f}")
-            return {
-                "direction": "long",
-                "pattern_type": "breakout_candle",
-                "pattern_candle": pattern_candle_dict,
-                "pattern_sl_price": float(prev_candle["low"]),
-                "tp_multiplier_override": self._config.breakout_candle_tp_multiplier,
-                "tp_multiplier_source": "breakout_candle",
-            }
+        # Check for bullish breakout
+        if (
+            market_direction == MarketBias.BULLISH
+            and data["is_bullish"]
+            and data["close"] > poi_high
+        ):
+            self._logger.info(
+                f"[{symbol}] ✅ BULLISH BREAKOUT @ {candle_time} | Close: {data['close']:.6f} > Zone: {poi_high:.6f}"
+            )
+            return self._build_breakout_result(
+                TradeDirection.LONG, pattern_candle_dict, float(prev_candle["low"])
+            )
 
         return None
 
@@ -859,33 +1076,35 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> List[Dict]:
         """
         Find displacement candles in the lookback period.
-        
+
         Displacement candle criteria:
         - Body size >= ATR × displacement_atr_multiplier
         - Wicks <= displacement_max_wick_pct of candle range
         - Direction matches market (bearish candle for bearish market, etc.)
         """
         displacement_candles = []
-        
+
         if df is None or len(df) < 3:
             return displacement_candles
-        
+
         closed_df = df.iloc[:-1]  # Exclude current forming candle
         lookback = min(self._config.displacement_lookback_candles, len(closed_df) - 2)
-        
+
         if lookback < 1:
             return displacement_candles
-        
+
         # Calculate ATR
         atr = self._calculate_range_atr(closed_df, self._config.displacement_atr_period)
         min_body_size = atr * self._config.displacement_atr_multiplier
-        
-        self._logger.debug(f"[{symbol}] Displacement: ATR={atr:.6f}, min_body={min_body_size:.6f}")
-        
+
+        self._logger.debug(
+            f"[{symbol}] Displacement: ATR={atr:.6f}, min_body={min_body_size:.6f}"
+        )
+
         # Scan for displacement candles (exclude the most recent candle - signal candle)
         start_idx = max(0, len(closed_df) - lookback - 1)
         end_idx = len(closed_df) - 1  # Exclude the signal candle (prev candle)
-        
+
         for i in range(start_idx, end_idx):
             candle = closed_df.iloc[i]
             candle_open = float(candle["open"])
@@ -893,24 +1112,24 @@ class ExecutionService(ExecutionServiceInterface):
             candle_high = float(candle["high"])
             candle_low = float(candle["low"])
             candle_range = candle_high - candle_low
-            
+
             if candle_range <= 0:
                 continue
-            
+
             body_size = abs(candle_close - candle_open)
             is_bearish = candle_close < candle_open
             is_bullish = candle_close > candle_open
-            
+
             # Check direction matches market
             if market_direction == "bearish" and not is_bearish:
                 continue
             if market_direction == "bullish" and not is_bullish:
                 continue
-            
+
             # Check body size >= ATR × multiplier
             if body_size < min_body_size:
                 continue
-            
+
             # Check wick sizes
             if is_bearish:
                 upper_wick = candle_high - candle_open
@@ -918,60 +1137,68 @@ class ExecutionService(ExecutionServiceInterface):
             else:
                 upper_wick = candle_high - candle_close
                 lower_wick = candle_open - candle_low
-            
+
             max_wick_allowed = candle_range * self._config.displacement_max_wick_pct
-            
+
             if upper_wick > max_wick_allowed or lower_wick > max_wick_allowed:
                 self._logger.debug(
                     f"[{symbol}] Displacement candle {i}: wicks too large "
                     f"(upper={upper_wick:.6f}, lower={lower_wick:.6f}, max={max_wick_allowed:.6f})"
                 )
                 continue
-            
+
             # Calculate the unvisited zone
             # Zone is the body of displacement candle, minus area covered by next candle's wick
             body_top = max(candle_open, candle_close)
             body_bottom = min(candle_open, candle_close)
-            
+
             # Check if there's a next candle to adjust the zone
             if i + 1 < len(closed_df):
                 next_candle = closed_df.iloc[i + 1]
                 next_high = float(next_candle["high"])
                 next_low = float(next_candle["low"])
-                
+
                 if is_bearish:
                     # For bearish displacement, zone is above - subtract area covered by next candle's high
                     zone_top = body_top
-                    zone_bottom = max(body_bottom, next_high)  # Unvisited area starts above next candle's high
+                    zone_bottom = max(
+                        body_bottom, next_high
+                    )  # Unvisited area starts above next candle's high
                 else:
                     # For bullish displacement, zone is below - subtract area covered by next candle's low
                     zone_bottom = body_bottom
-                    zone_top = min(body_top, next_low)  # Unvisited area ends below next candle's low
+                    zone_top = min(
+                        body_top, next_low
+                    )  # Unvisited area ends below next candle's low
             else:
                 zone_top = body_top
                 zone_bottom = body_bottom
-            
+
             # Only valid if zone has positive size
             if zone_top <= zone_bottom:
-                self._logger.debug(f"[{symbol}] Displacement candle {i}: no unvisited zone remaining")
+                self._logger.debug(
+                    f"[{symbol}] Displacement candle {i}: no unvisited zone remaining"
+                )
                 continue
-            
-            displacement_candles.append({
-                "index": i,
-                "candle": self._candle_to_dict(candle),
-                "body_top": body_top,
-                "body_bottom": body_bottom,
-                "zone_top": zone_top,
-                "zone_bottom": zone_bottom,
-                "body_mid": (body_top + body_bottom) / 2,
-                "is_bearish": is_bearish,
-            })
-            
+
+            displacement_candles.append(
+                {
+                    "index": i,
+                    "candle": self._candle_to_dict(candle),
+                    "body_top": body_top,
+                    "body_bottom": body_bottom,
+                    "zone_top": zone_top,
+                    "zone_bottom": zone_bottom,
+                    "body_mid": (body_top + body_bottom) / 2,
+                    "is_bearish": is_bearish,
+                }
+            )
+
             self._logger.debug(
                 f"[{symbol}] Found displacement candle {i}: "
                 f"body={body_size:.6f}, zone=[{zone_bottom:.6f}-{zone_top:.6f}]"
             )
-        
+
         return displacement_candles
 
     def _detect_displacement_entry(
@@ -984,7 +1211,7 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> Optional[Dict]:
         """
         Detect displacement entry pattern.
-        
+
         Entry conditions:
         - Found displacement candle(s) with unvisited zones
         - Previous candle (signal candle) wicks into any unvisited zone
@@ -992,31 +1219,35 @@ class ExecutionService(ExecutionServiceInterface):
         """
         if not self._config.displacement_entry_enabled:
             return None
-        
+
         if df is None or len(df) < 4:
             return None
-        
+
         try:
             # Find displacement candles
-            displacement_candles = self._find_displacement_candles(df, market_direction, symbol)
-            
+            displacement_candles = self._find_displacement_candles(
+                df, market_direction, symbol
+            )
+
             if not displacement_candles:
                 self._logger.debug(f"[{symbol}] No displacement candles found")
                 return None
-            
-            self._logger.debug(f"[{symbol}] Found {len(displacement_candles)} displacement candle(s)")
-            
+
+            self._logger.debug(
+                f"[{symbol}] Found {len(displacement_candles)} displacement candle(s)"
+            )
+
             # Get the signal candle (previous to current/latest)
             closed_df = df.iloc[:-1]
             if len(closed_df) < 2:
                 return None
-            
+
             signal_candle = closed_df.iloc[-1]
             signal_high = float(signal_candle["high"])
             signal_low = float(signal_candle["low"])
             signal_close = float(signal_candle["close"])
             signal_candle_dict = self._candle_to_dict(signal_candle)
-            
+
             # Check each displacement zone for entry
             for disp in displacement_candles:
                 zone_top = disp["zone_top"]
@@ -1025,18 +1256,26 @@ class ExecutionService(ExecutionServiceInterface):
                 body_bottom = disp["body_bottom"]
                 is_bearish = disp["is_bearish"]
                 disp_candle = disp["candle"]
-                
+
                 if market_direction == "bearish" and is_bearish:
                     # Rejection level: must close below this (50% from bottom of body)
-                    rejection_level = body_bottom + (body_top - body_bottom) * self._config.displacement_rejection_pct
-                    
+                    rejection_level = (
+                        body_bottom
+                        + (body_top - body_bottom)
+                        * self._config.displacement_rejection_pct
+                    )
+
                     # For bearish: signal candle's HIGH (upper wick) must enter the zone
-                    wick_entered_zone = signal_high >= zone_bottom and signal_high <= zone_top
-                    
+                    wick_entered_zone = (
+                        signal_high >= zone_bottom and signal_high <= zone_top
+                    )
+
                     if not wick_entered_zone:
                         # Also check if wick crossed through the zone
-                        wick_entered_zone = signal_high > zone_top and signal_low < zone_top
-                    
+                        wick_entered_zone = (
+                            signal_high > zone_top and signal_low < zone_top
+                        )
+
                     if wick_entered_zone:
                         # Check rejection: close must be below rejection level
                         if signal_close < rejection_level:
@@ -1045,35 +1284,42 @@ class ExecutionService(ExecutionServiceInterface):
                                 f"Wick high: {signal_high:.6f} entered zone [{zone_bottom:.6f}-{zone_top:.6f}] | "
                                 f"Close: {signal_close:.6f} < Rejection: {rejection_level:.6f}"
                             )
-                            
+
                             # SL at top of displacement candle's body
                             pattern_sl = body_top
-                            
+
                             return {
-                                "direction": "short",
-                                "pattern_type": "displacement",
+                                "direction": TradeDirection.SHORT.value,
+                                "pattern_type": PatternType.DISPLACEMENT.value,
                                 "pattern_candle": signal_candle_dict,
                                 "swing_candle": disp_candle,
                                 "pattern_sl_price": pattern_sl,
-                                "tp_multiplier_override": self._config.displacement_tp_multiplier,
-                                "tp_multiplier_source": "displacement",
+                                # Uses adaptive TP from tp_multiplier_by_pattern.displacement
                             }
                         else:
                             self._logger.debug(
                                 f"[{symbol}] Displacement: wick entered but close {signal_close:.6f} >= rejection {rejection_level:.6f}"
                             )
-                
+
                 elif market_direction == "bullish" and not is_bearish:
                     # Rejection level: must close above this (50% from top of body)
-                    rejection_level = body_top - (body_top - body_bottom) * self._config.displacement_rejection_pct
-                    
+                    rejection_level = (
+                        body_top
+                        - (body_top - body_bottom)
+                        * self._config.displacement_rejection_pct
+                    )
+
                     # For bullish: signal candle's LOW (lower wick) must enter the zone
-                    wick_entered_zone = signal_low <= zone_top and signal_low >= zone_bottom
-                    
+                    wick_entered_zone = (
+                        signal_low <= zone_top and signal_low >= zone_bottom
+                    )
+
                     if not wick_entered_zone:
                         # Also check if wick crossed through the zone
-                        wick_entered_zone = signal_low < zone_bottom and signal_high > zone_bottom
-                    
+                        wick_entered_zone = (
+                            signal_low < zone_bottom and signal_high > zone_bottom
+                        )
+
                     if wick_entered_zone:
                         # Check rejection: close must be above rejection level
                         if signal_close > rejection_level:
@@ -1082,26 +1328,25 @@ class ExecutionService(ExecutionServiceInterface):
                                 f"Wick low: {signal_low:.6f} entered zone [{zone_bottom:.6f}-{zone_top:.6f}] | "
                                 f"Close: {signal_close:.6f} > Rejection: {rejection_level:.6f}"
                             )
-                            
+
                             # SL at bottom of displacement candle's body
                             pattern_sl = body_bottom
-                            
+
                             return {
-                                "direction": "long",
-                                "pattern_type": "displacement",
+                                "direction": TradeDirection.LONG.value,
+                                "pattern_type": PatternType.DISPLACEMENT.value,
                                 "pattern_candle": signal_candle_dict,
                                 "swing_candle": disp_candle,
                                 "pattern_sl_price": pattern_sl,
-                                "tp_multiplier_override": self._config.displacement_tp_multiplier,
-                                "tp_multiplier_source": "displacement",
+                                # Uses adaptive TP from tp_multiplier_by_pattern.displacement
                             }
                         else:
                             self._logger.debug(
                                 f"[{symbol}] Displacement: wick entered but close {signal_close:.6f} <= rejection {rejection_level:.6f}"
                             )
-            
+
             return None
-            
+
         except Exception as e:
             self._logger.error(f"[{symbol}] Error in displacement entry detection: {e}")
             return None
@@ -1117,7 +1362,7 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> float:
         """
         Calculate limit entry price for displacement pattern.
-        
+
         Entry at configured percentage into displacement candle body:
         - Bullish (long): 60% from bottom of body (upper portion)
         - Bearish (short): 60% from top of body (lower portion)
@@ -1125,16 +1370,16 @@ class ExecutionService(ExecutionServiceInterface):
         body_top = max(displacement_candle["open"], displacement_candle["close"])
         body_bottom = min(displacement_candle["open"], displacement_candle["close"])
         body_range = body_top - body_bottom
-        
+
         pct = self._config.limit_entry_displacement_pct
-        
+
         if direction == "long":
             # For bullish: entry at upper portion (60% from bottom)
             entry_price = body_bottom + (body_range * pct)
         else:
             # For bearish: entry at lower portion (60% from top = 40% from bottom)
             entry_price = body_top - (body_range * pct)
-        
+
         return entry_price
 
     def _calculate_limit_entry_swing_point(
@@ -1144,7 +1389,7 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> float:
         """
         Calculate limit entry price for swing point pattern.
-        
+
         Entry at configured percentage into signal candle body (candle next to Candle A):
         - Bullish (long): 50% from bottom of body
         - Bearish (short): 50% from top of body
@@ -1152,16 +1397,16 @@ class ExecutionService(ExecutionServiceInterface):
         body_top = max(signal_candle["open"], signal_candle["close"])
         body_bottom = min(signal_candle["open"], signal_candle["close"])
         body_range = body_top - body_bottom
-        
+
         pct = self._config.limit_entry_swing_point_pct
-        
+
         if direction == "long":
             # For bullish: entry at upper portion
             entry_price = body_bottom + (body_range * pct)
         else:
             # For bearish: entry at lower portion
             entry_price = body_top - (body_range * pct)
-        
+
         return entry_price
 
     def _calculate_limit_entry_breakout(
@@ -1171,7 +1416,7 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> float:
         """
         Calculate limit entry price for breakout candle pattern.
-        
+
         Entry at configured percentage into breakout candle body:
         - Bullish (long): 50% from bottom of body
         - Bearish (short): 50% from top of body
@@ -1179,16 +1424,16 @@ class ExecutionService(ExecutionServiceInterface):
         body_top = max(breakout_candle["open"], breakout_candle["close"])
         body_bottom = min(breakout_candle["open"], breakout_candle["close"])
         body_range = body_top - body_bottom
-        
+
         pct = self._config.limit_entry_breakout_pct
-        
+
         if direction == "long":
             # For bullish: entry at upper portion
             entry_price = body_bottom + (body_range * pct)
         else:
             # For bearish: entry at lower portion
             entry_price = body_top - (body_range * pct)
-        
+
         return entry_price
 
     def _calculate_limit_entry_price(
@@ -1199,7 +1444,7 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> Optional[float]:
         """
         Calculate limit entry price based on pattern type.
-        
+
         Dispatches to pattern-specific calculation methods.
         Returns None if unable to calculate (falls back to market order).
         """
@@ -1208,22 +1453,28 @@ class ExecutionService(ExecutionServiceInterface):
                 # Use swing_candle (displacement candle) for entry calculation
                 swing_candle = trade_data.get("swing_candle")
                 if swing_candle:
-                    return self._calculate_limit_entry_displacement(direction, swing_candle)
-                    
+                    return self._calculate_limit_entry_displacement(
+                        direction, swing_candle
+                    )
+
             elif pattern_type == "swing_point":
                 # Use pattern_candle (signal candle next to Candle A) for entry calculation
                 pattern_candle = trade_data.get("pattern_candle")
                 if pattern_candle:
-                    return self._calculate_limit_entry_swing_point(direction, pattern_candle)
-                    
+                    return self._calculate_limit_entry_swing_point(
+                        direction, pattern_candle
+                    )
+
             elif pattern_type == "breakout_candle":
                 # Use pattern_candle (breakout candle) for entry calculation
                 pattern_candle = trade_data.get("pattern_candle")
                 if pattern_candle:
-                    return self._calculate_limit_entry_breakout(direction, pattern_candle)
-            
+                    return self._calculate_limit_entry_breakout(
+                        direction, pattern_candle
+                    )
+
             return None
-            
+
         except Exception as e:
             self._logger.error(f"Error calculating limit entry price: {e}")
             return None
@@ -1241,21 +1492,21 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> Tuple[float, float]:
         """
         Calculate SL using liquidity zone boundaries.
-        
+
         - Long: SL below zone_low with buffer
         - Short: SL above zone_high with buffer
-        
+
         Returns:
             Tuple of (sl_price, sl_distance based on zone size)
         """
         buffer = self._config.sl_buffer_percent
         zone_size = abs(zone_high - zone_low)
-        
+
         if direction == "long":
             sl_price = zone_low * (1 - buffer)
         else:
             sl_price = zone_high * (1 + buffer)
-        
+
         return sl_price, zone_size
 
     def _calculate_sl_behind_candle(
@@ -1266,20 +1517,20 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> Tuple[float, float]:
         """
         Calculate SL behind the pattern candle.
-        
+
         - Long: SL below pattern candle low with buffer
         - Short: SL above pattern candle high with buffer
-        
+
         Returns:
             Tuple of (sl_price, sl_distance from entry to SL)
         """
         buffer = self._config.sl_buffer_percent
-        
+
         if direction == "long":
             sl_price = pattern_sl_price * (1 - buffer)
         else:
             sl_price = pattern_sl_price * (1 + buffer)
-        
+
         sl_distance = abs(entry_price - sl_price)
         return sl_price, sl_distance
 
@@ -1292,16 +1543,16 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> Tuple[float, float, bool]:
         """
         Apply SL distance cap if configured.
-        
+
         Returns:
             Tuple of (adjusted_sl_price, adjusted_sl_distance, should_skip)
         """
         cap_pct = self._config.adaptive_tp_max_sl_distance_pct_cap
         if cap_pct <= 0:
             return sl_price, sl_distance, False
-        
+
         raw_distance_pct = (sl_distance / entry_price) * 100
-        
+
         if raw_distance_pct > cap_pct:
             if self._config.skip_if_sl_exceeds_cap:
                 return 0.0, 0.0, True  # Skip trade
@@ -1312,7 +1563,7 @@ class ExecutionService(ExecutionServiceInterface):
                     sl_price = entry_price - sl_distance
                 else:
                     sl_price = entry_price + sl_distance
-        
+
         return sl_price, sl_distance, False
 
     def _calculate_tp(
@@ -1328,9 +1579,12 @@ class ExecutionService(ExecutionServiceInterface):
         else:
             return entry_price - (sl_distance * tp_multiplier)
 
-    def _determine_sl_type(self, force_sl_type: Optional[str]) -> str:
+    def _determine_sl_type(self, force_sl_type: Optional[str] = None) -> SLType:
         """Determine which SL calculation method to use."""
         if force_sl_type is not None:
+            # Convert string to enum if needed
+            if isinstance(force_sl_type, str):
+                return SLType(force_sl_type)
             return force_sl_type
         return self._config.sl_type
 
@@ -1347,7 +1601,7 @@ class ExecutionService(ExecutionServiceInterface):
     ) -> Tuple[float, float, float, float, str]:
         """
         Calculate SL and TP prices using the configured SL type.
-        
+
         Args:
             direction: "long" or "short"
             entry_price: Trade entry price
@@ -1357,16 +1611,16 @@ class ExecutionService(ExecutionServiceInterface):
             tp_multiplier_override: Optional TP multiplier override
             pattern_sl_price: Pattern candle price for "behind_candle" SL type
             force_sl_type: Override config sl_type ("behind_candle" or "liquidity_zone")
-        
+
         Returns:
             Tuple of (sl_price, tp_price, sl_distance, tp_multiplier, tp_source)
             Returns (0, 0, 0, 0, "skipped") if trade should be skipped due to SL cap
         """
         # Determine SL type
         sl_type = self._determine_sl_type(force_sl_type)
-        
+
         # Calculate SL based on type
-        if sl_type == "behind_candle" and pattern_sl_price is not None:
+        if sl_type == SLType.BEHIND_CANDLE and pattern_sl_price is not None:
             sl_price, sl_distance = self._calculate_sl_behind_candle(
                 direction, entry_price, pattern_sl_price
             )
@@ -1375,7 +1629,7 @@ class ExecutionService(ExecutionServiceInterface):
             sl_price, sl_distance = self._calculate_sl_zone_based(
                 direction, entry_price, zone_low, zone_high
             )
-        
+
         # Apply SL cap
         sl_price, sl_distance, should_skip = self._apply_sl_cap(
             direction, entry_price, sl_price, sl_distance
@@ -1388,7 +1642,9 @@ class ExecutionService(ExecutionServiceInterface):
             tp_multiplier = tp_multiplier_override
             tp_source = "override"
         else:
-            m, _, src = self._get_pattern_tp_multiplier(pattern_type, sl_distance, entry_price)
+            m, _, src = self._get_pattern_tp_multiplier(
+                pattern_type, sl_distance, entry_price
+            )
             if src != "fixed" and m > 0:
                 tp_multiplier = m
                 tp_source = src
@@ -1397,7 +1653,9 @@ class ExecutionService(ExecutionServiceInterface):
                 tp_source = "fixed"
 
         # Calculate TP
-        tp_price = self._calculate_tp(direction, entry_price, sl_distance, tp_multiplier)
+        tp_price = self._calculate_tp(
+            direction, entry_price, sl_distance, tp_multiplier
+        )
 
         return sl_price, tp_price, sl_distance, tp_multiplier, tp_source
 
@@ -1405,72 +1663,142 @@ class ExecutionService(ExecutionServiceInterface):
     # Trade Execution
     # =========================================================================
 
+    def _determine_entry_price(
+        self,
+        symbol: str,
+        direction: str,
+        pattern_type: str,
+        trade_data: Dict,
+        market_price: float,
+    ) -> Tuple[float, OrderType]:
+        """Determine entry price and order type based on config."""
+        use_limit = self._config.order_type == OrderType.LIMIT
+
+        if not use_limit:
+            return market_price, OrderType.MARKET
+
+        limit_price = self._calculate_limit_entry_price(
+            direction, pattern_type, trade_data
+        )
+
+        if limit_price and limit_price > 0:
+            self._logger.info(
+                f"[{symbol}] Using LIMIT order: entry at {limit_price:.6f} (market: {market_price:.6f})"
+            )
+            return limit_price, OrderType.LIMIT
+
+        self._logger.warning(
+            f"[{symbol}] Limit price calculation failed, falling back to MARKET order"
+        )
+        return market_price, OrderType.MARKET
+
+    def _validate_entry_vs_zone(
+        self, direction: str, entry_price: float, zone_low: float, zone_high: float
+    ) -> bool:
+        """Validate entry price is on the correct side of zone."""
+        if direction == TradeDirection.LONG and entry_price <= zone_low:
+            return False
+        if direction == TradeDirection.SHORT and entry_price >= zone_high:
+            return False
+        return True
+
+    def _validate_sl_distance(
+        self, symbol: str, sl_distance: float, entry_price: float, tp_source: str
+    ) -> bool:
+        """Validate SL distance meets requirements."""
+        if tp_source == "skipped":
+            self._logger.info(
+                f"⏭️ [{symbol}] SKIPPING: SL distance exceeds cap (skip_if_sl_exceeds_cap=true)"
+            )
+            return False
+
+        final_distance_pct = (sl_distance / entry_price) * 100
+        min_pct = self._config.adaptive_tp_min_sl_distance_pct
+
+        if min_pct > 0 and final_distance_pct < min_pct:
+            self._logger.info(f"⏭️ [{symbol}] SKIPPING: SL distance too small")
+            return False
+
+        return True
+
+    def _calculate_quantity(self, entry_price: float) -> float:
+        """Calculate trade quantity based on USDT amount."""
+        quantity = self._config.trade_amount_usdt / entry_price
+        return max(quantity, 0.001)
+
+    def _get_order_side(self, direction: str) -> str:
+        """Get order side string from direction."""
+        return "buy" if direction == TradeDirection.LONG else "sell"
+
+    async def _place_order(
+        self,
+        symbol: str,
+        entry_price: float,
+        direction: str,
+        order_type: OrderType,
+        quantity: float,
+        sl_price: float,
+        tp_price: float,
+    ) -> Optional[Any]:
+        """Place order via API."""
+        return await self._api.place_order(
+            pair=symbol,
+            price=entry_price,
+            side=self._get_order_side(direction),
+            order_type=order_type.value.upper(),
+            quantity=quantity,
+            stop_loss=sl_price,
+            take_profit=tp_price,
+        )
+
     async def _execute_trade(
         self, symbol: str, trade_data: Dict, zone_data: Dict
     ) -> bool:
         """Execute trade with SL and TP (market or limit order based on config)."""
         try:
+            # Extract trade parameters
             direction = trade_data.get("direction")
             if not direction:
                 return False
 
-            # Determine order type and entry price
-            use_limit_order = self._config.order_type == "limit"
-            pattern_type = trade_data.get("pattern_type", "swing_point")
-            
-            # Get current market price (needed for validation and market orders)
+            pattern_type = trade_data.get("pattern_type", PatternType.SWING_POINT.value)
+            zone_low = zone_data.get("low", 0)
+            zone_high = zone_data.get("high", 0)
+
+            # Get market price
             market_price = await self._get_current_price(symbol)
             if not market_price or market_price <= 0:
                 return False
 
-            # Calculate limit entry price if using limit orders
-            if use_limit_order:
-                limit_entry_price = self._calculate_limit_entry_price(direction, pattern_type, trade_data)
-                if limit_entry_price and limit_entry_price > 0:
-                    entry_price = limit_entry_price
-                    self._logger.info(f"[{symbol}] Using LIMIT order: entry at {entry_price:.6f} (market: {market_price:.6f})")
-                else:
-                    # Fallback to market order if limit price calculation fails
-                    entry_price = market_price
-                    use_limit_order = False
-                    self._logger.warning(f"[{symbol}] Limit price calculation failed, falling back to MARKET order")
-            else:
-                entry_price = market_price
+            # Determine entry price and order type
+            entry_price, order_type = self._determine_entry_price(
+                symbol, direction, pattern_type, trade_data, market_price
+            )
 
-            # Validate direction vs entry
-            zone_low = zone_data.get("low", 0)
-            zone_high = zone_data.get("high", 0)
-
-            if direction == "long" and entry_price <= zone_low:
-                return False
-            if direction == "short" and entry_price >= zone_high:
+            # Validate entry vs zone
+            if not self._validate_entry_vs_zone(
+                direction, entry_price, zone_low, zone_high
+            ):
                 return False
 
             # Calculate SL/TP
-            tp_override = trade_data.get("tp_multiplier_override")
-            pattern_sl_price = trade_data.get("pattern_sl_price")
-            force_sl_type = trade_data.get("force_sl_type")
-
-            sl_price, tp_price, sl_distance, tp_multiplier, tp_source = self._calculate_sl_tp(
-                direction=direction,
-                entry_price=entry_price,
-                zone_low=zone_low,
-                zone_high=zone_high,
-                pattern_type=pattern_type,
-                tp_multiplier_override=tp_override,
-                pattern_sl_price=pattern_sl_price,
-                force_sl_type=force_sl_type,
+            sl_price, tp_price, sl_distance, tp_multiplier, tp_source = (
+                self._calculate_sl_tp(
+                    direction=direction,
+                    entry_price=entry_price,
+                    zone_low=zone_low,
+                    zone_high=zone_high,
+                    pattern_type=pattern_type,
+                    tp_multiplier_override=trade_data.get("tp_multiplier_override"),
+                    pattern_sl_price=trade_data.get("pattern_sl_price"),
+                    force_sl_type=trade_data.get("force_sl_type"),
+                )
             )
 
-            # Check if trade was skipped due to SL exceeding cap
-            if tp_source == "skipped":
-                self._logger.info(f"⏭️ [{symbol}] SKIPPING: SL distance exceeds cap (skip_if_sl_exceeds_cap=true)")
-                return False
-
-            # Min SL distance check
-            final_distance_pct = (sl_distance / entry_price) * 100
-            if self._config.adaptive_tp_min_sl_distance_pct > 0 and final_distance_pct < self._config.adaptive_tp_min_sl_distance_pct:
-                self._logger.info(f"⏭️ [{symbol}] SKIPPING: SL distance too small")
+            # Validate SL distance
+            if not self._validate_sl_distance(
+                symbol, sl_distance, entry_price, tp_source
+            ):
                 return False
 
             # Check for existing position
@@ -1478,32 +1806,39 @@ class ExecutionService(ExecutionServiceInterface):
                 return False
 
             # Calculate quantity
-            quantity = self._config.trade_amount_usdt / entry_price
-            if quantity < 0.001:
-                quantity = 0.001
+            quantity = self._calculate_quantity(entry_price)
 
-            # Determine order type string
-            order_type_str = "LIMIT" if use_limit_order else "MARKET"
+            # Log and place order
+            self._log_trade_details(
+                symbol,
+                direction,
+                entry_price,
+                sl_price,
+                tp_price,
+                sl_distance,
+                tp_multiplier,
+                quantity,
+            )
+            self._logger.info(f"   Order Type: {order_type.value.upper()}")
 
-            # Log trade details
-            self._log_trade_details(symbol, direction, entry_price, sl_price, tp_price, sl_distance, tp_multiplier, quantity)
-            self._logger.info(f"   Order Type: {order_type_str}")
-
-            # Place order
-            order_result = await self._api.place_order(
-                pair=symbol,
-                price=entry_price,
-                side="buy" if direction == "long" else "sell",
-                order_type=order_type_str,
-                quantity=quantity,
-                stop_loss=sl_price,
-                take_profit=tp_price,
+            order_result = await self._place_order(
+                symbol, entry_price, direction, order_type, quantity, sl_price, tp_price
             )
 
             if order_result:
                 await self._save_execution_data(
-                    symbol, direction, entry_price, sl_price, tp_price, quantity,
-                    trade_data, zone_data, sl_distance, tp_multiplier, tp_source, order_result
+                    symbol,
+                    direction,
+                    entry_price,
+                    sl_price,
+                    tp_price,
+                    quantity,
+                    trade_data,
+                    zone_data,
+                    sl_distance,
+                    tp_multiplier,
+                    tp_source,
+                    order_result,
                 )
                 return True
 
@@ -1580,10 +1915,7 @@ class ExecutionService(ExecutionServiceInterface):
         }
 
         # Save to Redis
-        redis_key = self._get_redis_key(symbol)
-        await self._redis_client.setex(
-            redis_key, self._config.execution_ttl, json.dumps(execution_data)
-        )
+        await self._redis.set_execution(symbol, execution_data, self._config.execution_ttl)
 
         # Save to MongoDB
         await self._save_trade_to_mongodb(
@@ -1657,23 +1989,40 @@ class ExecutionService(ExecutionServiceInterface):
                 return None
 
             direction_info = zone_data.get("direction", {})
-            direction = direction_info.get("direction", "ranged") if isinstance(direction_info, dict) else "ranged"
+            direction = (
+                direction_info.get("direction", "ranged")
+                if isinstance(direction_info, dict)
+                else "ranged"
+            )
             liquidation_zones = zone_data.get("liquidation_zones", [])
 
             # Check if we should trade this market direction
             skip_market = (
-                (direction == "bullish" and not self._config.trade_bullish_markets) or
-                (direction == "bearish" and not self._config.trade_bearish_markets) or
-                (direction == "ranged" and not self._config.trade_ranged_markets)
+                (
+                    direction == MarketBias.BULLISH
+                    and not self._config.trade_bullish_markets
+                )
+                or (
+                    direction == MarketBias.BEARISH
+                    and not self._config.trade_bearish_markets
+                )
+                or (
+                    direction == MarketBias.RANGED
+                    and not self._config.trade_ranged_markets
+                )
             )
             if skip_market:
-                self._logger.debug(f"[{symbol}] Skipping {direction} market (disabled in config)")
+                self._logger.debug(
+                    f"[{symbol}] Skipping {direction} market (disabled in config)"
+                )
                 return None
 
             if not liquidation_zones:
                 return None
 
-            self._logger.info(f"[{symbol}] Analyzing: {direction.upper()} | {len(liquidation_zones)} zones")
+            self._logger.info(
+                f"[{symbol}] Analyzing: {direction.upper()} | {len(liquidation_zones)} zones"
+            )
 
             # Fetch candles
             df = await self._fetch_candles(symbol)
@@ -1690,18 +2039,24 @@ class ExecutionService(ExecutionServiceInterface):
                 if poi_low <= 0 or poi_high <= 0 or poi_high <= poi_low:
                     continue
 
-                self._logger.debug(f"[{symbol}] Zone {zone_idx + 1}: {zone_type} [{poi_low:.6f} - {poi_high:.6f}]")
+                self._logger.debug(
+                    f"[{symbol}] Zone {zone_idx + 1}: {zone_type} [{poi_low:.6f} - {poi_high:.6f}]"
+                )
 
                 # Determine pattern bias
-                if direction == "ranged":
+                if direction == MarketBias.RANGED:
                     if zone_type.lower() in ("support", "demand"):
-                        pattern_bias = "bullish"
+                        pattern_bias = MarketBias.BULLISH
                     elif zone_type.lower() in ("resistance", "supply"):
-                        pattern_bias = "bearish"
+                        pattern_bias = MarketBias.BEARISH
                     else:
                         continue
                 else:
-                    pattern_bias = direction
+                    pattern_bias = (
+                        MarketBias(direction)
+                        if isinstance(direction, str)
+                        else direction
+                    )
 
                 # Try patterns
                 pattern = None
@@ -1712,7 +2067,9 @@ class ExecutionService(ExecutionServiceInterface):
                         df, pattern_bias, poi_low, poi_high, symbol
                     )
                     if pattern:
-                        self._logger.info(f"[{symbol}] 🔔 BREAKOUT CANDLE detected in zone {zone_idx + 1}")
+                        self._logger.info(
+                            f"[{symbol}] 🔔 BREAKOUT CANDLE detected in zone {zone_idx + 1}"
+                        )
 
                 # Try Swing Point
                 if not pattern and self._config.swing_point_enabled:
@@ -1720,7 +2077,9 @@ class ExecutionService(ExecutionServiceInterface):
                         df, pattern_bias, poi_low, poi_high, symbol
                     )
                     if pattern:
-                        self._logger.info(f"[{symbol}] 🔔 SWING POINT detected in zone {zone_idx + 1}")
+                        self._logger.info(
+                            f"[{symbol}] 🔔 SWING POINT detected in zone {zone_idx + 1}"
+                        )
 
                 # Try Displacement Entry
                 if not pattern and self._config.displacement_entry_enabled:
@@ -1728,12 +2087,16 @@ class ExecutionService(ExecutionServiceInterface):
                         df, pattern_bias, poi_low, poi_high, symbol
                     )
                     if pattern:
-                        self._logger.info(f"[{symbol}] 🔔 DISPLACEMENT ENTRY detected in zone {zone_idx + 1}")
+                        self._logger.info(
+                            f"[{symbol}] 🔔 DISPLACEMENT ENTRY detected in zone {zone_idx + 1}"
+                        )
 
                 if pattern and pattern.get("direction"):
                     pattern["market_structure"] = direction
                     pattern["zone_type"] = zone_type
-                    pattern["atr"] = self._calculate_range_atr(df, self._config.adaptive_tp_atr_period)
+                    pattern["atr"] = self._calculate_range_atr(
+                        df, self._config.adaptive_tp_atr_period
+                    )
 
                     success = await self._execute_trade(symbol, pattern, zone)
                     if success:
@@ -1770,13 +2133,17 @@ class ExecutionService(ExecutionServiceInterface):
             if active_symbols:
                 tasks = [self._analyze_symbol(s) for s in active_symbols]
                 results = await asyncio.gather(*tasks, return_exceptions=True)
-                
+
                 # Count successful trades
-                trades_executed = sum(1 for r in results if isinstance(r, TradeResult) and r.success)
+                trades_executed = sum(
+                    1 for r in results if isinstance(r, TradeResult) and r.success
+                )
                 patterns_found = sum(1 for r in results if isinstance(r, TradeResult))
-                
+
                 if patterns_found > 0:
-                    self._logger.info(f"📊 Patterns found: {patterns_found} | Trades executed: {trades_executed}")
+                    self._logger.info(
+                        f"📊 Patterns found: {patterns_found} | Trades executed: {trades_executed}"
+                    )
 
         except Exception as e:
             self._logger.error(f"Error in execution cycle: {e}")
@@ -1788,7 +2155,10 @@ class ExecutionService(ExecutionServiceInterface):
         """Run the execution service continuously."""
         if interval_seconds:
             self._config = ExecutionConfig(
-                **{**self._config.__dict__, "analysis_interval_seconds": interval_seconds}
+                **{
+                    **self._config.__dict__,
+                    "analysis_interval_seconds": interval_seconds,
+                }
             )
 
         self._logger.info("🎯 Starting Execution Service (Service C)")
@@ -1816,9 +2186,15 @@ async def main():
     """Main entry point for the execution service."""
     import argparse
 
-    parser = argparse.ArgumentParser(description="Smart Money Concept - Execution Service")
-    parser.add_argument("--config", default="../config.yaml", help="Path to config file")
-    parser.add_argument("--interval", type=int, default=60, help="Analysis interval in seconds")
+    parser = argparse.ArgumentParser(
+        description="Smart Money Concept - Execution Service"
+    )
+    parser.add_argument(
+        "--config", default="../config.yaml", help="Path to config file"
+    )
+    parser.add_argument(
+        "--interval", type=int, default=60, help="Analysis interval in seconds"
+    )
 
     args = parser.parse_args()
 

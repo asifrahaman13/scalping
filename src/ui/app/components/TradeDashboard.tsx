@@ -9,6 +9,8 @@ interface TradeRecord {
   entry_price?: number;
   stop_loss_price?: number;
   take_profit_price?: number;
+  sl_price?: number;  // MongoDB field name
+  tp_price?: number;  // MongoDB field name
   status: string;
   timestamp: string;
   market_structure?: string;
@@ -436,10 +438,10 @@ export default function TradeDashboard() {
                             {trade.entry_price ? formatCurrency(trade.entry_price) : 'N/A'}
                           </div>
                           <div className="text-xs text-slate-500">
-                            SL: {trade.stop_loss_price != null ? formatCurrency(trade.stop_loss_price) : 'N/A'}
+                            SL: {(trade.stop_loss_price ?? trade.sl_price) != null ? formatCurrency(trade.stop_loss_price ?? trade.sl_price ?? 0) : 'N/A'}
                           </div>
                           <div className="text-xs text-slate-500">
-                            TP: {trade.take_profit_price != null ? formatCurrency(trade.take_profit_price) : 'N/A'}
+                            TP: {(trade.take_profit_price ?? trade.tp_price) != null ? formatCurrency(trade.take_profit_price ?? trade.tp_price ?? 0) : 'N/A'}
                           </div>
                           {trade.pattern_sl_price != null && (
                             <div className="text-xs text-slate-600 mt-0.5">

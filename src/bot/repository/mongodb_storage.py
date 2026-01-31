@@ -1,5 +1,5 @@
 """
-MongoDB Storage Module for Trade Data Persistence
+MongoDB Storage - Repository Layer
 
 Handles storing comprehensive trade data including orders, positions,
 market structure analysis, and performance metrics.

@@ -131,7 +131,9 @@ class ValidationPrinter:
 
     @staticmethod
     def print_subsequence_indices(
-        result: dict, raw_highs: List[Tuple[int, float]], raw_lows: List[Tuple[int, float]]
+        result: dict,
+        raw_highs: List[Tuple[int, float]],
+        raw_lows: List[Tuple[int, float]],
     ) -> None:
         """Print subsequence indices and prices."""
         for key, label, raw_data in [
@@ -143,12 +145,12 @@ class ValidationPrinter:
             indices = result.get(key, [])
             if indices:
                 prices = [raw_data[i][1] for i in indices if i < len(raw_data)]
-                print(f"   {label} indices: {indices} → prices: {[f'{p:.6f}' for p in prices]}")
+                print(
+                    f"   {label} indices: {indices} → prices: {[f'{p:.6f}' for p in prices]}"
+                )
 
     @staticmethod
-    def print_tiebreaker_info(
-        result: dict, delta_threshold_pct: float
-    ) -> None:
+    def print_tiebreaker_info(result: dict, delta_threshold_pct: float) -> None:
         """Print tiebreaker information if used."""
         if not result.get("used_tiebreaker", False):
             return
@@ -158,7 +160,9 @@ class ValidationPrinter:
         inconclusive = result.get("tiebreaker_inconclusive", False)
 
         if inconclusive:
-            print(f"\n   🔄 TIEBREAKER INCONCLUSIVE (deltas < {delta_threshold_pct}% threshold):")
+            print(
+                f"\n   🔄 TIEBREAKER INCONCLUSIVE (deltas < {delta_threshold_pct}% threshold):"
+            )
         else:
             print("\n   🔄 TIEBREAKER USED (both LIS and LDS valid):")
 
@@ -198,7 +202,9 @@ class ValidationPrinter:
             print(f"   Lower Highs (unbroken): {len(filtered_highs)}")
             print(f"   Lower Lows: {len(filtered_lows)}")
         else:
-            print(f"\n📊 Using raw swings (ranged): {len(filtered_highs)} highs, {len(filtered_lows)} lows")
+            print(
+                f"\n📊 Using raw swings (ranged): {len(filtered_highs)} highs, {len(filtered_lows)} lows"
+            )
 
     @staticmethod
     def print_filtered_swings(
@@ -267,7 +273,7 @@ class ValidationPrinter:
 class DirectionValidator:
     """
     Validator for Step 1: Direction Determination.
-    
+
     Reuses DirectionService for core logic while adding verbose
     validation output for debugging and verification.
     """
@@ -298,12 +304,14 @@ class DirectionValidator:
 
     def _analyze_with_verbose_output(
         self, df: pd.DataFrame, symbol: str
-    ) -> Tuple[str, List[Tuple[int, float]], List[Tuple[int, float]], Optional[List[int]]]:
+    ) -> Tuple[
+        str, List[Tuple[int, float]], List[Tuple[int, float]], Optional[List[int]]
+    ]:
         """
         Run analysis with verbose output for validation.
-        
+
         Uses the same logic as DirectionService but with detailed printing.
-        
+
         Returns:
             Tuple of (direction, filtered_highs, filtered_lows, config_used)
         """
@@ -322,8 +330,12 @@ class DirectionValidator:
             candles_required, lookback = cascade_config
 
             # Check data availability (reuse service logic)
-            if not self._service._has_sufficient_data(df, candles_required, symbol, idx):
-                print(f"   ⚠️ Skipping - insufficient data ({len(df)} < {candles_required})")
+            if not self._service._has_sufficient_data(
+                df, candles_required, symbol, idx
+            ):
+                print(
+                    f"   ⚠️ Skipping - insufficient data ({len(df)} < {candles_required})"
+                )
                 continue
 
             # Get cascade subset
@@ -354,9 +366,13 @@ class DirectionValidator:
             )
 
             # Print detailed analysis
-            self._printer.print_subsequence_analysis(result, self.config.subsequence_threshold_pct)
+            self._printer.print_subsequence_analysis(
+                result, self.config.subsequence_threshold_pct
+            )
             self._printer.print_subsequence_indices(result, swings.highs, swings.lows)
-            self._printer.print_tiebreaker_info(result, self.config.tiebreaker_delta_threshold_pct)
+            self._printer.print_tiebreaker_info(
+                result, self.config.tiebreaker_delta_threshold_pct
+            )
 
             direction = result["direction"]
             tiebreaker_inconclusive = result.get("tiebreaker_inconclusive", False)
@@ -375,7 +391,9 @@ class DirectionValidator:
                 final_raw_lows = swings.lows
                 final_reason = result.get("reason", "")
                 config_used = cascade_config
-                print(f"\n   ✅ CASCADE SUCCESS: Found {direction.upper()} using {cascade_config}")
+                print(
+                    f"\n   ✅ CASCADE SUCCESS: Found {direction.upper()} using {cascade_config}"
+                )
                 break
             elif idx == len(self.cascade_configs) - 1:
                 final_direction = "ranged"
@@ -388,8 +406,10 @@ class DirectionValidator:
         # Filter swings based on final direction (reuse service logic)
         if config_used:
             final_df = df.tail(config_used[0])
-            final_filtered_highs, final_filtered_lows = self._service._filter_swings_by_direction(
-                final_df, final_raw_highs, final_raw_lows, final_direction
+            final_filtered_highs, final_filtered_lows = (
+                self._service._filter_swings_by_direction(
+                    final_df, final_raw_highs, final_raw_lows, final_direction
+                )
             )
         else:
             final_filtered_highs = final_raw_highs
@@ -397,8 +417,11 @@ class DirectionValidator:
 
         # Print final classification
         self._printer.print_final_classification(
-            final_direction, final_reason, config_used,
-            final_filtered_highs, final_filtered_lows
+            final_direction,
+            final_reason,
+            config_used,
+            final_filtered_highs,
+            final_filtered_lows,
         )
         self._printer.print_filtered_swings(
             final_direction, final_filtered_highs, final_filtered_lows, len(df)
@@ -435,14 +458,11 @@ class DirectionValidator:
         await self._service._publish_direction(symbol, cascade_result)
 
         # Retrieve and verify
-        from bot.core.redis_keys import get_direction_key
+        data = await self._service._redis.get_direction(symbol)
+        redis_key = self._service._redis._direction_key(symbol)
 
-        redis_key = get_direction_key(symbol, self._service._key_prefix)
-        stored_data = await self._service._redis_client.get(redis_key)
-
-        if stored_data:
-            data = json.loads(stored_data)
-            ttl = await self._service._redis_client.ttl(redis_key)
+        if data:
+            ttl = await self._service._redis.client.ttl(redis_key)
             self._printer.print_redis_result(
                 True, redis_key, data["direction"], data["timestamp"], ttl
             )
@@ -452,13 +472,9 @@ class DirectionValidator:
     async def _get_service_direction_from_redis(self, symbol: str) -> str:
         """Get current service direction from Redis."""
         try:
-            from bot.core.redis_keys import get_direction_key
+            data = await self._service._redis.get_direction(symbol)
 
-            redis_key = get_direction_key(symbol, self._service._key_prefix)
-            redis_data = await self._service._redis_client.get(redis_key)
-
-            if redis_data:
-                data = json.loads(redis_data)
+            if data:
                 return data.get("direction", "unknown")
             return "no_data"
         except Exception as e:
@@ -477,12 +493,12 @@ class DirectionValidator:
     ) -> ValidationResult:
         """
         Validate direction analysis for a specific symbol.
-        
+
         Args:
             symbol: Trading symbol to validate
             timeframe: Candle timeframe
             test_redis: Whether to test Redis storage
-            
+
         Returns:
             ValidationResult with comparison details
         """
@@ -493,11 +509,15 @@ class DirectionValidator:
             max_candles = self._service._get_max_candles_required()
             min_candles = self._service._get_min_candles_required()
 
-            print(f"📡 Fetching {timeframe} candle data (max: {max_candles} candles)...")
+            print(
+                f"📡 Fetching {timeframe} candle data (max: {max_candles} candles)..."
+            )
             df = await self._service._fetch_candles(symbol, max_candles)
 
             if df is None or len(df) < min_candles:
-                print(f"❌ Insufficient data (got {len(df) if df is not None else 0}, need {min_candles})")
+                print(
+                    f"❌ Insufficient data (got {len(df) if df is not None else 0}, need {min_candles})"
+                )
                 return ValidationResult(symbol, "error", "error", False, 0, [])
 
             print(f"✅ Received {len(df)} candles")
@@ -532,6 +552,7 @@ class DirectionValidator:
         except Exception as e:
             print(f"❌ Validation failed: {e}")
             import traceback
+
             traceback.print_exc()
             return ValidationResult(symbol, "error", "error", False, 0, [])
 
@@ -543,12 +564,12 @@ class DirectionValidator:
     ) -> List[ValidationResult]:
         """
         Run validation for multiple symbols.
-        
+
         Args:
             symbols: List of symbols to validate
             timeframe: Candle timeframe
             test_redis: Whether to test Redis storage
-            
+
         Returns:
             List of ValidationResult for each symbol
         """
@@ -579,7 +600,9 @@ class DirectionValidator:
 
         for r in results:
             status = "✅" if r.match else "⚠️"
-            print(f"   {status} {r.symbol}: manual={r.manual_direction}, service={r.service_direction}")
+            print(
+                f"   {status} {r.symbol}: manual={r.manual_direction}, service={r.service_direction}"
+            )
 
         print(f"\n   Total: {matched}/{total} matched")
         print("=" * 60)
@@ -598,13 +621,15 @@ async def main():
         description="Validate Step 1: Direction Determination"
     )
     parser.add_argument(
-        "--symbol", "-s",
+        "--symbol",
+        "-s",
         action="append",
         required=True,
         help="Symbol to validate (can specify multiple)",
     )
     parser.add_argument(
-        "--timeframe", "-t",
+        "--timeframe",
+        "-t",
         default="4h",
         choices=["1m", "5m", "15m", "30m", "1h", "4h", "1d"],
         help="Timeframe for candle data (default: 4h)",
@@ -628,6 +653,7 @@ async def main():
     except Exception as e:
         print(f"❌ Validation failed: {e}")
         import traceback
+
         traceback.print_exc()
         sys.exit(1)
 

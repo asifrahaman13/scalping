@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 import pandas as pd
-import redis.asyncio as redis
 import yaml
 from dotenv import load_dotenv
 
@@ -35,7 +34,7 @@ project_root = Path(__file__).parent.parent.parent.parent.parent
 load_dotenv(dotenv_path=project_root / ".env")
 
 from bot.core.logger import setup_logger  # noqa: E402
-from bot.core.redis_keys import get_direction_key  # noqa: E402
+from bot.repository.redis_storage import RedisRepository  # noqa: E402
 from bot.core.swing_analysis import (  # noqa: E402
     analyze_market_structure,
     apply_bearish_criteria,
@@ -106,7 +105,7 @@ class CascadeResult:
 class DirectionServiceInterface(ABC):
     """
     Abstract interface for Direction Service.
-    
+
     Defines the contract that any direction service implementation must follow.
     """
 
@@ -114,10 +113,10 @@ class DirectionServiceInterface(ABC):
     async def analyze_symbol(self, symbol: str) -> Tuple[str, str]:
         """
         Analyze market direction for a single symbol.
-        
+
         Args:
             symbol: Trading symbol to analyze
-            
+
         Returns:
             Tuple of (symbol, direction)
         """
@@ -142,7 +141,7 @@ class DirectionServiceInterface(ABC):
 class DirectionService(DirectionServiceInterface):
     """
     Service A: Market Direction Determination
-    
+
     Analyzes candles to determine market structure:
     - bullish: Higher highs and higher lows
     - bearish: Lower highs and lower lows
@@ -153,14 +152,13 @@ class DirectionService(DirectionServiceInterface):
         """Initialize the Direction Service."""
         self._config_path = config_path
         self._raw_config = self._load_yaml_config(config_path)
-        
+
         self._logger = self._setup_logger()
-        self._redis_client = self._setup_redis()
+        self._redis = self._setup_redis()
         self._api = self._setup_api()
         self._config = self._parse_direction_config()
         self._symbols = self._load_symbols()
-        self._key_prefix = self._raw_config.get("redis", {}).get("key_prefix", "smc")
-        
+
         self._log_initialization()
 
     # =========================================================================
@@ -184,16 +182,19 @@ class DirectionService(DirectionServiceInterface):
             log_file="logs/service_a_direction.log",
         )
 
-    def _setup_redis(self) -> redis.Redis:
-        """Setup and return Redis client."""
+    def _setup_redis(self) -> RedisRepository:
+        """Setup and return Redis repository."""
         redis_config = self._raw_config.get("redis", {})
-        return redis.Redis(
+        repo = RedisRepository(
             host=redis_config.get("host", "localhost"),
             port=redis_config.get("port", 6379),
             db=redis_config.get("db", 0),
             password=redis_config.get("password"),
-            decode_responses=True,
+            key_prefix=redis_config.get("key_prefix", "smc"),
+            logger=self._logger,
         )
+        repo.connect()
+        return repo
 
     def _setup_api(self) -> CoinDCXAPI:
         """Setup and return API client."""
@@ -221,16 +222,28 @@ class DirectionService(DirectionServiceInterface):
         return DirectionConfig(
             timeframe=redis_config.get("analysis_timeframe", "4h"),
             direction_ttl=redis_config.get("direction_ttl", 1200),
-            analysis_interval_seconds=redis_config.get("analysis_interval_seconds", 600),
+            analysis_interval_seconds=redis_config.get(
+                "analysis_interval_seconds", 600
+            ),
             direction_cascade=redis_config.get(
                 "direction_detection_cascade", [[120, 5], [70, 3], [30, 3]]
             ),
             min_swings_required=redis_config.get("min_swings_required", 3),
-            subsequence_threshold_pct=redis_config.get("subsequence_threshold_pct", 50.0),
-            tiebreaker_delta_threshold_pct=redis_config.get("tiebreaker_delta_threshold_pct", 3.0),
-            manipulation_filter_enabled=redis_config.get("manipulation_filter_enabled", True),
-            manipulation_wick_threshold=redis_config.get("manipulation_wick_threshold", 0.65),
-            manipulation_atr_multiplier=redis_config.get("manipulation_atr_multiplier", 3.0),
+            subsequence_threshold_pct=redis_config.get(
+                "subsequence_threshold_pct", 50.0
+            ),
+            tiebreaker_delta_threshold_pct=redis_config.get(
+                "tiebreaker_delta_threshold_pct", 3.0
+            ),
+            manipulation_filter_enabled=redis_config.get(
+                "manipulation_filter_enabled", True
+            ),
+            manipulation_wick_threshold=redis_config.get(
+                "manipulation_wick_threshold", 0.65
+            ),
+            manipulation_atr_multiplier=redis_config.get(
+                "manipulation_atr_multiplier", 3.0
+            ),
         )
 
     def _load_symbols(self) -> List[str]:
@@ -244,7 +257,9 @@ class DirectionService(DirectionServiceInterface):
         self._logger.info(f"   Timeframe: {self._config.timeframe}")
         self._logger.info(f"   Symbols: {len(self._symbols)}")
         self._logger.info(f"   Redis TTL: {self._config.direction_ttl}s")
-        self._logger.info(f"   Analysis interval: {self._config.analysis_interval_seconds}s")
+        self._logger.info(
+            f"   Analysis interval: {self._config.analysis_interval_seconds}s"
+        )
         self._logger.info(f"   Direction cascade: {self._config.direction_cascade}")
 
     # =========================================================================
@@ -254,11 +269,11 @@ class DirectionService(DirectionServiceInterface):
     async def _fetch_candles(self, symbol: str, limit: int) -> Optional[pd.DataFrame]:
         """
         Fetch candle data for a symbol.
-        
+
         Args:
             symbol: Trading symbol
             limit: Number of candles to fetch
-            
+
         Returns:
             DataFrame with OHLCV data or None if failed
         """
@@ -280,11 +295,11 @@ class DirectionService(DirectionServiceInterface):
     def _detect_swing_points(self, df: pd.DataFrame, lookback: int) -> SwingData:
         """
         Detect swing highs and lows in the data.
-        
+
         Args:
             df: DataFrame with OHLCV data
             lookback: Number of candles to look back for swing detection
-            
+
         Returns:
             SwingData containing highs and lows
         """
@@ -306,11 +321,11 @@ class DirectionService(DirectionServiceInterface):
     ) -> DirectionResult:
         """
         Analyze market direction using Swing Subsequence algorithm.
-        
+
         Args:
             df: DataFrame with OHLCV data
             lookback: Lookback period for swing detection
-            
+
         Returns:
             DirectionResult with direction and filtered swings
         """
@@ -354,13 +369,13 @@ class DirectionService(DirectionServiceInterface):
     ) -> Tuple[List[Tuple[int, float]], List[Tuple[int, float]]]:
         """
         Filter swings based on market direction.
-        
+
         Args:
             df: DataFrame with OHLCV data
             swing_highs: Raw swing highs
             swing_lows: Raw swing lows
             direction: Market direction
-            
+
         Returns:
             Tuple of (filtered_highs, filtered_lows)
         """
@@ -375,18 +390,16 @@ class DirectionService(DirectionServiceInterface):
     # Cascade Detection (single responsibility)
     # =========================================================================
 
-    def _run_cascade_detection(
-        self, df: pd.DataFrame, symbol: str
-    ) -> CascadeResult:
+    def _run_cascade_detection(self, df: pd.DataFrame, symbol: str) -> CascadeResult:
         """
         Run cascading direction detection with multiple configurations.
-        
+
         Tries each configuration in sequence until a clear direction is found.
-        
+
         Args:
             df: DataFrame with OHLCV data
             symbol: Trading symbol (for logging)
-            
+
         Returns:
             CascadeResult with final direction and metadata
         """
@@ -500,7 +513,7 @@ class DirectionService(DirectionServiceInterface):
     ) -> None:
         """
         Publish direction data to Redis.
-        
+
         Args:
             symbol: Trading symbol
             cascade_result: Result from cascade detection
@@ -515,12 +528,10 @@ class DirectionService(DirectionServiceInterface):
         except Exception as e:
             self._logger.error(f"[{symbol}] Failed to publish direction: {e}")
 
-    def _build_direction_data(
-        self, symbol: str, cascade_result: CascadeResult
-    ) -> dict:
+    def _build_direction_data(self, symbol: str, cascade_result: CascadeResult) -> dict:
         """Build direction data dictionary for Redis."""
         df = cascade_result.df
-        
+
         highs_dict = [
             {"index": idx, "price": float(price)}
             for idx, price in cascade_result.filtered_highs
@@ -554,11 +565,7 @@ class DirectionService(DirectionServiceInterface):
 
     async def _store_in_redis(self, symbol: str, data: dict) -> None:
         """Store direction data in Redis."""
-        redis_key = get_direction_key(symbol, self._key_prefix)
-        json_data = json.dumps(data)
-        await self._redis_client.setex(
-            redis_key, self._config.direction_ttl, json_data
-        )
+        await self._redis.set_direction(symbol, data, self._config.direction_ttl)
 
     # =========================================================================
     # Public Interface Methods
@@ -567,10 +574,10 @@ class DirectionService(DirectionServiceInterface):
     async def analyze_symbol(self, symbol: str) -> Tuple[str, str]:
         """
         Analyze market direction for a single symbol.
-        
+
         Args:
             symbol: Trading symbol to analyze
-            
+
         Returns:
             Tuple of (symbol, direction)
         """
@@ -633,7 +640,7 @@ class DirectionService(DirectionServiceInterface):
         for i in range(0, len(self._symbols), batch_size):
             batch = self._symbols[i : i + batch_size]
             batch_results = await self._analyze_batch(batch)
-            
+
             for symbol, direction in batch_results:
                 if direction in results:
                     results[direction].append(symbol)
@@ -646,14 +653,14 @@ class DirectionService(DirectionServiceInterface):
         """Analyze a batch of symbols concurrently."""
         tasks = [self.analyze_symbol(symbol) for symbol in symbols]
         results = await asyncio.gather(*tasks, return_exceptions=True)
-        
+
         processed = []
         for result in results:
             if isinstance(result, Exception):
                 self._logger.error(f"Batch exception: {result}")
             elif isinstance(result, tuple):
                 processed.append(result)
-        
+
         return processed
 
     def _print_cycle_summary(
@@ -664,25 +671,27 @@ class DirectionService(DirectionServiceInterface):
         self._logger.info("=" * 70)
         self._logger.info(f"📊 CYCLE {cycle_id} SUMMARY - {cycle_time:.2f}s")
         self._logger.info("=" * 70)
-        
+
         total = sum(len(v) for v in results.values())
         self._logger.info(f"   Total: {total}")
-        
+
         for direction, symbols in results.items():
             emoji = {"bullish": "🟢", "bearish": "🔴", "ranged": "🟡", "error": "❌"}
-            self._logger.info(f"   {emoji.get(direction, '⚪')} {direction.upper()}: {len(symbols)}")
-            
+            self._logger.info(
+                f"   {emoji.get(direction, '⚪')} {direction.upper()}: {len(symbols)}"
+            )
+
             if symbols:
                 for i in range(0, len(symbols), 5):
                     chunk = sorted(symbols)[i : i + 5]
                     self._logger.info(f"      {', '.join(chunk)}")
-        
+
         self._logger.info("=" * 70)
 
     async def run_service(self, interval_seconds: Optional[int] = None) -> None:
         """
         Run the direction service continuously.
-        
+
         Args:
             interval_seconds: Seconds between cycles (uses config if None)
         """
@@ -690,7 +699,9 @@ class DirectionService(DirectionServiceInterface):
             interval_seconds = self._config.analysis_interval_seconds
 
         self._logger.info("🎯 Starting Direction Service (Service A)")
-        self._logger.info(f"   Interval: {interval_seconds}s ({interval_seconds // 60}min)")
+        self._logger.info(
+            f"   Interval: {interval_seconds}s ({interval_seconds // 60}min)"
+        )
         self._logger.info("=" * 80)
 
         while True:

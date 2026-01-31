@@ -92,14 +92,18 @@ class ValidationPrinter:
         """Print swing point information."""
         format_str = f"8.{precision}f"
 
-        print(f"\n🎯 SWING ANALYSIS FROM SERVICE A ({len(highs)} highs, {len(lows)} lows)")
+        print(
+            f"\n🎯 SWING ANALYSIS FROM SERVICE A ({len(highs)} highs, {len(lows)} lows)"
+        )
         print("=" * 60)
 
         if highs:
             print("📈 SWING HIGHS:")
             for i, (idx, price) in enumerate(highs):
                 age_hours = (total_candles - idx) * timeframe_hours
-                print(f"  #{i + 1:2d}: {price:{format_str}}  (candle {idx:3d}, {age_hours:4.1f}h ago)")
+                print(
+                    f"  #{i + 1:2d}: {price:{format_str}}  (candle {idx:3d}, {age_hours:4.1f}h ago)"
+                )
         else:
             print("📈 SWING HIGHS: None found")
 
@@ -107,7 +111,9 @@ class ValidationPrinter:
             print("\n📉 SWING LOWS:")
             for i, (idx, price) in enumerate(lows):
                 age_hours = (total_candles - idx) * timeframe_hours
-                print(f"  #{i + 1:2d}: {price:{format_str}}  (candle {idx:3d}, {age_hours:4.1f}h ago)")
+                print(
+                    f"  #{i + 1:2d}: {price:{format_str}}  (candle {idx:3d}, {age_hours:4.1f}h ago)"
+                )
         else:
             print("📉 SWING LOWS: None found")
 
@@ -117,9 +123,13 @@ class ValidationPrinter:
     def print_bos_detection_start(direction: str) -> None:
         """Print BOS detection start message."""
         if direction == "bullish":
-            print("🔍 Finding ALL bullish BOS events (candles closing above ANY swing high)...")
+            print(
+                "🔍 Finding ALL bullish BOS events (candles closing above ANY swing high)..."
+            )
         elif direction == "bearish":
-            print("🔍 Finding ALL bearish BOS events (candles closing below ANY swing low)...")
+            print(
+                "🔍 Finding ALL bearish BOS events (candles closing below ANY swing low)..."
+            )
 
     @staticmethod
     def print_bos_found(
@@ -131,7 +141,9 @@ class ValidationPrinter:
         poi_candle: pd.Series,
     ) -> None:
         """Print BOS detection details."""
-        print(f"    ✅ BOS #{bos_num}: Candle {candle_idx} broke swing #{swing_num + 1}")
+        print(
+            f"    ✅ BOS #{bos_num}: Candle {candle_idx} broke swing #{swing_num + 1}"
+        )
         print(f"       BOS Level: {swing_price:.6f}")
         print(f"       BOS Close: {bos_price:.6f}")
         print(
@@ -141,7 +153,9 @@ class ValidationPrinter:
         )
 
     @staticmethod
-    def print_fvg_header(atr: float, min_threshold: float, multiplier: float, period: int) -> None:
+    def print_fvg_header(
+        atr: float, min_threshold: float, multiplier: float, period: int
+    ) -> None:
         """Print FVG detection header."""
         print("🔍 Finding FVG events (fair value gaps)...")
         print(f"   ATR({period}) = {atr:.6f}")
@@ -156,8 +170,12 @@ class ValidationPrinter:
             for i, fvg in enumerate(fvg_zones, 1):
                 print(f"\n  ✅ FVG #{i}: {fvg['fvg_type'].upper()}")
                 print(f"     Candle Index: {fvg['fvg_candle_idx']}")
-                print(f"     Gap Size: {fvg['gap_size']:.6f} (threshold: {min_threshold:.6f})")
-                print(f"     Gap Range: [{fvg['gap_bottom']:.6f}, {fvg['gap_top']:.6f}]")
+                print(
+                    f"     Gap Size: {fvg['gap_size']:.6f} (threshold: {min_threshold:.6f})"
+                )
+                print(
+                    f"     Gap Range: [{fvg['gap_bottom']:.6f}, {fvg['gap_top']:.6f}]"
+                )
                 print(f"     Zone Type: {fvg['zone_type']}")
                 print("     Status: UNTESTED (valid for entry)")
         else:
@@ -181,7 +199,9 @@ class ValidationPrinter:
         format_str = f".{precision}f"
         print(f"\n📊 All POI Zones Found ({len(zones)}):")
         for i, zone in enumerate(zones, 1):
-            print(f"  Zone #{i}: {zone.zone_type.upper()} [{zone.low:{format_str}}, {zone.high:{format_str}}]")
+            print(
+                f"  Zone #{i}: {zone.zone_type.upper()} [{zone.low:{format_str}}, {zone.high:{format_str}}]"
+            )
 
     @staticmethod
     def print_comparison(manual_count: int, service_count: int) -> None:
@@ -206,7 +226,9 @@ class ValidationPrinter:
 
         for r in results:
             status = "✅" if r.match else "⚠️"
-            print(f"   {status} {r.symbol}: {r.direction} - manual={r.manual_zone_count}, service={r.service_zone_count}")
+            print(
+                f"   {status} {r.symbol}: {r.direction} - manual={r.manual_zone_count}, service={r.service_zone_count}"
+            )
 
         print(f"\n   Total: {matched}/{total} matched")
         print("=" * 60)
@@ -230,7 +252,11 @@ class SymbolPrecision:
 
         try:
             markets_file = (
-                Path(__file__).parent.parent / "src" / "bot" / "static" / "markets_details.json"
+                Path(__file__).parent.parent
+                / "src"
+                / "bot"
+                / "static"
+                / "markets_details.json"
             )
             with open(markets_file, "r") as f:
                 markets_data = json.load(f)
@@ -259,12 +285,14 @@ class SymbolPrecision:
 class LiquidationValidator:
     """
     Validator for Step 2: Liquidation Zone Identification.
-    
+
     Reuses LiquidationService for core logic while adding verbose
     validation output for debugging and verification.
     """
 
-    def __init__(self, config_path: str = "config.yaml", timeframe: Optional[str] = None):
+    def __init__(
+        self, config_path: str = "config.yaml", timeframe: Optional[str] = None
+    ):
         """Initialize the validator using LiquidationService components."""
         self._service = LiquidationService(config_path)
         self._printer = ValidationPrinter()
@@ -279,6 +307,7 @@ class LiquidationValidator:
                 max_candles=self._service._config.max_candles,
                 min_zone_size_percent=self._service._config.min_zone_size_percent,
                 max_zone_size_percent=self._service._config.max_zone_size_percent,
+                fvg_zones_enabled=self._service._config.fvg_zones_enabled,
                 fvg_atr_multiplier=self._service._config.fvg_atr_multiplier,
                 fvg_atr_period=self._service._config.fvg_atr_period,
                 ranged_max_resistance_zones=self._service._config.ranged_max_resistance_zones,
@@ -305,8 +334,13 @@ class LiquidationValidator:
     def _timeframe_to_hours(self, timeframe: str) -> float:
         """Convert timeframe string to hours."""
         timeframe_map = {
-            "1m": 1 / 60, "5m": 5 / 60, "15m": 15 / 60, "30m": 30 / 60,
-            "1h": 1.0, "4h": 4.0, "1d": 24.0,
+            "1m": 1 / 60,
+            "5m": 5 / 60,
+            "15m": 15 / 60,
+            "30m": 30 / 60,
+            "1h": 1.0,
+            "4h": 4.0,
+            "1d": 24.0,
         }
         return timeframe_map.get(timeframe, 0.5)
 
@@ -327,44 +361,68 @@ class LiquidationValidator:
         zones = []
 
         if direction == "bullish":
-            for swing_num, (swing_idx, swing_price) in enumerate(direction_data.filtered_highs):
+            for swing_num, (swing_idx, swing_price) in enumerate(
+                direction_data.filtered_highs
+            ):
                 print(f"  Checking swing high #{swing_num + 1} at {swing_price:.6f}...")
                 for i in range(swing_idx + 1, len(df)):
                     candle = df.iloc[i]
-                    if candle["close"] > swing_price and candle["close"] > candle["open"]:
+                    if (
+                        candle["close"] > swing_price
+                        and candle["close"] > candle["open"]
+                    ):
                         if i > 0:
                             poi_candle = df.iloc[i - 1]
-                            zones.append({
-                                "bos_candle_idx": i,
-                                "swing_high_idx": swing_idx,
-                                "swing_high_price": swing_price,
-                                "bos_price": candle["close"],
-                                "poi_candle": poi_candle,
-                                "zone_type": "support",
-                            })
+                            zones.append(
+                                {
+                                    "bos_candle_idx": i,
+                                    "swing_high_idx": swing_idx,
+                                    "swing_high_price": swing_price,
+                                    "bos_price": candle["close"],
+                                    "poi_candle": poi_candle,
+                                    "zone_type": "support",
+                                }
+                            )
                             self._printer.print_bos_found(
-                                len(zones), i, swing_num, swing_price, candle["close"], poi_candle
+                                len(zones),
+                                i,
+                                swing_num,
+                                swing_price,
+                                candle["close"],
+                                poi_candle,
                             )
                         break
 
         elif direction == "bearish":
-            for swing_num, (swing_idx, swing_price) in enumerate(direction_data.filtered_lows):
+            for swing_num, (swing_idx, swing_price) in enumerate(
+                direction_data.filtered_lows
+            ):
                 print(f"  Checking swing low #{swing_num + 1} at {swing_price:.6f}...")
                 for i in range(swing_idx + 1, len(df)):
                     candle = df.iloc[i]
-                    if candle["close"] < swing_price and candle["close"] < candle["open"]:
+                    if (
+                        candle["close"] < swing_price
+                        and candle["close"] < candle["open"]
+                    ):
                         if i > 0:
                             poi_candle = df.iloc[i - 1]
-                            zones.append({
-                                "bos_candle_idx": i,
-                                "swing_low_idx": swing_idx,
-                                "swing_low_price": swing_price,
-                                "bos_price": candle["close"],
-                                "poi_candle": poi_candle,
-                                "zone_type": "resistance",
-                            })
+                            zones.append(
+                                {
+                                    "bos_candle_idx": i,
+                                    "swing_low_idx": swing_idx,
+                                    "swing_low_price": swing_price,
+                                    "bos_price": candle["close"],
+                                    "poi_candle": poi_candle,
+                                    "zone_type": "resistance",
+                                }
+                            )
                             self._printer.print_bos_found(
-                                len(zones), i, swing_num, swing_price, candle["close"], poi_candle
+                                len(zones),
+                                i,
+                                swing_num,
+                                swing_price,
+                                candle["close"],
+                                poi_candle,
                             )
                         break
 
@@ -378,7 +436,10 @@ class LiquidationValidator:
         min_threshold = atr * self.config.fvg_atr_multiplier
 
         self._printer.print_fvg_header(
-            atr, min_threshold, self.config.fvg_atr_multiplier, self.config.fvg_atr_period
+            atr,
+            min_threshold,
+            self.config.fvg_atr_multiplier,
+            self.config.fvg_atr_period,
         )
 
         fvg_zones = find_fair_value_gaps(
@@ -423,14 +484,18 @@ class LiquidationValidator:
 
             # Filter FVG by direction
             relevant_fvg = self._service._filter_fvg_by_direction(fvg_zones, direction)
-            print(f"\n🎯 Found {len(bos_zones)} BOS + {len(relevant_fvg)} FVG = {len(bos_zones) + len(relevant_fvg)} total")
+            print(
+                f"\n🎯 Found {len(bos_zones)} BOS + {len(relevant_fvg)} FVG = {len(bos_zones) + len(relevant_fvg)} total"
+            )
             raw_zones = bos_zones + relevant_fvg
 
         # Build POIZone objects
         last_price = float(df.iloc[-1]["close"])
         zones = []
         for poi_zone in raw_zones:
-            zone = self._service._build_liquidation_zone(poi_zone, direction, len(df), last_price)
+            zone = self._service._build_liquidation_zone(
+                poi_zone, direction, len(df), last_price
+            )
             if zone:
                 zones.append(zone)
 
@@ -459,7 +524,9 @@ class LiquidationValidator:
             self._printer.print_direction_info(direction_data)
 
             # Fetch candles (reuse service method)
-            print(f"\n📡 Fetching {self.config.timeframe} candle data ({self.config.max_candles} candles)...")
+            print(
+                f"\n📡 Fetching {self.config.timeframe} candle data ({self.config.max_candles} candles)..."
+            )
             df = await self._service._fetch_candles(symbol)
 
             if df is None or len(df) < 5:
@@ -481,7 +548,9 @@ class LiquidationValidator:
             )
 
             # Run verbose manual analysis
-            manual_zones = self._analyze_with_verbose_output(closed_df, direction_data, symbol)
+            manual_zones = self._analyze_with_verbose_output(
+                closed_df, direction_data, symbol
+            )
 
             # Get service result for comparison
             service_result = await self._service.analyze_symbol(symbol)
@@ -496,7 +565,9 @@ class LiquidationValidator:
 
             # Test Redis if requested
             if test_redis:
-                print("\n💾 Redis testing: Check Service B logs for storage confirmation")
+                print(
+                    "\n💾 Redis testing: Check Service B logs for storage confirmation"
+                )
 
             return ValidationResult(
                 symbol=symbol,
@@ -509,6 +580,7 @@ class LiquidationValidator:
         except Exception as e:
             print(f"❌ Validation failed: {e}")
             import traceback
+
             traceback.print_exc()
             return ValidationResult(symbol, "error", 0, 0, False)
 
@@ -548,7 +620,8 @@ async def main():
         description="Validate Step 2: Liquidation Zone Identification"
     )
     parser.add_argument(
-        "--symbol", "-s",
+        "--symbol",
+        "-s",
         action="append",
         required=True,
         help="Symbol to validate (can specify multiple)",
@@ -564,7 +637,8 @@ async def main():
         help="Path to config file",
     )
     parser.add_argument(
-        "--timeframe", "-t",
+        "--timeframe",
+        "-t",
         default=None,
         help="Timeframe for candle data (overrides config)",
     )
@@ -577,6 +651,7 @@ async def main():
     except Exception as e:
         print(f"❌ Validation failed: {e}")
         import traceback
+
         traceback.print_exc()
         sys.exit(1)
 

@@ -16,6 +16,8 @@ interface TradeRecord {
   entry_price?: number;
   stop_loss_price?: number;
   take_profit_price?: number;
+  sl_price?: number;  // MongoDB field name
+  tp_price?: number;  // MongoDB field name
   quantity?: number;
   trade_value_usdt?: number;
   position_status?: string;

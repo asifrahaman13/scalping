@@ -22,6 +22,8 @@ interface Trade {
   entry_price?: number;
   stop_loss_price?: number;
   take_profit_price?: number;
+  sl_price?: number;  // MongoDB field name
+  tp_price?: number;  // MongoDB field name
   quantity?: number;
   trade_value_usdt?: number;
 }
@@ -42,8 +44,8 @@ type DisplayMode = 'usdt' | 'percent';
 
 function calculatePnL(trade: Trade): { pnl: number; pnlPercent: number } {
   const entry = trade.entry_price || 0;
-  const tp = trade.take_profit_price || 0;
-  const sl = trade.stop_loss_price || 0;
+  const tp = trade.take_profit_price || trade.tp_price || 0;
+  const sl = trade.stop_loss_price || trade.sl_price || 0;
   const quantity = trade.quantity || 0;
   const direction = trade.direction?.toLowerCase() || 'long';
   const isWin = trade.position_status === 'win';

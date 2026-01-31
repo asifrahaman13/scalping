@@ -94,7 +94,7 @@ risk_management:
     
     # Minimum SL distance (in %). Trades with SL distance below this threshold are SKIPPED as noisy.
     # Example: 0.5 means SL must be at least 0.5% away from entry to be a valid trade.
-    min_sl_distance_pct: 0.5
+    min_sl_distance_pct: 0.3
 
   tp_multiplier_by_pattern:
     swing_point:
@@ -130,6 +130,23 @@ risk_management:
           tp_multiplier: 1.3
         - max_sl_distance_pct: 1.00
           tp_multiplier: 1.3
+
+    displacement:
+      enabled: true
+      default_multiplier: 1.5
+      brackets:
+        - max_sl_distance_pct: 0.10
+          tp_multiplier: 10
+        - max_sl_distance_pct: 0.20
+          tp_multiplier: 1.5
+        - max_sl_distance_pct: 0.30
+          tp_multiplier: 1.5
+        - max_sl_distance_pct: 0.50
+          tp_multiplier: 1.5
+        - max_sl_distance_pct: 0.70
+          tp_multiplier: 1.5
+        - max_sl_distance_pct: 1.00
+          tp_multiplier: 1.5
 
 strategy:
   smart_money_liquidation:
@@ -173,7 +190,6 @@ strategy:
     # Scans the last N CLOSED candles (excluding the latest/developing candle).
     breakout_candle_enabled: false
     breakout_candle_scan_candles: 2
-    breakout_candle_tp_multiplier: 1.3
     breakout_candle_atr_period: 14       # ATR period (high-low) for breakout candle strength filter
     breakout_candle_atr_multiplier: 0.3  # Candle range must be >= ATR × this (e.g. 1.5 = 1.5× ATR)
     breakout_candle_min_body_ratio: 0.20  # Body / (high-low) must be >= 65% (to avoid long wicks)
@@ -188,7 +204,6 @@ strategy:
     displacement_atr_period: 14          # ATR period for size validation
     displacement_atr_multiplier: 2.0     # Body must be >= ATR × this (2.0 = 2× ATR)
     displacement_rejection_pct: 0.50     # Must close below this % of displacement body (0.50 = 50%)
-    displacement_tp_multiplier: 1.5      # TP multiplier for displacement entries
     # Algorithm:
     # 1. Find displacement candles: body >= ATR × multiplier, wicks <= max_wick_pct
     # 2. Mark unvisited zone: body of displacement candle minus area covered by next candle's wick
@@ -209,7 +224,7 @@ strategy:
     sl_buffer_percent: 0.001  # 0.1% extra buffer distance from SL level
 
     # Order Type Configuration
-    order_type: "limit"  # "market" or "limit"
+    order_type: "market"  # "market" or "limit"
     # - "market": Execute immediately at current price
     # - "limit": Place limit order at calculated entry price based on pattern
     
@@ -595,7 +610,6 @@ market:
     - ARKUSDT
     - STRKUSDT
     - GLMUSDT
-    - USDCUSDT
     - IDUSDT
     - POLUSDT
     - ARBUSDT
