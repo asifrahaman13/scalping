@@ -37,6 +37,7 @@ strategy:
     breakout_candle_atr_multiplier: 0.3
     breakout_candle_min_body_ratio: 0.20
     breakout_candle_respect_candles: 5
+    breakout_body_invalidation_pct: 0.50  # Invalidate zone if any later candle retraces >= this % into breakout candle body
 
     # Displacement entry
     displacement_entry_enabled: true
@@ -46,17 +47,17 @@ strategy:
     displacement_atr_multiplier: 1.3
     displacement_rejection_pct: 0.50
     displacement_signal_min_wick_pct: 0.5
-    displacement_zone_penetration_pct: 0.40
+    displacement_zone_penetration_pct: 0.70
 
     # Execution timeframe
     execution_timeframe: "15m"
 
     # Position sizing
-    trade_amount_usdt: 1000.0
+    trade_amount_usdt: 200.0
 
     # Stop Loss Configuration
     sl_type: "behind_candle"
-    sl_buffer_percent: 0.001
+    sl_buffer_percent: 0.005
 
     # Order Type Configuration
     order_type: "market"

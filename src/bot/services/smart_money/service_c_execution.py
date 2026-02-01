@@ -142,6 +142,10 @@ class ExecutionConfig:
     breakout_candle_atr_multiplier: float
     breakout_candle_min_body_ratio: float
     breakout_candle_respect_candles: int
+    # Breakout zone invalidation: if after a breakout candle forms, price retraces
+    # into the breakout candle body beyond this % threshold, zone is treated as invalid.
+    # Example: 0.50 means "invalidate if retrace goes past the midpoint of the body".
+    breakout_body_invalidation_pct: float
 
     # SL/TP settings
     sl_type: SLType
@@ -392,6 +396,9 @@ class ExecutionService(ExecutionServiceInterface):
             ),
             breakout_candle_respect_candles=int(
                 smc_config.get("breakout_candle_respect_candles", 5)
+            ),
+            breakout_body_invalidation_pct=float(
+                smc_config.get("breakout_body_invalidation_pct", 0.50)
             ),
             sl_type=SLType(smc_config.get("sl_type", "behind_candle")),
             sl_buffer_percent=smc_config.get("sl_buffer_percent", 0.002),
@@ -931,7 +938,12 @@ class ExecutionService(ExecutionServiceInterface):
             for rel_idx in range(len(candles_to_scan) - 1, -1, -1):
                 candle = candles_to_scan.iloc[rel_idx]
                 result = self._check_breakout_candle(
-                    candle, closed_df, market_direction, poi_low, poi_high, symbol
+                    candle,
+                    closed_df,
+                    market_direction,
+                    poi_low,
+                    poi_high,
+                    symbol,
                 )
                 if result:
                     return result
@@ -1023,6 +1035,78 @@ class ExecutionService(ExecutionServiceInterface):
                 return False
         return True
 
+    def _validate_breakout_unvisited_body_not_invalidated(
+        self,
+        candle: pd.Series,
+        closed_df: pd.DataFrame,
+        closed_idx: int,
+        market_direction: MarketBias,
+        symbol: str,
+        candle_time: str,
+    ) -> bool:
+        """
+        Validate breakout zone is still valid after breakout.
+
+        Invalidate only if a *subsequent closed* candle retraces into the breakout candle's
+        *unvisited body zone* by >= breakout_body_invalidation_pct.
+
+        Unvisited body zone:
+        - Bullish: [body_bottom .. min(body_top, next_candle.low)]
+        - Bearish: [max(body_bottom, next_candle.high) .. body_top]
+        """
+        inv_pct = float(self._config.breakout_body_invalidation_pct or 0.0)
+        if inv_pct <= 0:
+            return True
+
+        # Need a "next candle" to cut the body zone, and at least one candle after that
+        if closed_idx + 1 >= len(closed_df):
+            return True
+
+        body_top = max(float(candle["open"]), float(candle["close"]))
+        body_bottom = min(float(candle["open"]), float(candle["close"]))
+
+        next_candle = closed_df.iloc[closed_idx + 1]
+        next_high = float(next_candle["high"])
+        next_low = float(next_candle["low"])
+
+        if market_direction == MarketBias.BULLISH:
+            zone_bottom = body_bottom
+            zone_top = min(body_top, next_low)
+            zone_size = zone_top - zone_bottom
+            if zone_size <= 0:
+                return False
+
+            invalidate_level = zone_top - (zone_size * inv_pct)
+            subsequent = closed_df.iloc[
+                closed_idx + 1 :
+            ]  # forming candle excluded by closed_df
+            if (subsequent["low"] <= invalidate_level).any():
+                self._logger.debug(
+                    f"[{symbol}] Breakout candle {candle_time}: invalidated by retrace into unvisited body zone "
+                    f"(zone=[{zone_bottom:.6f}-{zone_top:.6f}] inv_level={invalidate_level:.6f} inv_pct={inv_pct:.0%})"
+                )
+                return False
+            return True
+
+        if market_direction == MarketBias.BEARISH:
+            zone_top = body_top
+            zone_bottom = max(body_bottom, next_high)
+            zone_size = zone_top - zone_bottom
+            if zone_size <= 0:
+                return False
+
+            invalidate_level = zone_bottom + (zone_size * inv_pct)
+            subsequent = closed_df.iloc[closed_idx + 1 :]
+            if (subsequent["high"] >= invalidate_level).any():
+                self._logger.debug(
+                    f"[{symbol}] Breakout candle {candle_time}: invalidated by retrace into unvisited body zone "
+                    f"(zone=[{zone_bottom:.6f}-{zone_top:.6f}] inv_level={invalidate_level:.6f} inv_pct={inv_pct:.0%})"
+                )
+                return False
+            return True
+
+        return True
+
     def _validate_zone_touch(
         self, candle_low: float, candle_high: float, poi_low: float, poi_high: float
     ) -> bool:
@@ -1076,6 +1160,11 @@ class ExecutionService(ExecutionServiceInterface):
 
         # Get candle index
         closed_idx = self._get_candle_index(closed_df, candle)
+
+        if not self._validate_breakout_unvisited_body_not_invalidated(
+            candle, closed_df, closed_idx, market_direction, symbol, candle_time
+        ):
+            return None
 
         # Validate respect filter
         if not self._validate_breakout_respect(
@@ -2212,7 +2301,11 @@ class ExecutionService(ExecutionServiceInterface):
                 # Try Breakout Candle first
                 if self._config.breakout_candle_enabled:
                     pattern = self._detect_breakout_candle_in_zone(
-                        df, pattern_bias, poi_low, poi_high, symbol
+                        df,
+                        pattern_bias,
+                        poi_low,
+                        poi_high,
+                        symbol,
                     )
                     if pattern:
                         self._logger.info(

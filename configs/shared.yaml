@@ -147,7 +147,7 @@ tp_sl_service:
 
 market:
   timeframe: "15m"
-  leverage: 7
+  leverage: 3
   symbols:
     - BTCUSDT
     - ETHUSDT
