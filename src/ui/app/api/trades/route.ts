@@ -107,6 +107,15 @@ export async function GET(request: NextRequest) {
     // Convert ObjectIds to strings for frontend
     const serializedTrades = trades.map(trade => ({
       ...trade,
+      // Backward-compatible fallback for older trades missing market_structure:
+      // infer from POI zone type if possible (support->bullish, resistance->bearish).
+      market_structure: trade.market_structure ?? trade.trend_direction ?? (
+        trade.poi_zone?.type?.toLowerCase?.() === 'support' || trade.poi_zone?.type?.toLowerCase?.() === 'demand'
+          ? 'bullish'
+          : trade.poi_zone?.type?.toLowerCase?.() === 'resistance' || trade.poi_zone?.type?.toLowerCase?.() === 'supply'
+            ? 'bearish'
+            : undefined
+      ),
       _id: trade._id.toString(),
     }));
 

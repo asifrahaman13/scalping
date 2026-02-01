@@ -125,8 +125,15 @@ class ExecutionConfig:
     strong_wick_ratio: float
     wick_respect_candles: int
     wick_respect_ratio: float
+    # Separate wick respect ratio for candles AFTER Candle A (Step 3).
+    # If not set, defaults to wick_respect_ratio.
+    wick_respect_ratio_after: float
     wick_respect_tolerance: float
     zone_breakout_confirmation_enabled: bool
+    # Additional confirmation: within next P candles after Candle A, at least one candle must
+    # close beyond Candle A (bullish: close > candle_a.high, bearish: close < candle_a.low).
+    # Set to 0 to disable this confirmation.
+    swing_point_confirmation_candles: int
 
     # Breakout candle settings
     breakout_candle_enabled: bool
@@ -360,9 +367,16 @@ class ExecutionService(ExecutionServiceInterface):
             strong_wick_ratio=smc_config.get("strong_wick_ratio", 0.3),
             wick_respect_candles=smc_config.get("wick_respect_candles", 10),
             wick_respect_ratio=smc_config.get("wick_respect_ratio", 0.5),
+            wick_respect_ratio_after=smc_config.get(
+                "wick_respect_ratio_after",
+                smc_config.get("wick_respect_ratio", 0.5),
+            ),
             wick_respect_tolerance=smc_config.get("wick_respect_tolerance", 0.002),
             zone_breakout_confirmation_enabled=smc_config.get(
                 "zone_breakout_confirmation_enabled", True
+            ),
+            swing_point_confirmation_candles=int(
+                smc_config.get("swing_point_confirmation_candles", 0)
             ),
             breakout_candle_enabled=smc_config.get("breakout_candle_enabled", False),
             breakout_candle_scan_candles=smc_config.get(
@@ -678,25 +692,44 @@ class ExecutionService(ExecutionServiceInterface):
         )
 
         # Step 2: Previous candles respect
-        wick_respect_level = candle_a["low"] + (
+        tolerance = self._config.wick_respect_tolerance
+        wick_respect_level_prev = candle_a["low"] + (
             lower_wick * self._config.wick_respect_ratio
         )
-        tolerance = self._config.wick_respect_tolerance
-        effective_level = wick_respect_level * (1 - tolerance)
+        effective_level_prev = wick_respect_level_prev * (1 - tolerance)
 
         lookback_start = max(0, candle_a_idx - self._config.wick_respect_candles)
         for check_idx in range(lookback_start, candle_a_idx):
-            if df.iloc[check_idx]["low"] < effective_level:
+            if df.iloc[check_idx]["low"] < effective_level_prev:
                 self._logger.debug(
                     f"[{symbol}] Swing candle {candle_time}: previous candle breached level"
                 )
                 return None
 
         # Step 3: Failed auction - subsequent candles respect
+        wick_respect_level_after = candle_a["low"] + (
+            lower_wick * self._config.wick_respect_ratio_after
+        )
+        effective_level_after = wick_respect_level_after * (1 - tolerance)
         for check_idx in range(candle_a_idx + 1, len(df)):
-            if df.iloc[check_idx]["low"] < effective_level:
+            if df.iloc[check_idx]["low"] < effective_level_after:
                 self._logger.debug(
                     f"[{symbol}] Swing candle {candle_time}: subsequent candle breached level"
+                )
+                return None
+
+        # Step 3b: Additional confirmation within next P candles after Candle A
+        p = int(self._config.swing_point_confirmation_candles or 0)
+        if p > 0:
+            end_idx = min(len(df) - 1, candle_a_idx + p)
+            confirmed = False
+            for check_idx in range(candle_a_idx + 1, end_idx + 1):
+                if df.iloc[check_idx]["close"] > candle_a["high"]:
+                    confirmed = True
+                    break
+            if not confirmed:
+                self._logger.debug(
+                    f"[{symbol}] Swing candle {candle_time}: confirmation close not found within next {p} candles"
                 )
                 return None
 
@@ -755,25 +788,44 @@ class ExecutionService(ExecutionServiceInterface):
         )
 
         # Step 2: Previous candles respect
-        wick_respect_level = candle_a["high"] - (
+        tolerance = self._config.wick_respect_tolerance
+        wick_respect_level_prev = candle_a["high"] - (
             upper_wick * self._config.wick_respect_ratio
         )
-        tolerance = self._config.wick_respect_tolerance
-        effective_level = wick_respect_level * (1 + tolerance)
+        effective_level_prev = wick_respect_level_prev * (1 + tolerance)
 
         lookback_start = max(0, candle_a_idx - self._config.wick_respect_candles)
         for check_idx in range(lookback_start, candle_a_idx):
-            if df.iloc[check_idx]["high"] > effective_level:
+            if df.iloc[check_idx]["high"] > effective_level_prev:
                 self._logger.debug(
                     f"[{symbol}] Swing candle {candle_time}: previous candle breached level"
                 )
                 return None
 
         # Step 3: Failed auction - subsequent candles respect
+        wick_respect_level_after = candle_a["high"] - (
+            upper_wick * self._config.wick_respect_ratio_after
+        )
+        effective_level_after = wick_respect_level_after * (1 + tolerance)
         for check_idx in range(candle_a_idx + 1, len(df)):
-            if df.iloc[check_idx]["high"] > effective_level:
+            if df.iloc[check_idx]["high"] > effective_level_after:
                 self._logger.debug(
                     f"[{symbol}] Swing candle {candle_time}: subsequent candle breached level"
+                )
+                return None
+
+        # Step 3b: Additional confirmation within next P candles after Candle A
+        p = int(self._config.swing_point_confirmation_candles or 0)
+        if p > 0:
+            end_idx = min(len(df) - 1, candle_a_idx + p)
+            confirmed = False
+            for check_idx in range(candle_a_idx + 1, end_idx + 1):
+                if df.iloc[check_idx]["close"] < candle_a["low"]:
+                    confirmed = True
+                    break
+            if not confirmed:
+                self._logger.debug(
+                    f"[{symbol}] Swing candle {candle_time}: confirmation close not found within next {p} candles"
                 )
                 return None
 
@@ -1843,6 +1895,10 @@ class ExecutionService(ExecutionServiceInterface):
             if not self._validate_entry_vs_zone(
                 direction, entry_price, zone_low, zone_high
             ):
+                self._logger.info(
+                    f"⏭️ [{symbol}] SKIPPING: Entry price invalid vs zone | "
+                    f"direction={direction} entry={entry_price:.6f} zone=[{zone_low:.6f}-{zone_high:.6f}]"
+                )
                 return False
 
             # Calculate SL/TP
@@ -1867,6 +1923,7 @@ class ExecutionService(ExecutionServiceInterface):
 
             # Check for existing position
             if not await self._check_no_existing_position(symbol):
+                self._logger.info(f"⏭️ [{symbol}] SKIPPING: Position already exists")
                 return False
 
             # Calculate quantity
@@ -1921,7 +1978,12 @@ class ExecutionService(ExecutionServiceInterface):
                 for item in open_positions
                 if item["active_pos"] != 0.0
             ]
-            return symbol not in active_pos
+            has_position = symbol in active_pos
+            if has_position:
+                self._logger.info(
+                    f"⏭️ [{symbol}] SKIPPING: Position already exists | active_pos_count={len(active_pos)}"
+                )
+            return not has_position
         except Exception:
             return True  # Proceed if check fails
 
@@ -2019,6 +2081,10 @@ class ExecutionService(ExecutionServiceInterface):
                 "order_id": order_id,
                 "symbol": symbol,
                 "direction": direction,
+                # Market direction at the time of entry (used by UI "Market" column)
+                # Set earlier during analysis: pattern["market_structure"] = direction (bullish/bearish/ranged)
+                "market_structure": trade_data.get("market_structure"),
+                "trend_direction": trade_data.get("market_structure"),
                 "timestamp": execution_data["timestamp"],
                 "entry_price": execution_data["entry_price"],
                 "sl_price": execution_data["sl_price"],
