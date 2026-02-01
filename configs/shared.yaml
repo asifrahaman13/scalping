@@ -1,0 +1,546 @@
+# Shared configuration (used by all services)
+
+redis:
+  host: "localhost"
+  port: 6379
+  db: 0
+  password: null  # Set if Redis requires authentication
+  key_prefix: "smc"  # Prefix for all SMC-related keys
+
+  # Analysis timeframe for Service A (Direction) and Service B (Liquidation)
+  analysis_timeframe: "4h"
+
+  # Cascading Direction Detection - tries multiple configurations until direction is found
+  # Each entry: [validation_candles, swing_point_lookback]
+  direction_detection_cascade:
+    # - [120, 5]
+    - [70, 3]
+    - [50, 3]
+    - [30, 3]
+
+  # Liquidity filtering mode - balance quality vs quantity
+  liquidity_mode: "permissive"  # "strict" or "permissive"
+
+mongodb:
+  enabled: true
+  host: "localhost"
+  port: 27017
+  database: "smart_money_trading"
+  username: null
+  password: null
+
+risk_management:
+  stop_loss_percent: 0.010
+  take_profit_percent: 0.008
+  risk_reward_ratio: 0.7
+  trading_fee_percent: 0.12
+
+  tp_multiplier_bullish: 1.5
+  tp_multiplier_bearish: 1.5
+  tp_multiplier_ranged: 1.5
+
+  adaptive_tp_multiplier:
+    max_sl_distance_pct_cap: 4.0
+    skip_if_sl_exceeds_cap: false
+    min_sl_distance_pct: 0.3
+
+  tp_multiplier_by_pattern:
+    swing_point:
+      enabled: true
+      default_multiplier: 1.3
+      brackets:
+        - max_sl_distance_pct: 0.10
+          tp_multiplier: 10
+        - max_sl_distance_pct: 0.20
+          tp_multiplier: 1.3
+        - max_sl_distance_pct: 0.30
+          tp_multiplier: 1.3
+        - max_sl_distance_pct: 0.50
+          tp_multiplier: 1.3
+        - max_sl_distance_pct: 0.70
+          tp_multiplier: 1.3
+        - max_sl_distance_pct: 1.00
+          tp_multiplier: 1.3
+
+    breakout_candle:
+      enabled: true
+      default_multiplier: 1.3
+      brackets:
+        - max_sl_distance_pct: 0.10
+          tp_multiplier: 3
+        - max_sl_distance_pct: 0.20
+          tp_multiplier: 1.3
+        - max_sl_distance_pct: 0.30
+          tp_multiplier: 1.3
+        - max_sl_distance_pct: 0.50
+          tp_multiplier: 1.3
+        - max_sl_distance_pct: 0.70
+          tp_multiplier: 1.3
+        - max_sl_distance_pct: 1.00
+          tp_multiplier: 1.3
+
+    displacement:
+      enabled: true
+      default_multiplier: 1.2
+      brackets:
+        - max_sl_distance_pct: 0.10
+          tp_multiplier: 10
+        - max_sl_distance_pct: 0.20
+          tp_multiplier: 1.2
+        - max_sl_distance_pct: 0.30
+          tp_multiplier: 1.2
+        - max_sl_distance_pct: 0.50
+          tp_multiplier: 1.2
+        - max_sl_distance_pct: 0.70
+          tp_multiplier: 1.2
+        - max_sl_distance_pct: 1.00
+          tp_multiplier: 1.2
+
+execution:
+  limit_price_min_buffer_pct: 0.001
+  limit_price_max_buffer_pct: 0.002
+
+exchange:
+  base_url: "https://api.coindcx.com"
+
+websocket:
+  enabled: true
+  batch_size: 400
+  max_concurrent_connections: 400
+  connection_timeout: 30
+  ping_interval: 25
+  cache_timeout: 90.0
+
+logging:
+  level: "DEBUG"
+  file: "logs/bot.log"
+  max_bytes: 104857600
+  backup_count: 5
+
+trailing_stop:
+  enabled: false
+  activation_profit_pct: 0.01
+  trailing_distance_pct: 0.008
+  min_trailing_distance_pct: 0.008
+  max_trailing_distance_pct: 0.01
+  trailing_tp_enabled: false
+  tp_activation_profit_pct: 0.008
+  tp_trailing_distance_pct: 0.004
+  tp_min_distance_pct: 0.003
+  tp_max_distance_pct: 0.03
+  break_even_enabled: true
+  break_even_profit_pct: 0.008
+  leverage_increase_enabled: false
+  leverage_increase_profit_pct: 0.003
+  leverage_increase_multiplier: 3.0
+  max_leverage: 3.0
+  partial_profit_enabled: false
+  partial_profit_pct: 0.015
+  partial_profit_size: 0.25
+
+tp_sl_service:
+  check_interval_seconds: 1
+  test_mode: false
+  test_adjustment_amount: 1.0
+  update_limit_orders: true
+  limit_order_price_threshold_pct: 0.002
+
+market:
+  timeframe: "15m"
+  leverage: 7
+  symbols:
+    - BTCUSDT
+    - ETHUSDT
+    - BCHUSDT
+    - XRPUSDT
+    - LTCUSDT
+    - SUNUSDT
+    - ETCUSDT
+    - LINKUSDT
+    - DOGSUSDT
+    - XLMUSDT
+    - FLUXUSDT
+    - RPLUSDT
+    - ADAUSDT
+    - GMTUSDT
+    - XMRUSDT
+    - 1MBABYDOGEUSDT
+    - DASHUSDT
+    - BNBUSDT
+    - ATOMUSDT
+    - FIDAUSDT
+    - SAGAUSDT
+    - ONTUSDT
+    - BATUSDT
+    - CATIUSDT
+    - VETUSDT
+    - NEOUSDT
+    - HMSTRUSDT
+    - QTUMUSDT
+    - HEMIUSDT
+    - EIGENUSDT
+    - THETAUSDT
+    - KNCUSDT
+    - COMPUSDT
+    - DIAUSDT
+    - SCRUSDT
+    - BANDUSDT
+    - RLCUSDT
+    - SNXUSDT
+    - CRVUSDT
+    - SUSHIUSDT
+    - STORJUSDT
+    - AVAXUSDT
+    - OPENUSDT
+    - ENJUSDT
+    - SAHARAUSDT
+    - DRIFTUSDT
+    - RIVERUSDT
+    - KOMAUSDT
+    - PNUTUSDT
+    - TRXUSDT
+    - 1000PEPEUSDT
+    - BANUSDT
+    - AKTUSDT
+    - HIGHUSDT
+    - XTZUSDT
+    - THEUSDT
+    - HOLOUSDT
+    - 1000FLOKIUSDT
+    - CHILLGUYUSDT
+    - KAIAUSDT
+    - BIOUSDT
+    - AEROUSDT
+    - ACXUSDT
+    - ZILUSDT
+    - GPSUSDT
+    - GUSDT
+    - ZRXUSDT
+    - NEARUSDT
+    - AAVEUSDT
+    - KAVAUSDT
+    - ORCAUSDT
+    - MOVEUSDT
+    - STXUSDT
+    - DOTUSDT
+    - YFIUSDT
+    - NMRUSDT
+    - VIRTUALUSDT
+    - SPXUSDT
+    - MEUSDT
+    - AVAUSDT
+    - BARDUSDT
+    - YGGUSDT
+    - PROVEUSDT
+    - KSMUSDT
+    - CKBUSDT
+    - VELODROMEUSDT
+    - ASTERUSDT
+    - WLFIUSDT
+    - MOCAUSDT
+    - VANAUSDT
+    - FFUSDT
+    - NOMUSDT
+    - FILUSDT
+    - SOMIUSDT
+    - PENGUUSDT
+    - TRUUSDT
+    - LUMIAUSDT
+    - USUALUSDT
+    - AIXBTUSDT
+    - FARTCOINUSDT
+    - WCTUSDT
+    - KMNOUSDT
+    - TREEUSDT
+    - RSRUSDT
+    - CGPTUSDT
+    - HIVEUSDT
+    - EDUUSDT
+    - ZEREBROUSDT
+    - COOKIEUSDT
+    - ALCHUSDT
+    - ZENUSDT
+    - SWARMSUSDT
+    - PROMUSDT
+    - SUSDT
+    - HOMEUSDT
+    - OXTUSDT
+    - SEIUSDT
+    - CYBERUSDT
+    - SOLVUSDT
+    - ARCUSDT
+    - AVAAIUSDT
+    - SKLUSDT
+    - BIGTIMEUSDT
+    - WALUSDT
+    - SOPHUSDT
+    - LINEAUSDT
+    - TRUMPUSDT
+    - MELANIAUSDT
+    - VTHOUSDT
+    - POLYXUSDT
+    - ANIMEUSDT
+    - PIPPINUSDT
+    - VVVUSDT
+    - LAYERUSDT
+    - HEIUSDT
+    - B3USDT
+    - TWTUSDT
+    - ATHUSDT
+    - SHELLUSDT
+    - STEEMUSDT
+    - 1INCHUSDT
+    - REDUSDT
+    - CHRUSDT
+    - ILVUSDT
+    - VICUSDT
+    - EPICUSDT
+    - NTRNUSDT
+    - MUBARAKUSDT
+    - LAUSDT
+    - TUTUSDT
+    - MANAUSDT
+    - BROCCOLI714USDT
+    - BANANAS31USDT
+    - PLUMEUSDT
+    - 1000BONKUSDT
+    - PARTIUSDT
+    - ALICEUSDT
+    - MAVIAUSDT
+    - SUPERUSDT
+    - MMTUSDT
+    - PAXGUSDT
+    - CHZUSDT
+    - MLNUSDT
+    - SANDUSDT
+    - RVNUSDT
+    - BABYUSDT
+    - HYPERUSDT
+    - SFPUSDT
+    - SXTUSDT
+    - BICOUSDT
+    - ASRUSDT
+    - ONEUSDT
+    - DENTUSDT
+    - ALPINEUSDT
+    - SYRUPUSDT
+    - IOTXUSDT
+    - FORMUSDT
+    - WAXPUSDT
+    - AWEUSDT
+    - DYDXUSDT
+    - HUMAUSDT
+    - AUSDT
+    - NKNUSDT
+    - 1000SHIBUSDT
+    - BSVUSDT
+    - HYPEUSDT
+    - RIFUSDT
+    - MASKUSDT
+    - RESOLVUSDT
+    - WIFUSDT
+    - SPKUSDT
+    - FUSDT
+    - NEWTUSDT
+    - PUMPUSDT
+    - CUSDT
+    - ERAUSDT
+    - TRBUSDT
+    - A2ZUSDT
+    - TOWNSUSDT
+    - XPLUSDT
+    - MITOUSDT
+    - ATAUSDT
+    - SKYUSDT
+    - AVNTUSDT
+    - 0GUSDT
+    - EDENUSDT
+    - 2ZUSDT
+    - CTSIUSDT
+    - YBUSDT
+    - BELUSDT
+    - TURTLEUSDT
+    - CCUSDT
+    - WETUSDT
+    - KERNELUSDT
+    - PIXELUSDT
+    - NIGHTUSDT
+    - POWRUSDT
+    - SOLUSDT
+    - DOLOUSDT
+    - ICXUSDT
+    - HAEDALUSDT
+    - TIAUSDT
+    - UNIUSDT
+    - VANRYUSDT
+    - ETHFIUSDT
+    - GRTUSDT
+    - REZUSDT
+    - COTIUSDT
+    - ENSUSDT
+    - LRCUSDT
+    - OGNUSDT
+    - ZKUSDT
+    - ROSEUSDT
+    - KASUSDT
+    - AXSUSDT
+    - LPTUSDT
+    - ARUSDT
+    - DUSKUSDT
+    - RENDERUSDT
+    - IMXUSDT
+    - RAREUSDT
+    - API3USDT
+    - APEUSDT
+    - SYSUSDT
+    - WOOUSDT
+    - JASMYUSDT
+    - POPCATUSDT
+    - STGUSDT
+    - MBOXUSDT
+    - SPELLUSDT
+    - 1000LUNCUSDT
+    - LUNA2USDT
+    - LDOUSDT
+    - MTLUSDT
+    - ICPUSDT
+    - FIOUSDT
+    - APTUSDT
+    - USTCUSDT
+    - QNTUSDT
+    - FETUSDT
+    - FXSUSDT
+    - HOOKUSDT
+    - COSUSDT
+    - HBARUSDT
+    - ONGUSDT
+    - MAGICUSDT
+    - CFXUSDT
+    - MINAUSDT
+    - ETHWUSDT
+    - GUNUSDT
+    - ASTRUSDT
+    - PHBUSDT
+    - GMXUSDT
+    - 1000CATUSDT
+    - GOATUSDT
+    - LQTYUSDT
+    - INITUSDT
+    - JOEUSDT
+    - RDNTUSDT
+    - 1000SATSUSDT
+    - GALAUSDT
+    - MOODENGUSDT
+    - XVSUSDT
+    - SANTOSUSDT
+    - ACEUSDT
+    - BERAUSDT
+    - SSVUSDT
+    - ARPAUSDT
+    - NFPUSDT
+    - AIUSDT
+    - MANTAUSDT
+    - OGUSDT
+    - PEOPLEUSDT
+    - ONDOUSDT
+    - IPUSDT
+    - CETUSUSDT
+    - TLMUSDT
+    - 1000000MOGUSDT
+    - ACTUSDT
+    - HIPPOUSDT
+    - DEGENUSDT
+    - STOUSDT
+    - SCRTUSDT
+    - MORPHOUSDT
+    - TUSDT
+    - ALTUSDT
+    - ARKMUSDT
+    - JUPUSDT
+    - ACHUSDT
+    - ARKUSDT
+    - STRKUSDT
+    - GLMUSDT
+    - IDUSDT
+    - POLUSDT
+    - ARBUSDT
+    - HFTUSDT
+    - GASUSDT
+    - PORTALUSDT
+    - CAKEUSDT
+    - ORDIUSDT
+    - BLURUSDT
+    - SAFEUSDT
+    - SUIUSDT
+    - TONUSDT
+    - AXLUSDT
+    - COWUSDT
+    - UMAUSDT
+    - GRASSUSDT
+    - MAVUSDT
+    - JSTUSDT
+    - WLDUSDT
+    - METISUSDT
+    - PENDLEUSDT
+    - AEVOUSDT
+    - AGLDUSDT
+    - DEXEUSDT
+    - BNTUSDT
+    - PUNDIXUSDT
+    - ENAUSDT
+    - WUSDT
+    - TAOUSDT
+    - PYTHUSDT
+    - BBUSDT
+    - HOTUSDT
+    - NOTUSDT
+    - IOUSDT
+    - PHAUSDT
+    - MEWUSDT
+    - LISTAUSDT
+    - JTOUSDT
+    - GRIFFAINUSDT
+    - NXPCUSDT
+    - AUCTIONUSDT
+    - ZROUSDT
+    - 1000RATSUSDT
+    - BANANAUSDT
+    - MOVRUSDT
+    - SYNUSDT
+    - BRETTUSDT
+    - XAIUSDT
+    - ZETAUSDT
+    - OMUSDT
+    - TNSRUSDT
+    - LSKUSDT
+    - ZKCUSDT
+    - DYMUSDT
+    - IOSTUSDT
+    - DOGEUSDT
+    - RUNEUSDT
+    - EGLDUSDT
+    - BMTUSDT
+    - KITEUSDT
+    - ALLOUSDT
+    - ENSOUSDT
+    - MONUSDT
+    - NILUSDT
+    - SIGNUSDT
+    - MIRAUSDT
+    - ZBTUSDT
+    - GIGGLEUSDT
+    - FLOWUSDT
+    - EULUSDT
+    - INJUSDT
+    - MEMEUSDT
+    - BOMEUSDT
+    - VINEUSDT
+    - KAITOUSDT
+    - ZECUSDT
+    - OPUSDT
+    - CHESSUSDT
+    - SONICUSDT
+    - CLANKERUSDT
+    - IRYSUSDT
+  min_trade_size: 6.0
+

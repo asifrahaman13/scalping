@@ -1,0 +1,68 @@
+redis:
+  # Service C (Execution) specific overrides
+  execution_interval_seconds: 120  # How often Service C executes pattern detection (seconds)
+
+strategy:
+  smart_money_execution:
+    # SMC Execution Service Parameters (Service C)
+    enabled: true
+
+    # Market direction filters
+    trade_bullish_markets: true
+    trade_bearish_markets: true
+    trade_ranged_markets: false
+
+    # Data requirements
+    candles_required: 20
+    analysis_candles: 18
+
+    # Swing point pattern
+    swing_point_enabled: true
+    pattern_detection_lookback: 3
+    strong_wick_ratio: 0.65
+    wick_respect_candles: 15
+    wick_respect_ratio: 0.5
+    wick_respect_ratio_after: 0.0
+    swing_point_confirmation_candles: 2
+
+    # Confirmation parameters
+    confirmation_margin_percent: 0.0015
+    wick_respect_tolerance: 0.0015
+    zone_breakout_confirmation_enabled: false
+
+    # Breakout candle
+    breakout_candle_enabled: false
+    breakout_candle_scan_candles: 2
+    breakout_candle_atr_period: 14
+    breakout_candle_atr_multiplier: 0.3
+    breakout_candle_min_body_ratio: 0.20
+    breakout_candle_respect_candles: 5
+
+    # Displacement entry
+    displacement_entry_enabled: true
+    displacement_lookback_candles: 20
+    displacement_max_wick_pct: 0.25
+    displacement_atr_period: 14
+    displacement_atr_multiplier: 1.3
+    displacement_rejection_pct: 0.50
+    displacement_signal_min_wick_pct: 0.5
+    displacement_zone_penetration_pct: 0.40
+
+    # Execution timeframe
+    execution_timeframe: "15m"
+
+    # Position sizing
+    trade_amount_usdt: 1000.0
+
+    # Stop Loss Configuration
+    sl_type: "behind_candle"
+    sl_buffer_percent: 0.001
+
+    # Order Type Configuration
+    order_type: "market"
+
+    # Limit Order Entry Price Settings
+    limit_entry_displacement_pct: 0.60
+    limit_entry_swing_point_pct: 0.50
+    limit_entry_breakout_pct: 0.50
+

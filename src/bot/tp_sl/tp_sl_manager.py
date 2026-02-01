@@ -4,7 +4,6 @@ import time
 import json
 import hmac
 import hashlib
-import yaml
 import httpx
 import asyncio
 import random
@@ -30,19 +29,22 @@ else:
 
 from bot.core.trailing_stop import TrailingStopManager  # noqa: E402
 from bot.core.logger import setup_logger  # noqa: E402
+from bot.core.config_loader import load_config  # noqa: E402
 
 
 class TPSLManager:
     """Standalone service for managing TP/SL on active positions."""
 
-    def __init__(self, config_path: str = "config.yaml"):
+    def __init__(self, config_path: Optional[str] = None):
         """Initialize the TP/SL manager."""
         # Load environment variables
         load_dotenv()
 
-        # Load configuration
-        with open(config_path, "r") as f:
-            self.config = yaml.safe_load(f)
+        if config_path is None:
+            config_path = os.path.join(project_root, "configs", "shared.yaml")
+
+        # Load configuration (shared+service split aware)
+        self.config = load_config(config_path)
 
         # Initialize logger
         log_level = self.config.get("logging", {}).get("level", "INFO")
@@ -2644,8 +2646,8 @@ def main():
     parser.add_argument(
         "--config",
         type=str,
-        default="config.yaml",
-        help="Path to config file (default: config.yaml)",
+        default=os.path.join(project_root, "configs", "shared.yaml"),
+        help="Path to config file (default: configs/shared.yaml)",
     )
     parser.add_argument(
         "--test-mode",

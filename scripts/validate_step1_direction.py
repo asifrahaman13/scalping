@@ -18,7 +18,6 @@ The script reuses DirectionService from Service A for core logic.
 
 import argparse
 import asyncio
-import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path

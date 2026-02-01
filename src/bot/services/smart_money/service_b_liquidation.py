@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
-import yaml
 from dotenv import load_dotenv
 
 # Add src to path
@@ -37,6 +36,7 @@ project_root = Path(__file__).parent.parent.parent.parent.parent
 load_dotenv(dotenv_path=project_root / ".env")
 
 from bot.core.fvg_analysis import find_fair_value_gaps  # noqa: E402
+from bot.core.config_loader import load_config  # noqa: E402
 from bot.core.logger import setup_logger  # noqa: E402
 from bot.core.poi_zones import create_poi_zones_from_swings  # noqa: E402
 from bot.repository.redis_storage import RedisRepository  # noqa: E402
@@ -153,8 +153,11 @@ class LiquidationService(LiquidationServiceInterface):
     - Ranged: Finds both support and resistance from swing levels
     """
 
-    def __init__(self, config_path: str = "../config.yaml"):
+    def __init__(self, config_path: Optional[str] = None):
         """Initialize the Liquidation Service."""
+        if config_path is None:
+            config_path = str(project_root / "configs" / "service_b.yaml")
+
         self._config_path = config_path
         self._raw_config = self._load_yaml_config(config_path)
 
@@ -171,12 +174,8 @@ class LiquidationService(LiquidationServiceInterface):
     # =========================================================================
 
     def _load_yaml_config(self, config_path: str) -> dict:
-        """Load raw YAML configuration file."""
-        try:
-            with open(config_path, "r") as file:
-                return yaml.safe_load(file)
-        except Exception as e:
-            raise ValueError(f"Failed to load config from {config_path}: {e}")
+        """Load raw YAML configuration file (supports shared+service split)."""
+        return load_config(config_path)
 
     def _setup_logger(self):
         """Setup and return logger instance."""

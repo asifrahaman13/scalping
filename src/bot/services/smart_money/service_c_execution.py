@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
-import yaml
 from dotenv import load_dotenv
 
 
@@ -98,6 +97,7 @@ project_root = Path(__file__).parent.parent.parent.parent.parent
 load_dotenv(dotenv_path=project_root / ".env")
 
 from bot.repository.mongodb_storage import get_mongodb_storage  # noqa: E402
+from bot.core.config_loader import load_config  # noqa: E402
 from bot.repository.redis_storage import RedisRepository  # noqa: E402
 from bot.core.technical_indicators import calculate_atr  # noqa: E402
 from bot.exchange.coindcx_api import CoinDCXAPI  # noqa: E402
@@ -175,7 +175,9 @@ class ExecutionConfig:
     displacement_atr_multiplier: float = 2.0
     displacement_rejection_pct: float = 0.50
     displacement_signal_min_wick_pct: float = 0.30  # Min wick size for signal candle
-    displacement_zone_penetration_pct: float = 0.50  # Wick must penetrate this % into zone
+    displacement_zone_penetration_pct: float = (
+        0.50  # Wick must penetrate this % into zone
+    )
 
     # Order type settings
     order_type: OrderType = OrderType.MARKET
@@ -248,8 +250,11 @@ class ExecutionService(ExecutionServiceInterface):
     Monitors POI zones and executes trades when reversal patterns form.
     """
 
-    def __init__(self, config_path: str = "../config.yaml"):
+    def __init__(self, config_path: Optional[str] = None):
         """Initialize the Execution Service."""
+        if config_path is None:
+            config_path = str(project_root / "configs" / "service_c.yaml")
+
         self._config_path = config_path
         self._raw_config = self._load_yaml_config(config_path)
 
@@ -272,12 +277,8 @@ class ExecutionService(ExecutionServiceInterface):
     # =========================================================================
 
     def _load_yaml_config(self, config_path: str) -> dict:
-        """Load raw YAML configuration file."""
-        try:
-            with open(config_path, "r") as file:
-                return yaml.safe_load(file)
-        except Exception as e:
-            raise ValueError(f"Failed to load config from {config_path}: {e}")
+        """Load raw YAML configuration file (supports shared+service split)."""
+        return load_config(config_path)
 
     def _setup_logger(self) -> logging.Logger:
         """Setup and return logger instance."""
@@ -1164,9 +1165,14 @@ class ExecutionService(ExecutionServiceInterface):
         # Exclude -2 (last closed candle) - it's too close to the forming signal candle
         # Displacement candles can be from -3 onwards (at least 1 candle gap from signal)
         start_idx = max(0, len(closed_df) - lookback - 1)
-        end_idx = len(closed_df) - 1  # Excludes -2 from displacement search
+        # NOTE: `range(..., end_exclusive)` is end-exclusive, so setting it to
+        # `len(closed_df) - 1` means the last index we will ever scan is
+        # `len(closed_df) - 2`, i.e. df.iloc[-3]. This guarantees df.iloc[-2]
+        # (the candle prior to the forming candle) is NEVER considered a
+        # displacement candle.
+        end_exclusive = max(start_idx, len(closed_df) - 1)
 
-        for i in range(start_idx, end_idx):
+        for i in range(start_idx, end_exclusive):
             candle = closed_df.iloc[i]
             candle_open = float(candle["open"])
             candle_close = float(candle["close"])
@@ -1255,9 +1261,11 @@ class ExecutionService(ExecutionServiceInterface):
                 }
             )
 
+            candles_before_signal = (len(df) - 1) - i  # signal is df.iloc[-1]
             self._logger.debug(
-                f"[{symbol}] Found displacement candle {i}: "
-                f"body={body_size:.6f}, zone=[{zone_bottom:.6f}-{zone_top:.6f}]"
+                f"[{symbol}] Found displacement candle idx={i} "
+                f"(candles_before_signal={candles_before_signal}, must_be>=2) | "
+                f"time={str(candle.name)} body={body_size:.6f}, zone=[{zone_bottom:.6f}-{zone_top:.6f}]"
             )
 
         return displacement_candles
@@ -1362,8 +1370,12 @@ class ExecutionService(ExecutionServiceInterface):
                         # Check zone penetration: wick must penetrate at least X% into the zone
                         zone_height = zone_top - zone_bottom
                         penetration_depth = min(signal_high, zone_top) - zone_bottom
-                        penetration_pct = penetration_depth / zone_height if zone_height > 0 else 0
-                        min_penetration_pct = self._config.displacement_zone_penetration_pct
+                        penetration_pct = (
+                            penetration_depth / zone_height if zone_height > 0 else 0
+                        )
+                        min_penetration_pct = (
+                            self._config.displacement_zone_penetration_pct
+                        )
 
                         if penetration_pct < min_penetration_pct:
                             self._logger.debug(
@@ -1427,8 +1439,12 @@ class ExecutionService(ExecutionServiceInterface):
                         # Check zone penetration: wick must penetrate at least X% into the zone
                         zone_height = zone_top - zone_bottom
                         penetration_depth = zone_top - max(signal_low, zone_bottom)
-                        penetration_pct = penetration_depth / zone_height if zone_height > 0 else 0
-                        min_penetration_pct = self._config.displacement_zone_penetration_pct
+                        penetration_pct = (
+                            penetration_depth / zone_height if zone_height > 0 else 0
+                        )
+                        min_penetration_pct = (
+                            self._config.displacement_zone_penetration_pct
+                        )
 
                         if penetration_pct < min_penetration_pct:
                             self._logger.debug(
@@ -2322,7 +2338,9 @@ async def main():
         description="Smart Money Concept - Execution Service"
     )
     parser.add_argument(
-        "--config", default="../config.yaml", help="Path to config file"
+        "--config",
+        default=str(project_root / "configs" / "service_c.yaml"),
+        help="Path to service config file (merged with shared.yaml if present)",
     )
     parser.add_argument(
         "--interval", type=int, default=60, help="Analysis interval in seconds"

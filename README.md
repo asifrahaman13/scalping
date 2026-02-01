@@ -97,11 +97,11 @@ sudo systemctl start mongod
 ```
 
 ### Configuration
-Edit `config.yaml` to customize:
-- Trading symbols and timeframes
-- Risk management parameters
-- Service intervals and timeouts
-- Redis connection settings
+Configuration is split into **4 files** under `configs/`:
+- `configs/shared.yaml` (shared: redis connection, market symbols, risk, logging, exchange, mongodb, etc.)
+- `configs/service_a.yaml` (Service A overrides)
+- `configs/service_b.yaml` (Service B overrides)
+- `configs/service_c.yaml` (Service C overrides)
 
 ### Running the System
 ```bash
@@ -387,7 +387,11 @@ python tests/run_backtest.py --symbol BTCUSDT --balance 10000 --days 7 --timefra
 
 ```
 trade/
-├── config.yaml              # Bot configuration
+├── configs/                 # Split configs (shared + per-service)
+│   ├── shared.yaml
+│   ├── service_a.yaml
+│   ├── service_b.yaml
+│   └── service_c.yaml
 ├── pyproject.toml           # Project dependencies
 ├── README.md                 # This file
 ├── src/
@@ -436,7 +440,7 @@ The order execution log includes:
 - Signal confidence and reasons
 - Position sizing and margin information
 
-Log levels can be configured in `config.yaml`.
+Log levels can be configured in `configs/shared.yaml`.
 
 ## ⚠️ Important Notes
 
@@ -458,7 +462,7 @@ Log levels can be configured in `config.yaml`.
 
 ### Debug Mode
 
-Set logging level to `DEBUG` in `config.yaml`:
+Set logging level to `DEBUG` in `configs/shared.yaml`:
 
 ```yaml
 logging:

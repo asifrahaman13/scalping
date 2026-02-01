@@ -1,0 +1,25 @@
+redis:
+  # Service B (Liquidation) specific overrides
+  liquidation_ttl: 180000  # 30 minutes TTL for liquidation zone data
+  analysis_interval_seconds: 600  # How often Service B runs liquidation analysis (seconds)
+
+  # Ranged Market POI Zone Configuration
+  ranged_max_resistance_zones: 1  # Maximum number of resistance zones for ranged markets
+  ranged_max_support_zones: 1     # Maximum number of support zones for ranged markets
+
+  # Manipulation Candle Filter (used by swing detection feeding zones)
+  manipulation_filter_enabled: true
+  manipulation_wick_threshold: 0.65
+  manipulation_atr_multiplier: 3.0
+
+strategy:
+  smart_money_liquidation:
+    zone_tolerance: 0.0  # Expand POI zones by this fraction (0.0 = no expansion)
+
+  # NOTE: Service B currently reads these FVG settings from smart_money_execution
+  # (kept for backward-compatibility with existing code).
+  smart_money_execution:
+    fvg_zones_enabled: false   # Enable/disable FVG zones in liquidation zone detection
+    fvg_atr_multiplier: 0.15   # α multiplier for ATR-based gap validation (0.1 - 0.25 recommended)
+    fvg_atr_period: 20         # ATR period for FVG gap size validation
+

@@ -1,0 +1,15 @@
+redis:
+  # Service A (Direction) specific overrides
+  direction_ttl: 30000  # 5 minutes TTL for direction data
+  analysis_interval_seconds: 600  # How often Service A analyzes market structure (10 minutes)
+
+  # Swing Subsequence Algorithm for market direction classification
+  min_swings_required: 3   # Minimum swing highs AND lows required for direction analysis
+  subsequence_threshold_pct: 50.0  # Min % of swings that must form LIS/LDS pattern
+  tiebreaker_delta_threshold_pct: 3.0  # Min % delta required for tiebreaker to be conclusive
+
+  # Manipulation Candle Filter - ignore wicks of manipulation candles for swing detection
+  manipulation_filter_enabled: true        # Enable manipulation candle filtering
+  manipulation_wick_threshold: 0.65        # Wick % of range threshold (0.65 = 65% wicks)
+  manipulation_atr_multiplier: 3.0         # Range must be >= this × ATR to be manipulation
+
