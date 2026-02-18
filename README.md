@@ -1,5 +1,7 @@
 # Smart Money Concept Trading System
 
+NOTE: This is only for learning purposes and should not be deployed to production. On purpose, I did not include the best algorithms in this repo. So the system won't give the profit you need. 
+
 A sophisticated cryptocurrency trading system implementing the Smart Money Concept (SMC) methodology using a distributed microservices architecture. The system identifies high-probability trading opportunities based on market structure analysis, Point of Interest (POI) zones, and institutional trading patterns.
 
 ## 🎯 Overview
