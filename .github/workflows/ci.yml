@@ -172,7 +172,7 @@ jobs:
         safety check --json > safety-report.json || true
 
     - name: Upload code quality reports
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v6
       if: always()
       with:
         name: code-quality-reports
