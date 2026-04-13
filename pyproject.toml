@@ -19,5 +19,5 @@ dependencies = [
     "aiohttp>=3.13.2",
     "redis>=4.6.0",
     "aiofiles>=25.1.0",
-    "pymongo>=4.15.0",
+    "pymongo>=4.16.0",
 ]
